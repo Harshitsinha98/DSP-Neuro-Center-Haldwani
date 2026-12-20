@@ -12,6 +12,7 @@ import { reportRoutes } from "./routes/reports";
 import { settingsRoutes } from "./routes/settings";
 import { staffRoutes } from "./routes/staff";
 import { whatsappAdminRoutes, whatsappWebhook } from "./routes/whatsapp";
+import { workflowRoutes } from "./routes/workflow";
 import { processDueNotifications } from "./services/notifications";
 
 const app = new Hono<AppEnv>();
@@ -38,6 +39,7 @@ staff.route("/settings", settingsRoutes);
 staff.route("/staff", staffRoutes);
 staff.route("/reports", reportRoutes);
 staff.route("/whatsapp", whatsappAdminRoutes);
+staff.route("/", workflowRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

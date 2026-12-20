@@ -1,3 +1,4 @@
+@import "@fontsource-variable/fraunces/opsz.css";
 @import "@fontsource-variable/instrument-sans/index.css";
 @import "@fontsource/mukta/devanagari-400.css";
 @import "@fontsource/mukta/devanagari-600.css";
@@ -23,6 +24,10 @@
   --color-sky: #2d5f8a;
   --color-sky-soft: #e2ecf5;
   --font-sans: "Instrument Sans Variable", "Mukta", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces Variable", "Mukta", Georgia, serif;
+  --color-ink-3: #1d2027;
+  --color-violet-soft: #ece8f6;
+  --color-violet: #5b4a9b;
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -135,8 +140,59 @@
   }
   .card {
     background: var(--color-card);
-    border-radius: 1.1rem;
-    box-shadow: 0 0 0 1px var(--color-rule);
+    border-radius: 1.25rem;
+    box-shadow: 0 0 0 1px var(--color-rule), 0 1px 2px rgba(21, 23, 28, 0.04), 0 12px 32px -24px rgba(21, 23, 28, 0.25);
+  }
+  .card-dark {
+    background: var(--color-ink);
+    color: var(--color-paper);
+    border-radius: 1.5rem;
+    box-shadow: 0 30px 60px -40px rgba(0, 0, 0, 0.6);
+  }
+  .display {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .scroll-x {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-rule-strong) transparent;
+  }
+  @keyframes ping-soft {
+    0% { transform: scale(1); opacity: 0.55; }
+    100% { transform: scale(1.9); opacity: 0; }
+  }
+  .ping::before,
+  .ping::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: currentColor;
+    animation: ping-soft 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+    z-index: -1;
+  }
+  .ping::after { animation-delay: 0.8s; }
+  @keyframes live-dot {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(47, 107, 85, 0.5); }
+    50% { box-shadow: 0 0 0 5px rgba(47, 107, 85, 0); }
+  }
+  .live-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+    background: #3fa37c;
+    animation: live-dot 2s ease-in-out infinite;
   }
   .eyebrow {
     font-size: 0.72rem;

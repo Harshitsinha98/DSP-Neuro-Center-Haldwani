@@ -1,4 +1,4 @@
-import { ALL_PERMISSIONS, ROLES, STAFF_FORBIDDEN, STAFF_TYPES, STAFF_TYPE_PRESETS, canCreateRole, normalizeIndianMobile, type Permission } from "@dsp/shared";
+import { ALL_PERMISSIONS, DEPARTMENT_KEYS, ROLES, STAFF_TYPE_DEPARTMENTS, type Department, STAFF_FORBIDDEN, STAFF_TYPES, STAFF_TYPE_PRESETS, canCreateRole, normalizeIndianMobile, type Permission } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -10,6 +10,7 @@ import { ApiError, readJson } from "../lib/http";
 export const staffRoutes = new Hono<AppEnv>();
 staffRoutes.use("*", requirePermission("staff.manage"));
 
+const departmentList = z.array(z.enum(DEPARTMENT_KEYS as [Department, ...Department[]])).max(DEPARTMENT_KEYS.length);
 const permissionList = z.array(z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]])).max(ALL_PERMISSIONS.length);
 
 /** Readable temporary password, e.g. "Neuro-4827-kt". Must be changed at first login. */
@@ -27,10 +28,11 @@ function cleanStaffPermissions(perms: Permission[], granter: Permission[]): Perm
 
 staffRoutes.get("/", async (c) => {
   const { results } = await c.env.DB.prepare(
-    "SELECT id, name, phone, email, role, staff_type, permissions, active, must_change_password, created_at, last_login_at FROM users ORDER BY active DESC, role, name",
+    "SELECT id, name, phone, email, role, staff_type, permissions, departments, active, must_change_password, created_at, last_login_at FROM users ORDER BY active DESC, role, name",
   ).all<any>();
   return c.json({
-    users: results.map((u) => ({ ...u, permissions: JSON.parse(u.permissions), active: u.active === 1, must_change_password: u.must_change_password === 1 })),
+    users: results.map((u) => ({ ...u, permissions: JSON.parse(u.permissions), departments: JSON.parse(u.departments || "[]"), active: u.active === 1, must_change_password: u.must_change_password === 1 })),
+    departmentPresets: STAFF_TYPE_DEPARTMENTS,
     presets: STAFF_TYPE_PRESETS,
     forbidden: STAFF_FORBIDDEN,
   });
@@ -47,6 +49,7 @@ staffRoutes.post("/", async (c) => {
       role: z.enum(ROLES),
       staffType: z.enum(STAFF_TYPES).optional().nullable(),
       permissions: permissionList.optional(),
+      departments: departmentList.optional(),
     }),
   );
   if (!canCreateRole(me.role, body.role)) throw new ApiError(403, "You can only create staff accounts");
@@ -57,16 +60,17 @@ staffRoutes.post("/", async (c) => {
 
   const staffType = body.role === "staff" ? (body.staffType ?? "reception") : null;
   const permissions = body.role === "staff" ? cleanStaffPermissions(body.permissions ?? STAFF_TYPE_PRESETS[staffType!], me.permissions) : [];
+  const departments = body.role === "staff" ? (body.departments ?? STAFF_TYPE_DEPARTMENTS[staffType!] ?? []) : [];
   const password = tempPassword();
   const id = newId("usr");
   const ts = nowIso();
   await db.batch([
     db
       .prepare(
-        `INSERT INTO users (id, name, phone, email, password_hash, role, staff_type, permissions, active, must_change_password, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+        `INSERT INTO users (id, name, phone, email, password_hash, role, staff_type, permissions, departments, active, must_change_password, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
       )
-      .bind(id, body.name, phone, body.email ?? null, await hashPassword(password), body.role, staffType, JSON.stringify(permissions), me.id, ts, ts),
+      .bind(id, body.name, phone, body.email ?? null, await hashPassword(password), body.role, staffType, JSON.stringify(permissions), JSON.stringify(departments), me.id, ts, ts),
     auditStmt(db, me.id, "create", "user", id, { role: body.role, staffType, permissions }),
   ]);
   // The temporary password is shown once to the creator and never stored in plain text.
@@ -92,6 +96,7 @@ staffRoutes.patch("/:id", async (c) => {
       email: z.string().email().nullable().optional(),
       staffType: z.enum(STAFF_TYPES).optional(),
       permissions: permissionList.optional(),
+      departments: departmentList.optional(),
       active: z.boolean().optional(),
     }),
   );
@@ -102,6 +107,7 @@ staffRoutes.patch("/:id", async (c) => {
   if (body.email !== undefined) (sets.push("email = ?"), values.push(body.email));
   if (target.role === "staff" && body.staffType !== undefined) (sets.push("staff_type = ?"), values.push(body.staffType));
   if (target.role === "staff" && body.permissions !== undefined) (sets.push("permissions = ?"), values.push(JSON.stringify(cleanStaffPermissions(body.permissions, me.permissions))));
+  if (target.role === "staff" && body.departments !== undefined) (sets.push("departments = ?"), values.push(JSON.stringify(body.departments)));
   if (body.active !== undefined) (sets.push("active = ?"), values.push(body.active ? 1 : 0));
   if (sets.length === 0) return c.json({ ok: true });
   sets.push("updated_at = ?");

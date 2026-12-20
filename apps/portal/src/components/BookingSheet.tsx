@@ -12,6 +12,7 @@ export default function BookingSheet({
   initialDate,
   reschedule,
   presetPatient,
+  defaultSource = "phone",
   onClose,
   onDone,
 }: {
@@ -19,6 +20,7 @@ export default function BookingSheet({
   initialDate: string;
   reschedule?: Appointment;
   presetPatient?: PatientHit;
+  defaultSource?: (typeof BOOKING_SOURCES)[number];
   onClose: () => void;
   onDone: (a: Appointment) => void;
 }) {
@@ -34,7 +36,7 @@ export default function BookingSheet({
   const [patient, setPatient] = useState<PatientHit | null>(presetPatient ?? null);
   const [newP, setNewP] = useState({ name: "", phone: "", age: "", gender: "" });
   const [creating, setCreating] = useState(false);
-  const [source, setSource] = useState<(typeof BOOKING_SOURCES)[number]>("phone");
+  const [source, setSource] = useState<(typeof BOOKING_SOURCES)[number]>(defaultSource);
   const [complaint, setComplaint] = useState("");
   const [optIn, setOptIn] = useState(true);
   const [sendConfirm, setSendConfirm] = useState(true);

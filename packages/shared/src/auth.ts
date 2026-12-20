@@ -1,12 +1,13 @@
 export const ROLES = ["admin", "doctor", "staff"] as const;
 export type Role = (typeof ROLES)[number];
 
-export const STAFF_TYPES = ["reception", "technician", "physio", "pharmacy", "nurse"] as const;
+export const STAFF_TYPES = ["reception", "technician", "nurse", "lab", "physio", "pharmacy"] as const;
 export type StaffType = (typeof STAFF_TYPES)[number];
 
 export const PERMISSIONS = {
   "bookings.view": "See the appointment list",
   "bookings.manage": "Create, reschedule, cancel and update bookings",
+  "frontdesk.manage": "Run the front desk: allocate staff, verify vitals, send patients to the doctor and departments",
   "patients.view": "See patient profiles and visit history",
   "patients.manage": "Register patients and edit contact details",
   "records.vitals": "Enter vitals",
@@ -24,10 +25,11 @@ export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 const STAFF_BASE: Permission[] = ["bookings.view", "patients.view"];
 
 export const STAFF_TYPE_PRESETS: Record<StaffType, Permission[]> = {
-  reception: [...STAFF_BASE, "bookings.manage", "patients.manage", "records.vitals", "records.upload"],
+  reception: [...STAFF_BASE, "bookings.manage", "frontdesk.manage", "patients.manage", "records.vitals", "records.upload"],
   technician: [...STAFF_BASE, "records.vitals", "records.upload"],
   physio: [...STAFF_BASE, "bookings.manage", "records.vitals", "records.upload"],
-  pharmacy: [...STAFF_BASE],
+  pharmacy: [...STAFF_BASE, "records.upload"],
+  lab: [...STAFF_BASE, "records.upload"],
   nurse: [...STAFF_BASE, "patients.manage", "records.vitals", "records.upload"],
 };
 

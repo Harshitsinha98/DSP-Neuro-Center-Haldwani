@@ -100,7 +100,7 @@ appointmentRoutes.post("/", requirePermission("bookings.manage"), async (c) => {
     ignoreLeadTime: true,
   });
   if (body.source === "walk_in" && body.date === istNow().date) {
-    await db.prepare("UPDATE appointments SET status = 'arrived', status_changed_at = ? WHERE id = ?").bind(nowIso(), appt.id).run();
+    await db.prepare("UPDATE appointments SET status = 'arrived', stage = 'arrived', stage_at = ?, status_changed_at = ? WHERE id = ?").bind(nowIso(), nowIso(), appt.id).run();
   }
   await auditStmt(db, me.id, "create", "appointment", appt.id, { source: body.source }).run();
 
@@ -123,8 +123,12 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   const verified = body.status === "confirmed" && !appt.verified_at ? ts : appt.verified_at;
   await db.batch([
     db
-      .prepare("UPDATE appointments SET status = ?, verified_at = ?, cancelled_reason = ?, status_changed_at = ?, updated_at = ? WHERE id = ?")
-      .bind(body.status, verified, body.status === "cancelled" ? (body.reason ?? "staff") : null, ts, ts, appt.id),
+      .prepare(
+        `UPDATE appointments SET status = ?, verified_at = ?, cancelled_reason = ?, status_changed_at = ?, updated_at = ?,
+           stage = CASE ? WHEN 'arrived' THEN COALESCE(stage, 'arrived') WHEN 'in_consultation' THEN 'with_doctor' WHEN 'completed' THEN 'done' ELSE stage END,
+           stage_at = ? WHERE id = ?`,
+      )
+      .bind(body.status, verified, body.status === "cancelled" ? (body.reason ?? "staff") : null, ts, ts, body.status, ts, appt.id),
     auditStmt(db, me.id, "status", "appointment", appt.id, { from: appt.status, to: body.status, reason: body.reason }),
   ]);
   const updated = await getAppointment(db, appt.id);

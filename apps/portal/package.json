@@ -3,9 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "vite --port 5173", "build": "tsc --noEmit && vite build", "preview": "vite preview", "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@dsp/shared": "*",
+    "@fontsource-variable/fraunces": "^5.3.2",
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource/mukta": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",

@@ -4,14 +4,18 @@ import { Navigate, Route, Routes, useLocation } from "react-router";
 import Shell from "./components/Shell";
 import { Skeleton } from "./components/ui";
 import { useAuth } from "./lib/auth";
+import { LiveProvider } from "./lib/live";
 import Bookings from "./pages/Bookings";
 import ChangePassword from "./pages/ChangePassword";
+import Desk from "./pages/Desk";
+import Doctor from "./pages/Doctor";
 import Login from "./pages/Login";
 import PatientDetail from "./pages/PatientDetail";
 import Patients from "./pages/Patients";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 import Staff from "./pages/Staff";
+import Tasks from "./pages/Tasks";
 
 function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
   const { user, loading, can } = useAuth();
@@ -27,7 +31,21 @@ function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   if (user.mustChangePassword) return <Navigate to="/change-password" replace />;
   if (perm && !can(perm)) return <Navigate to="/" replace />;
-  return <Shell>{children}</Shell>;
+  return (
+    <LiveProvider>
+      <Shell>{children}</Shell>
+    </LiveProvider>
+  );
+}
+
+/** Each role lands on the screen they use all day. */
+function Home() {
+  const { user, can, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role === "doctor") return <Navigate to="/doctor" replace />;
+  if (can("frontdesk.manage")) return <Navigate to="/desk" replace />;
+  return <Navigate to="/tasks" replace />;
 }
 
 export default function App() {
@@ -35,7 +53,11 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/change-password" element={<ChangePassword />} />
-      <Route path="/" element={<Guard perm="bookings.view"><Bookings /></Guard>} />
+      <Route path="/" element={<Home />} />
+      <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />
+      <Route path="/desk" element={<Guard perm="frontdesk.manage"><Desk /></Guard>} />
+      <Route path="/tasks" element={<Guard><Tasks /></Guard>} />
+      <Route path="/bookings" element={<Guard perm="bookings.view"><Bookings /></Guard>} />
       <Route path="/patients" element={<Guard perm="patients.view"><Patients /></Guard>} />
       <Route path="/patients/:id" element={<Guard perm="patients.view"><PatientDetail /></Guard>} />
       <Route path="/staff" element={<Guard perm="staff.manage"><Staff /></Guard>} />

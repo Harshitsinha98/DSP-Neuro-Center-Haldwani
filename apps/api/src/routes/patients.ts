@@ -11,7 +11,7 @@ import { scheduleVisitFollowups } from "../services/notifications";
 
 export const patientRoutes = new Hono<AppEnv>();
 
-const ATTACHMENT_CATEGORIES = ["xray", "ncv_emg_eeg", "mri_ct", "lab", "prescription", "photo", "other"] as const;
+const ATTACHMENT_CATEGORIES = ["xray", "ncv_emg_eeg", "mri_ct", "lab", "prescription", "receipt", "photo", "other"] as const;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const ALLOWED_TYPES: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -79,14 +79,21 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
   const id = c.req.param("id");
   const patient = await db.prepare("SELECT * FROM patients WHERE id = ? OR uid = upper(?)").bind(id, id).first<any>();
   if (!patient) throw new ApiError(404, "Patient not found");
-  const [visits, vitals, attachments, appts] = await Promise.all([
+  const [visits, vitals, attachments, appts, tasks] = await Promise.all([
     db.prepare("SELECT * FROM visits WHERE patient_id = ? ORDER BY date DESC, created_at DESC LIMIT 100").bind(patient.id).all(),
     db.prepare("SELECT * FROM vitals WHERE patient_id = ? ORDER BY recorded_at DESC LIMIT 100").bind(patient.id).all(),
     db
-      .prepare("SELECT id, visit_id, category, content_type, size_bytes, caption, taken_on, created_at, uploaded_by FROM attachments WHERE patient_id = ? AND archived = 0 ORDER BY created_at DESC")
+      .prepare("SELECT id, visit_id, task_id, category, content_type, size_bytes, caption, taken_on, created_at, uploaded_by FROM attachments WHERE patient_id = ? AND archived = 0 ORDER BY created_at DESC")
       .bind(patient.id)
       .all(),
     db.prepare(`${APPOINTMENT_SELECT} WHERE a.patient_id = ? ORDER BY a.date DESC, a.slot_start DESC LIMIT 50`).bind(patient.id).all<AppointmentView>(),
+    db
+      .prepare(
+        `SELECT t.id, t.appointment_id, t.kind, t.department, t.title, t.instructions, t.status, t.result_note, t.amount, t.created_at, t.done_at, u.name AS done_name
+         FROM tasks t LEFT JOIN users u ON u.id = t.done_by WHERE t.patient_id = ? ORDER BY t.created_at DESC LIMIT 200`,
+      )
+      .bind(patient.id)
+      .all(),
   ]);
   return c.json({
     patient,
@@ -94,6 +101,7 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
     vitals: vitals.results,
     attachments: attachments.results,
     appointments: appts.results.map(({ manage_token: _s, ...a }) => ({ ...a, token: tokenLabel(a) })),
+    tasks: tasks.results,
     canEditClinical: can(c, "records.clinical"),
   });
 });
@@ -258,6 +266,7 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
   if (!(ATTACHMENT_CATEGORIES as readonly string[]).includes(category)) throw new ApiError(422, "Unknown category");
   const caption = String(form.get("caption") ?? "").slice(0, 200) || null;
   const visitId = String(form.get("visitId") ?? "") || null;
+  const taskId = String(form.get("taskId") ?? "") || null;
   const takenOn = String(form.get("takenOn") ?? "");
 
   const id = newId("att");
@@ -270,10 +279,10 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
     await db.batch([
       db
         .prepare(
-          `INSERT INTO attachments (id, patient_id, visit_id, category, r2_key, content_type, size_bytes, caption, taken_on, uploaded_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO attachments (id, patient_id, visit_id, task_id, category, r2_key, content_type, size_bytes, caption, taken_on, uploaded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, patientId, visitId, category, key, file.type, file.size, caption, isDate(takenOn) ? takenOn : null, me.id, nowIso()),
+        .bind(id, patientId, visitId, taskId, category, key, file.type, file.size, caption, isDate(takenOn) ? takenOn : null, me.id, nowIso()),
       auditStmt(db, me.id, "upload", "attachment", id, { patient: patientId, category, size: file.size }),
     ]);
   } catch (err) {

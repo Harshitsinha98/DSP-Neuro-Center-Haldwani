@@ -1,0 +1,494 @@
+import { DEPARTMENTS, ORDERABLE, STAGE_LABELS, addDays, formatDateLong, formatTime12, istNow, type Department, type Stage } from "@dsp/shared";
+import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Pill, Plus, Stethoscope, UserCirclePlus, Warning } from "@phosphor-icons/react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
+import BookingSheet from "../components/BookingSheet";
+import { Lightbox, Thumbs, VitalsForm, istDateOf, type Attachment, type Vitals } from "../components/records";
+import { Sheet, Skeleton, useAsync, useToast } from "../components/ui";
+import { get, post, type Service } from "../lib/api";
+import { useOnLive } from "../lib/live";
+import { OPEN, TASK_TONE, since, type TeamMember, type Visit } from "../lib/workflow";
+
+type Col = { key: string; title: string; icon: typeof Bell; tone: string; match: (v: Visit) => boolean };
+
+const stageOf = (v: Visit): Stage | "expected" | null => {
+  if (v.stage) return v.stage;
+  if (v.status === "arrived") return "arrived";
+  if (v.status === "in_consultation") return "with_doctor";
+  if (v.status === "completed") return "done";
+  if (["booked", "confirmed"].includes(v.status)) return "expected";
+  return null;
+};
+
+const COLS: Col[] = [
+  { key: "expected", title: "Expected today", icon: ClipboardText, tone: "bg-paper-2", match: (v) => stageOf(v) === "expected" },
+  { key: "arrived", title: "Arrived", icon: UserCirclePlus, tone: "bg-amber-soft", match: (v) => stageOf(v) === "arrived" },
+  { key: "vitals", title: "Vitals", icon: Heartbeat, tone: "bg-sky-soft", match: (v) => stageOf(v) === "vitals" },
+  { key: "vitals_done", title: "Verify", icon: CheckCircle, tone: "bg-violet-soft", match: (v) => stageOf(v) === "vitals_done" },
+  { key: "ready", title: "Ready for doctor", icon: ArrowRight, tone: "bg-sage-soft", match: (v) => stageOf(v) === "ready" || stageOf(v) === "review" },
+  { key: "with_doctor", title: "With doctor", icon: Stethoscope, tone: "bg-ink text-paper", match: (v) => stageOf(v) === "with_doctor" },
+  { key: "tests", title: "In tests", icon: Flask, tone: "bg-sky-soft", match: (v) => stageOf(v) === "tests" },
+  { key: "pharmacy", title: "Pharmacy", icon: Pill, tone: "bg-amber-soft", match: (v) => stageOf(v) === "pharmacy" },
+  { key: "checkout", title: "Checkout", icon: CheckCircle, tone: "bg-sage-soft", match: (v) => stageOf(v) === "checkout" },
+];
+
+export default function Desk() {
+  const toast = useToast();
+  const today = istNow().date;
+  const [date, setDate] = useState(today);
+  const board = useAsync(() => get<{ visits: Visit[] }>(`/board?date=${date}`), [date]);
+  const team = useAsync(() => get<{ team: TeamMember[] }>("/team"), []);
+  const services = useAsync(() => get<{ services: Service[] }>("/settings"), []);
+  const [mobileCol, setMobileCol] = useState("arrived");
+  const [allocate, setAllocate] = useState<Visit | null>(null);
+  const [verify, setVerify] = useState<Visit | null>(null);
+  const [route, setRoute] = useState<Visit | null>(null);
+  const [booking, setBooking] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [, tick] = useState(0);
+  useOnLive(() => board.reload());
+  useEffect(() => {
+    const id = setInterval(() => tick((x) => x + 1), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const visits = board.data?.visits ?? [];
+  const notes = visits.flatMap((v) => v.tasks.filter((t) => t.kind === "note" && t.status === "pending").map((t) => ({ t, v })));
+  const doctorBusy = visits.some((v) => stageOf(v) === "with_doctor");
+  const doneCount = visits.filter((v) => stageOf(v) === "done").length;
+
+  async function act(v: Visit, path: string, body?: unknown, okMsg?: string) {
+    setBusyId(v.id);
+    try {
+      await post(`/visits/${v.id}/${path}`, body ?? {});
+      if (okMsg) toast(okMsg);
+      board.reload();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const Card = ({ v }: { v: Visit }) => {
+    const s = stageOf(v);
+    const vit = v.tasks.find((t) => t.kind === "vitals" && t.status !== "cancelled");
+    const work = v.tasks.filter((t) => t.kind === "test" || t.kind === "pharmacy");
+    const bill = v.tasks.find((t) => t.kind === "pharmacy" && t.amount != null)?.amount;
+    const busy = busyId === v.id;
+    return (
+      <motion.li layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3.5">
+        <div className="flex items-start gap-3">
+          <span className={`num grid h-11 w-14 shrink-0 place-items-center rounded-xl text-[0.8rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
+          <div className="min-w-0 flex-1">
+            <Link to={`/patients/${v.patient_id}`} className="block truncate font-semibold hover:underline">
+              {v.patient_name}
+            </Link>
+            <p className="truncate text-xs text-muted">
+              {[v.patient_age ? `${v.patient_age}y` : null, v.patient_gender?.[0]?.toUpperCase(), formatTime12(v.slot_start), v.service_code].filter(Boolean).join(" · ")}
+            </p>
+          </div>
+          <a href={`tel:+${v.patient_phone}`} className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Call ${v.patient_name}`}>
+            <Phone size={16} />
+          </a>
+        </div>
+        {(v.complaint || v.is_followup === 1 || s === "review") && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {s === "review" && <span className="chip bg-ember-soft text-ember-deep">Show reports to doctor</span>}
+            {v.is_followup === 1 && <span className="chip bg-sage-soft text-sage">Follow-up</span>}
+            {v.complaint && <span className="truncate text-xs text-ink-2">{v.complaint}</span>}
+          </div>
+        )}
+        {s === "vitals" && vit && (
+          <p className="mt-2 text-xs text-muted">
+            <b className="text-ink-2">{vit.assigned_name ?? "Staff"}</b> · {vit.status === "in_progress" ? "working" : "assigned"} {since(vit.created_at)} ago
+          </p>
+        )}
+        {work.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1">
+            {work.map((t) => (
+              <span key={t.id} className={`chip ${TASK_TONE[t.status]}`}>
+                {DEPARTMENTS[t.department].en}
+                {t.amount != null ? ` ₹${t.amount}` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+        {s && s !== "expected" && s !== "done" && v.stage_at && <p className="mt-2 text-[0.7rem] text-faint">In this step for {since(v.stage_at)}</p>}
+
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {s === "expected" && date === today && (
+            <button type="button" disabled={busy} className="btn btn-primary btn-sm flex-1" onClick={() => act(v, "arrive", {}, `${v.patient_name} arrived`)}>
+              Mark arrived
+            </button>
+          )}
+          {s === "arrived" && (
+            <>
+              <button type="button" className="btn btn-primary btn-sm flex-1" onClick={() => setAllocate(v)}>
+                Allocate vitals
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setVerify(v)}>
+                Do it myself
+              </button>
+            </>
+          )}
+          {s === "vitals" && (
+            <button type="button" className="btn btn-ghost btn-sm flex-1" onClick={() => setAllocate(v)}>
+              Reassign
+            </button>
+          )}
+          {s === "vitals_done" && (
+            <button type="button" className="btn btn-sm flex-1 bg-violet text-white" onClick={() => setVerify(v)}>
+              Review & verify
+            </button>
+          )}
+          {(s === "ready" || s === "review") && (
+            <button type="button" disabled={busy} className={`btn btn-sm flex-1 ${doctorBusy ? "btn-ghost" : "btn-ember"}`} onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent to the doctor`)}>
+              Send to doctor{doctorBusy ? " (cabin busy)" : ""}
+            </button>
+          )}
+          {(s === "tests" || s === "pharmacy" || s === "checkout") && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRoute(v)}>
+              <Plus size={14} /> Department
+            </button>
+          )}
+          {s === "checkout" && (
+            <button type="button" disabled={busy} className="btn btn-primary btn-sm flex-1" onClick={() => act(v, "complete", {}, `${v.patient_name}: visit complete`)}>
+              Complete visit{bill != null ? ` · ₹${bill}` : ""}
+            </button>
+          )}
+        </div>
+      </motion.li>
+    );
+  };
+
+  return (
+    <div>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm text-muted">{formatDateLong(date, "en")}</p>
+          <h1 className="display text-[2.4rem]">Front desk</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl bg-card p-1 ring-1 ring-rule">
+            {[addDays(today, -1), today, addDays(today, 1)].map((d) => (
+              <button key={d} type="button" onClick={() => setDate(d)} className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${date === d ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}>
+                {d === today ? "Today" : d < today ? "Yesterday" : "Tomorrow"}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="btn btn-ember" onClick={() => setBooking(true)}>
+            <Plus size={18} weight="bold" /> Walk-in / booking
+          </button>
+        </div>
+      </div>
+
+      <dl className="mb-6 grid grid-cols-3 gap-2 sm:grid-cols-5 sm:gap-3">
+        {[
+          ["In clinic", visits.filter((v) => !["expected", "done", null].includes(stageOf(v) as string)).length],
+          ["Waiting for doctor", visits.filter((v) => ["ready", "review"].includes(stageOf(v) as string)).length],
+          ["In tests", visits.filter((v) => stageOf(v) === "tests").length],
+          ["Expected", visits.filter((v) => stageOf(v) === "expected").length],
+          ["Done", doneCount],
+        ].map(([k, n]) => (
+          <div key={k} className={`card px-3 py-2.5 sm:px-4 sm:py-3 ${k === "Done" || k === "Expected" ? "hidden sm:block" : ""}`}>
+            <dt className="truncate text-[0.7rem] text-muted sm:text-xs">{k}</dt>
+            <dd className="num display mt-0.5 text-2xl sm:text-3xl">{n}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <AnimatePresence>
+        {notes.length > 0 && (
+          <motion.section initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mb-6 rounded-3xl bg-ink p-5 text-paper">
+            <p className="flex items-center gap-2 text-sm font-semibold text-paper/70">
+              <Note size={18} /> Notes from the doctor
+            </p>
+            <ul className="mt-3 space-y-2">
+              {notes.map(({ t, v }) => (
+                <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white/5 px-4 py-3">
+                  <span>
+                    <b>{v.patient_name}</b> <span className="text-paper/50">· {v.token}</span>
+                    <span className="mt-0.5 block text-paper/85">{t.instructions}</span>
+                  </span>
+                  <span className="flex gap-2">
+                    <button type="button" className="btn btn-sm bg-white/10 text-paper" onClick={() => setRoute(v)}>
+                      Send to department
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm bg-paper text-ink"
+                      onClick={async () => {
+                        await post(`/tasks/${t.id}/ack`);
+                        board.reload();
+                      }}
+                    >
+                      Done
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile: one column at a time */}
+      <div className="scroll-x -mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 lg:hidden">
+        {COLS.map((c) => {
+          const n = visits.filter(c.match).length;
+          return (
+            <button key={c.key} type="button" onClick={() => setMobileCol(c.key)} className={`btn btn-sm shrink-0 ${mobileCol === c.key ? "btn-primary" : "btn-ghost"}`}>
+              {c.title}
+              <span className={`num grid h-5 min-w-5 place-items-center rounded-full px-1 text-[0.7rem] ${n ? "bg-ember text-white" : "bg-paper-2 text-faint"}`}>{n}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {!board.data ? (
+        <div className="flex gap-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-96 w-72 shrink-0" />
+          ))}
+        </div>
+      ) : (
+        <LayoutGroup>
+          <div className="scroll-x -mx-4 flex gap-4 overflow-x-auto px-4 pb-6 md:-mx-8 md:px-8">
+            {COLS.map((c) => {
+              const items = visits.filter(c.match);
+              const Icon = c.icon;
+              return (
+                <section key={c.key} className={`w-full shrink-0 lg:w-[19rem] ${mobileCol === c.key ? "block" : "hidden lg:block"}`}>
+                  <header className="mb-3 flex items-center justify-between gap-2 px-1">
+                    <span className="flex items-center gap-2 text-sm font-semibold">
+                      <span className={`grid size-7 place-items-center rounded-lg ${c.tone}`}>
+                        <Icon size={15} weight="bold" />
+                      </span>
+                      {c.title}
+                    </span>
+                    <span className="num text-sm text-faint">{items.length}</span>
+                  </header>
+                  <ul className="min-h-24 space-y-2.5 rounded-3xl bg-paper-2/60 p-2">
+                    <AnimatePresence initial={false}>
+                      {items.map((v) => (
+                        <Card key={v.id} v={v} />
+                      ))}
+                    </AnimatePresence>
+                    {items.length === 0 && <li className="px-3 py-6 text-center text-xs text-faint">Nobody here</li>}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
+        </LayoutGroup>
+      )}
+
+      {allocate && team.data && (
+        <AllocateSheet
+          visit={allocate}
+          team={team.data.team}
+          load={(id) => visits.reduce((n, v) => n + v.tasks.filter((t) => t.assigned_to === id && OPEN.includes(t.status)).length, 0)}
+          onClose={() => setAllocate(null)}
+          onDone={(name) => {
+            setAllocate(null);
+            board.reload();
+            toast(`Sent to ${name}`);
+          }}
+        />
+      )}
+      {verify && (
+        <VerifySheet
+          visit={verify}
+          onClose={() => setVerify(null)}
+          onDone={() => {
+            setVerify(null);
+            board.reload();
+          }}
+        />
+      )}
+      {route && (
+        <RouteSheet
+          visit={route}
+          onClose={() => setRoute(null)}
+          onDone={() => {
+            setRoute(null);
+            board.reload();
+          }}
+        />
+      )}
+      {booking && services.data && (
+        <BookingSheet
+          services={services.data.services.filter((s) => s.active)}
+          initialDate={today}
+          defaultSource="walk_in"
+          onClose={() => setBooking(false)}
+          onDone={(a) => {
+            setBooking(false);
+            board.reload();
+            toast(`Token ${a.token} for ${a.patient_name}`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function AllocateSheet({ visit, team, load, onClose, onDone }: { visit: Visit; team: TeamMember[]; load: (id: string) => number; onClose: () => void; onDone: (name: string) => void }) {
+  const toast = useToast();
+  const [note, setNote] = useState("");
+  const people = useMemo(() => team.filter((m) => m.departments.includes("triage")).sort((a, b) => load(a.id) - load(b.id)), [team]);
+  return (
+    <Sheet open onClose={onClose} title={`Vitals for ${visit.patient_name}`}>
+      <p className="text-sm text-muted">The person you pick gets this patient on their phone to record vitals and photograph old reports.</p>
+      <ul className="mt-4 space-y-2">
+        {people.length === 0 && <li className="rounded-xl bg-amber-soft px-4 py-3 text-sm">No staff with “Vitals & reports” yet. Add it to someone in Staff → Manage.</li>}
+        {people.map((m) => {
+          const n = load(m.id);
+          return (
+            <li key={m.id}>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-2xl bg-card px-4 py-3 text-left ring-1 ring-rule transition hover:ring-ink"
+                onClick={async () => {
+                  try {
+                    await post(`/visits/${visit.id}/allocate`, { userId: m.id, instructions: note || undefined });
+                    onDone(m.name);
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : String(e), "error");
+                  }
+                }}
+              >
+                <span>
+                  <span className="block font-semibold">{m.name}</span>
+                  <span className="text-xs text-muted">{m.staffType ?? m.role}</span>
+                </span>
+                <span className={`chip ${n === 0 ? "bg-sage-soft text-sage" : "bg-amber-soft text-amber"}`}>{n === 0 ? "Free" : `${n} patient${n > 1 ? "s" : ""}`}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <input className="input mt-4" placeholder="Instruction (optional), e.g. check sugar too" value={note} onChange={(e) => setNote(e.target.value)} />
+    </Sheet>
+  );
+}
+
+type Profile = { patient: { id: string; uid: string }; vitals: Vitals[]; attachments: Attachment[] };
+
+function VerifySheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const prof = useAsync(() => get<Profile>(`/patients/${visit.patient_id}`), [visit.patient_id]);
+  const [open, setOpen] = useState<Attachment | null>(null);
+  const today = istNow().date;
+  const todayVitals = prof.data?.vitals.filter((v) => istDateOf(v.recorded_at) === today) ?? [];
+  const todayFiles = prof.data?.attachments.filter((a) => istDateOf(a.created_at) === today) ?? [];
+  const v = todayVitals[0];
+  const vitTask = visit.tasks.find((t) => t.kind === "vitals" && t.status !== "cancelled");
+  return (
+    <Sheet open onClose={onClose} title={`Verify · ${visit.patient_name}`} wide>
+      {!prof.data ? (
+        <Skeleton className="h-48" />
+      ) : (
+        <div className="space-y-5">
+          {vitTask?.done_name && (
+            <p className="text-sm text-muted">
+              Recorded by <b className="text-ink">{vitTask.done_name}</b> {since(vitTask.done_at)} ago{vitTask.result_note ? ` · “${vitTask.result_note}”` : ""}
+            </p>
+          )}
+          {v ? (
+            <dl className="num grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {(
+                [
+                  ["BP", v.bp_systolic != null ? `${v.bp_systolic}/${v.bp_diastolic ?? "–"}` : null],
+                  ["Pulse", v.pulse],
+                  ["SpO₂", v.spo2 != null ? `${v.spo2}%` : null],
+                  ["Temp", v.temperature_f != null ? `${v.temperature_f}°F` : null],
+                  ["Weight", v.weight_kg != null ? `${v.weight_kg} kg` : null],
+                  ["Sugar", v.sugar_mgdl],
+                ] as const
+              ).map(([k, val]) => (
+                <div key={k} className="rounded-2xl bg-paper-2 px-3 py-2.5">
+                  <dt className="text-[0.7rem] text-muted">{k}</dt>
+                  <dd className="text-lg font-semibold">{val ?? "—"}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <div className="rounded-2xl bg-amber-soft p-4">
+              <p className="flex items-center gap-2 font-semibold text-amber">
+                <Warning size={18} /> No vitals yet today
+              </p>
+              <div className="mt-3">
+                <VitalsForm patientId={visit.patient_id} onSaved={prof.reload} compact />
+              </div>
+            </div>
+          )}
+          <div>
+            <p className="label">Reports added today ({todayFiles.length})</p>
+            {todayFiles.length ? <Thumbs patientId={visit.patient_id} files={todayFiles} onOpen={setOpen} /> : <p className="text-sm text-faint">None. That's fine if the patient brought nothing.</p>}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-rule pt-4">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Later
+            </button>
+            <button
+              type="button"
+              className="btn btn-ember"
+              disabled={!v}
+              onClick={async () => {
+                try {
+                  await post(`/visits/${visit.id}/verify`);
+                  toast("Verified. Send to doctor is unlocked.");
+                  onDone();
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                }
+              }}
+            >
+              <CheckCircle size={18} /> Verified, ready for doctor
+            </button>
+          </div>
+          <Lightbox patientId={visit.patient_id} files={todayFiles} open={open} onClose={() => setOpen(null)} />
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [dep, setDep] = useState<Department>("xray");
+  const [note, setNote] = useState(visit.tasks.find((t) => t.kind === "note" && t.status === "pending")?.instructions ?? "");
+  return (
+    <Sheet open onClose={onClose} title={`Send ${visit.patient_name} to`}>
+      <div className="grid grid-cols-2 gap-2">
+        {ORDERABLE.map((d) => (
+          <button key={d} type="button" onClick={() => setDep(d)} aria-pressed={dep === d} className={`rounded-2xl px-4 py-3 text-left font-semibold ring-1 transition ${dep === d ? "bg-ink text-paper ring-ink" : "bg-card ring-rule hover:ring-ink"}`}>
+            {DEPARTMENTS[d].en}
+            <span className={`block text-xs font-normal ${dep === d ? "text-paper/60" : "text-muted"}`}>{DEPARTMENTS[d].hi}</span>
+          </button>
+        ))}
+      </div>
+      <textarea className="input mt-4 min-h-20" placeholder="What to do (from the doctor's note)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <button
+        type="button"
+        className="btn btn-ember mt-4 w-full"
+        onClick={async () => {
+          try {
+            await post(`/visits/${visit.id}/route`, { department: dep, instructions: note || undefined });
+            toast(`File sent to ${DEPARTMENTS[dep].en}`);
+            onDone();
+          } catch (e) {
+            toast(e instanceof Error ? e.message : String(e), "error");
+          }
+        }}
+      >
+        Send file to {DEPARTMENTS[dep].en}
+      </button>
+      <p className="mt-3 text-xs text-faint">Current step: {visit.stage ? STAGE_LABELS[visit.stage].en : "—"}</p>
+    </Sheet>
+  );
+}
+

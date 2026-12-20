@@ -1,0 +1,60 @@
+/**
+ * In-clinic patient journey, from arrival to checkout.
+ *
+ *  arrived ──allocate──▶ vitals ──staff done──▶ vitals_done ──reception verify──▶ ready
+ *     ready ──send to doctor──▶ with_doctor ──doctor finish──▶ tests | pharmacy | checkout
+ *     tests ──all tests done──▶ review (back to doctor) | pharmacy | checkout
+ *     pharmacy ──receipt uploaded──▶ checkout ──complete──▶ done
+ */
+export const STAGES = ["arrived", "vitals", "vitals_done", "ready", "with_doctor", "tests", "review", "pharmacy", "checkout", "done"] as const;
+export type Stage = (typeof STAGES)[number];
+
+export const STAGE_LABELS: Record<Stage, { en: string; hi: string }> = {
+  arrived: { en: "Arrived", hi: "पहुँच गए" },
+  vitals: { en: "Vitals in progress", hi: "वाइटल्स चल रहे हैं" },
+  vitals_done: { en: "Verify vitals", hi: "जाँचें" },
+  ready: { en: "Ready for doctor", hi: "डॉक्टर के लिए तैयार" },
+  with_doctor: { en: "With doctor", hi: "डॉक्टर के पास" },
+  tests: { en: "In tests", hi: "जाँच में" },
+  review: { en: "Back to doctor", hi: "रिपोर्ट दिखाने" },
+  pharmacy: { en: "Pharmacy", hi: "फ़ार्मेसी" },
+  checkout: { en: "Checkout", hi: "बाहर निकलना" },
+  done: { en: "Done", hi: "पूरा" },
+};
+
+export const DEPARTMENTS = {
+  triage: { en: "Vitals & reports", hi: "वाइटल्स और रिपोर्ट" },
+  xray: { en: "X-ray", hi: "एक्स-रे" },
+  neuro: { en: "NCV / EMG / EEG", hi: "NCV / EMG / EEG" },
+  pathology: { en: "Pathology / Lab", hi: "पैथोलॉजी" },
+  physio: { en: "Physiotherapy", hi: "फ़िज़ियोथेरेपी" },
+  daycare: { en: "Day-care / Injection", hi: "डे-केयर" },
+  pharmacy: { en: "Pharmacy", hi: "फ़ार्मेसी" },
+  reception: { en: "Reception", hi: "रिसेप्शन" },
+} as const;
+export type Department = keyof typeof DEPARTMENTS;
+export const DEPARTMENT_KEYS = Object.keys(DEPARTMENTS) as Department[];
+
+/** Departments a doctor can send a patient to after the consultation. */
+export const ORDERABLE: Department[] = ["xray", "neuro", "pathology", "physio", "daycare", "pharmacy"];
+
+/** Default departments for each staff job. Admins can change them per person. */
+export const STAFF_TYPE_DEPARTMENTS: Record<string, Department[]> = {
+  reception: ["reception"],
+  technician: ["triage", "xray", "neuro"],
+  nurse: ["triage", "daycare"],
+  physio: ["physio"],
+  pharmacy: ["pharmacy"],
+  lab: ["pathology"],
+};
+
+export const TASK_STATUSES = ["waiting", "pending", "in_progress", "done", "verified", "cancelled"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const OPEN_TASK: TaskStatus[] = ["waiting", "pending", "in_progress"];
+
+export const BUZZ_PRESETS = [
+  { key: "come", en: "Please come to the cabin", hi: "केबिन में आइए" },
+  { key: "next", en: "Send the next patient", hi: "अगला मरीज़ भेजिए" },
+  { key: "help", en: "Need help with the patient", hi: "मरीज़ के साथ मदद चाहिए" },
+  { key: "file", en: "Bring the patient's file", hi: "मरीज़ की फ़ाइल लाइए" },
+] as const;

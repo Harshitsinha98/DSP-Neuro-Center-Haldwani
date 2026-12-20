@@ -1,14 +1,14 @@
-import { PERMISSIONS, STAFF_TYPES, displayMobile, type Permission, type Role } from "@dsp/shared";
+import { DEPARTMENTS, DEPARTMENT_KEYS, PERMISSIONS, STAFF_TYPES, STAFF_TYPE_DEPARTMENTS, displayMobile, type Department, type Permission, type Role } from "@dsp/shared";
 import { Copy, UserPlus } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, patch, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
-type U = { id: string; name: string; phone: string; email: string | null; role: Role; staff_type: string | null; permissions: Permission[]; active: boolean; must_change_password: boolean; last_login_at: string | null };
+type U = { id: string; name: string; phone: string; email: string | null; role: Role; staff_type: string | null; permissions: Permission[]; departments: Department[]; active: boolean; must_change_password: boolean; last_login_at: string | null };
 type Data = { users: U[]; presets: Record<string, Permission[]>; forbidden: Permission[] };
 
-const TYPE_LABEL: Record<string, string> = { reception: "Reception", technician: "Technician (X-ray / NCV / EEG)", physio: "Physiotherapist", pharmacy: "Pharmacy", nurse: "Nurse / day-care" };
+const TYPE_LABEL: Record<string, string> = { reception: "Reception", technician: "Technician (X-ray / NCV / EEG)", nurse: "Nurse / day-care", lab: "Lab / pathology", physio: "Physiotherapist", pharmacy: "Pharmacy" };
 
 export default function Staff() {
   const { user, can } = useAuth();
@@ -118,6 +118,7 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
   const [role, setRole] = useState<Role>(person?.role ?? "staff");
   const [staffType, setStaffType] = useState(person?.staff_type ?? "reception");
   const [perms, setPerms] = useState<Permission[]>(person?.permissions ?? data.presets.reception ?? []);
+  const [deps, setDeps] = useState<Department[]>(person?.departments?.length ? person.departments : (STAFF_TYPE_DEPARTMENTS[person?.staff_type ?? "reception"] ?? []));
   const [busy, setBusy] = useState(false);
   const grantable = (Object.keys(PERMISSIONS) as Permission[]).filter((p) => !data.forbidden.includes(p) && myPerms.includes(p));
 
@@ -154,6 +155,7 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
                 onChange={(e) => {
                   setStaffType(e.target.value);
                   setPerms((data.presets[e.target.value] ?? []).filter((p) => grantable.includes(p)));
+                  setDeps(STAFF_TYPE_DEPARTMENTS[e.target.value] ?? []);
                 }}
               >
                 {STAFF_TYPES.map((t) => (
@@ -163,6 +165,19 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
                 ))}
               </select>
             </Field>
+            <div>
+              <span className="label">Gets patients from (shows up in their “My tasks”)</span>
+              <div className="flex flex-wrap gap-1.5">
+                {DEPARTMENT_KEYS.map((d) => {
+                  const on = deps.includes(d);
+                  return (
+                    <button key={d} type="button" aria-pressed={on} onClick={() => setDeps(on ? deps.filter((x) => x !== d) : [...deps, d])} className={`btn btn-sm ${on ? "btn-primary" : "btn-ghost"}`}>
+                      {DEPARTMENTS[d].en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div>
               <span className="label">What this person can do</span>
               <div className="divide-y divide-rule rounded-xl bg-paper-2 px-4">
@@ -210,10 +225,10 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
               setBusy(true);
               try {
                 if (person) {
-                  await patch(`/staff/${person.id}`, { name, ...(person.role === "staff" ? { staffType, permissions: perms } : {}) });
+                  await patch(`/staff/${person.id}`, { name, ...(person.role === "staff" ? { staffType, permissions: perms, departments: deps } : {}) });
                   onSaved();
                 } else {
-                  const r = await post<{ temporaryPassword: string }>("/staff", { name, phone, role, staffType: role === "staff" ? staffType : null, permissions: role === "staff" ? perms : undefined });
+                  const r = await post<{ temporaryPassword: string }>("/staff", { name, phone, role, staffType: role === "staff" ? staffType : null, permissions: role === "staff" ? perms : undefined, departments: role === "staff" ? deps : undefined });
                   onSaved({ name, phone: `+91 ${phone.replace(/\D/g, "").slice(-10)}`, password: r.temporaryPassword });
                 }
               } catch (e) {

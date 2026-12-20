@@ -12,3 +12,4 @@ PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do curl -sf localhost:8787/api/health >/dev/null && break; sleep 0.5; done
 ADMIN_PHONE=9876543299 ADMIN_PASSWORD="$PASS" node scripts/smoke.mjs
+ADMIN_PHONE=9876543299 node scripts/smoke-workflow.mjs
