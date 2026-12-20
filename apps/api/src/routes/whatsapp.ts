@@ -166,7 +166,14 @@ async function handleVerification(env: Env, from: string, text: string) {
     `बुकिंग ID: ${appt.code}`,
   ];
   if (appt.service_prep_hi) lines.push("", `तैयारी: ${appt.service_prep_hi}`);
-  lines.push("", "कृपया 10 मिनट पहले पहुँचें। एक दिन पहले हम आपको याद दिला देंगे।", "— DSP Neuro Center, हल्द्वानी");
+  lines.push(
+    "",
+    "बुकिंग देखने, समय बदलने या रद्द करने के लिए:",
+    `${env.PUBLIC_SITE_URL}/booking?code=${appt.code}&t=${appt.manage_token}`,
+    "",
+    "कृपया 10 मिनट पहले पहुँचें। एक दिन पहले हम आपको याद दिला देंगे।",
+    "— DSP Neuro Center, हल्द्वानी",
+  );
   await sendText(wa, env, from, lines.join("\n"));
   return "verified";
 }

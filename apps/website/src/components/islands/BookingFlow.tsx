@@ -1,6 +1,7 @@
 import { formatDateLong, formatTimeFor, istNow, monthName, weekdayName, normalizeIndianMobile } from "@dsp/shared";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { icsFor, localManageHref, saveBooking } from "../../lib/saved";
 import { ApiError, api, getConfig, type Booking, type DayInfo, type PublicConfig, type PublicService, type SessionSlots } from "../../lib/api";
 
 type Lang = "hi" | "en";
@@ -54,6 +55,14 @@ const COPY = {
     retry: "फिर कोशिश करें",
     min: "मिनट",
     another: "एक और बुकिंग",
+    calendar: "कैलेंडर में जोड़ें",
+    howTitle: "आपका टोकन कहाँ मिलेगा",
+    how: [
+      "WhatsApp पर कन्फर्म करते ही टोकन, समय और बुकिंग लिंक का मैसेज आ जाएगा।",
+      "यह बुकिंग इस फ़ोन में सेव हो गई है। ऊपर “मेरी बुकिंग” में कभी भी देखें।",
+      "दूसरे फ़ोन से: “मेरी बुकिंग” में बुकिंग ID और मोबाइल नंबर डालें।",
+      "एक दिन पहले शाम को WhatsApp पर याद दिलाने का मैसेज आएगा।",
+    ],
   },
   en: {
     steps: ["Service", "Time", "Your details"],
@@ -102,6 +111,14 @@ const COPY = {
     retry: "Try again",
     min: "min",
     another: "Make another booking",
+    calendar: "Add to calendar",
+    howTitle: "Where to find your token",
+    how: [
+      "Once you confirm on WhatsApp, you get a message with your token, time and booking link.",
+      "This booking is saved on this phone. Open “My booking” at the top any time.",
+      "From another phone: enter your booking ID and mobile number in “My booking”.",
+      "The evening before, you get a WhatsApp reminder.",
+    ],
   },
 };
 
@@ -217,9 +234,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
         website: form.website,
       });
       setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null });
-      try {
-        localStorage.setItem("dsp:last-booking", JSON.stringify({ url: res.manageUrl, code: res.booking.code, date: res.booking.date }));
-      } catch {}
+      saveBooking({ code: res.booking.code, url: res.manageUrl, date: res.booking.date, slot: res.booking.slotStart, token: res.booking.token, serviceHi: res.booking.serviceNameHi, serviceEn: res.booking.serviceNameEn });
       go(3);
     } catch (err) {
       if (err instanceof ApiError && err.code === "slot_full") {
@@ -572,7 +587,7 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
           <div className="flex items-end gap-8 sm:flex-col sm:items-end sm:justify-between sm:gap-0 sm:text-right">
             <div>
               <p className="text-xs tracking-wider text-paper/50 uppercase">{c.token}</p>
-              <p className="num display text-5xl text-ember">{b.token}</p>
+              <p className="num display text-4xl whitespace-nowrap text-ember sm:text-5xl">{b.token}</p>
             </div>
             <div>
               <p className="text-xs tracking-wider text-paper/50 uppercase">{c.id}</p>
@@ -609,7 +624,7 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
       <div className="mt-8 rounded-2xl bg-paper-2 p-5">
         <p className="text-sm text-ink-2">{c.saveNote}</p>
         <div className="mt-4 flex flex-wrap gap-3">
-          <a href={`${lang === "en" ? "/en" : ""}${done.manageUrl.replace(/^https?:\/\/[^/]+/, "")}`} className="btn btn-primary !min-h-11 text-sm">
+          <a href={localManageHref(done.manageUrl, lang)} className="btn btn-primary !min-h-11 text-sm">
             {c.manage}
           </a>
           <button
@@ -625,7 +640,26 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
           >
             {copied ? c.copied : c.copy}
           </button>
+          <a
+            className="btn btn-ghost !min-h-11 text-sm"
+            download={`dsp-booking-${b.code}.ics`}
+            href={icsFor({ code: b.code, date: b.date, slotStart: b.slotStart, slotEnd: b.slotEnd, service: lang === "hi" ? b.serviceNameHi : b.serviceNameEn, token: b.token, url: done.manageUrl })}
+          >
+            {c.calendar}
+          </a>
         </div>
+      </div>
+
+      <div className="mt-8">
+        <p className="eyebrow">{c.howTitle}</p>
+        <ol className="mt-4 space-y-3">
+          {c.how.map((line, i) => (
+            <li key={i} className="flex gap-3 text-ink-2">
+              <span className="num grid size-7 shrink-0 place-items-center rounded-full bg-ink text-xs font-semibold text-paper">{i + 1}</span>
+              <span className="pt-0.5">{line}</span>
+            </li>
+          ))}
+        </ol>
       </div>
       <a href={typeof window !== "undefined" ? window.location.pathname : "/book"} className="link-underline mt-8 inline-block text-sm font-semibold text-muted">
         {c.another}

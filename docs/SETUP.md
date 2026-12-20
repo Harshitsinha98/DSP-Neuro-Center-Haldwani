@@ -98,8 +98,8 @@ npm run db:migrate:remote -w @dsp/api
 
 # Secrets
 cd apps/api
-openssl rand -base64 32 | npx wrangler secret put TOKEN_ENCRYPTION_KEY
-openssl rand -hex 24    | npx wrangler secret put WHATSAPP_VERIFY_TOKEN
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx wrangler secret put TOKEN_ENCRYPTION_KEY
+node -e "process.stdout.write(require('crypto').randomBytes(24).toString('hex'))" | npx wrangler secret put WHATSAPP_VERIFY_TOKEN
 npx wrangler secret put META_APP_ID
 npx wrangler secret put META_APP_SECRET
 npx wrangler secret put META_ES_CONFIG_ID
@@ -122,6 +122,28 @@ so cookies stay first-party and no CORS is needed.
 **Backups.** D1 keeps point-in-time recovery (Time Travel: 7 days on the free plan, 30 on paid). For an extra copy, run
 `npx wrangler d1 export dsp_neuro --remote --output backup-$(date +%F).sql` weekly and keep it
 outside Cloudflare. Files in R2 are never deleted by the app; "Archive" only hides them.
+
+## 4b. Current live deployment (before the domain is attached)
+
+| Part | Address |
+|---|---|
+| Patient website | https://dsp-website-ds4.pages.dev |
+| Staff portal | https://dsp-portal-95g.pages.dev |
+| API Worker | https://dsp-neuro-api.dspneurocenterhld.workers.dev |
+
+The Pages sites forward `/api/*` to the Worker with a small function (`apps/*/functions/api/[[path]].ts`) and a service binding.
+When `dspneurocenter.in` is on Cloudflare: uncomment `routes` in `apps/api/wrangler.toml`, set `PUBLIC_SITE_URL` / `PORTAL_URL`
+to the real hosts, redeploy the Worker, attach the custom domains to the two Pages projects, and delete the two `functions/` folders.
+Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`). For the Connect button to open on the temporary portal, `dsp-portal-95g.pages.dev` must be in the CodeSkate app's App domains and *Allowed domains for the JavaScript SDK*; the webhook override points to `https://dsp-website-ds4.pages.dev/api/whatsapp/webhook` until the domain is attached (reconnect WhatsApp after the domain switch so the override URL updates).
+
+## 4c. How patients get back to their token
+
+1. **WhatsApp:** after the patient confirms, the reply contains the token, time and private booking link.
+2. **Same phone:** every booking (and every booking link opened) is saved in the browser; *My booking* lists them.
+3. **Any phone, no WhatsApp needed:** *My booking → Booking ID* + mobile number opens the booking.
+4. **WhatsApp login:** once WhatsApp is connected and the `dsp_login_otp` authentication template is approved,
+   *My booking* also offers mobile number + WhatsApp code; the patient stays signed in for 30 days and sees all bookings on that number.
+5. **Calendar:** the ticket page has *Add to calendar* (.ics with a 2-hour alarm).
 
 ## 5. Things still to confirm with the clinic
 

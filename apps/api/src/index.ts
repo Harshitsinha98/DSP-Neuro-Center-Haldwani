@@ -6,6 +6,7 @@ import { ApiError } from "./lib/http";
 import { appointmentRoutes } from "./routes/appointments";
 import { authRoutes } from "./routes/auth";
 import { patientRoutes } from "./routes/patients";
+import { patientAccessRoutes } from "./routes/patientAccess";
 import { publicRoutes } from "./routes/public";
 import { reportRoutes } from "./routes/reports";
 import { settingsRoutes } from "./routes/settings";
@@ -24,6 +25,7 @@ app.use("*", async (c, next) => {
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
+app.route("/api/public", patientAccessRoutes);
 app.route("/api/public", publicRoutes);
 app.route("/api/whatsapp/webhook", whatsappWebhook);
 app.route("/api/auth", authRoutes);
