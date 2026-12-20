@@ -1,0 +1,175 @@
+/**
+ * WhatsApp Cloud API client. The clinic's WABA is onboarded through the
+ * CodeSkate Meta app (Tech Provider) with Embedded Signup; the resulting
+ * business token is stored AES-GCM encrypted in settings.whatsapp.
+ */
+import type { Env } from "../env";
+import { decryptSecret } from "../lib/crypto";
+import { getSetting } from "../lib/db";
+
+export class GraphError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public metaCode?: number,
+  ) {
+    super(message);
+  }
+}
+
+export async function graph<T = any>(
+  env: Env,
+  path: string,
+  opts: { method?: string; token: string; body?: unknown; query?: Record<string, string> },
+): Promise<T> {
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path.replace(/^\//, "")}`);
+  for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
+  const res = await fetch(url, {
+    method: opts.method ?? (opts.body ? "POST" : "GET"),
+    headers: { Authorization: `Bearer ${opts.token}`, ...(opts.body ? { "Content-Type": "application/json" } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok || data?.error) {
+    const e = data?.error ?? {};
+    const detail = e.error_user_msg || e.error_data?.details || e.message || `Meta responded ${res.status}`;
+    throw new GraphError(detail, res.status, e.code);
+  }
+  return data as T;
+}
+
+export async function exchangeCode(env: Env, code: string): Promise<string> {
+  if (!env.META_APP_ID || !env.META_APP_SECRET) throw new GraphError("Meta app is not configured on the server", 503);
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/oauth/access_token`);
+  url.searchParams.set("client_id", env.META_APP_ID);
+  url.searchParams.set("client_secret", env.META_APP_SECRET);
+  url.searchParams.set("code", code);
+  const res = await fetch(url);
+  const data = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok || !data.access_token) throw new GraphError(data?.error?.message ?? "Could not exchange the Meta code", res.status);
+  return data.access_token as string;
+}
+
+export type ActiveWhatsApp = { token: string; phoneNumberId: string; wabaId: string; displayPhone: string; language: string };
+
+export async function activeWhatsApp(env: Env): Promise<ActiveWhatsApp | null> {
+  const s = await getSetting(env.DB, "whatsapp");
+  if (!s.connected || !s.tokenEncrypted || !s.phoneNumberId || !s.wabaId || !env.TOKEN_ENCRYPTION_KEY) return null;
+  return {
+    token: await decryptSecret(s.tokenEncrypted, env.TOKEN_ENCRYPTION_KEY),
+    phoneNumberId: s.phoneNumberId,
+    wabaId: s.wabaId,
+    displayPhone: s.displayPhone ?? "",
+    language: s.templateLanguage ?? "hi",
+  };
+}
+
+/** Meta rejects template parameters that contain newlines, tabs or 4+ spaces. */
+function cleanParam(value: string): string {
+  return value.replace(/[\r\n\t]+/g, " ").replace(/ {4,}/g, "   ").trim().slice(0, 900) || "-";
+}
+
+export async function sendTemplate(wa: ActiveWhatsApp, env: Env, to: string, name: string, params: string[]) {
+  const data = await graph<{ messages?: { id: string }[] }>(env, `${wa.phoneNumberId}/messages`, {
+    token: wa.token,
+    body: {
+      messaging_product: "whatsapp",
+      to,
+      type: "template",
+      template: {
+        name,
+        language: { code: wa.language },
+        components: params.length ? [{ type: "body", parameters: params.map((text) => ({ type: "text", text: cleanParam(text) })) }] : [],
+      },
+    },
+  });
+  return data.messages?.[0]?.id ?? null;
+}
+
+/** Free-form text; only allowed within 24 hours of the patient's last message. */
+export async function sendText(wa: ActiveWhatsApp, env: Env, to: string, body: string) {
+  const data = await graph<{ messages?: { id: string }[] }>(env, `${wa.phoneNumberId}/messages`, {
+    token: wa.token,
+    body: { messaging_product: "whatsapp", to, type: "text", text: { body, preview_url: false } },
+  });
+  return data.messages?.[0]?.id ?? null;
+}
+
+/**
+ * Utility templates the clinic needs. The portal can submit these to Meta
+ * for approval in one click (Settings → WhatsApp → Create templates).
+ * Parameter order must match `templateParams` in notifications.ts.
+ */
+export const TEMPLATES = {
+  booking_confirmation: {
+    name: "dsp_booking_confirmed",
+    body:
+      "नमस्ते {{1}}, DSP Neuro Center में आपकी बुकिंग कन्फर्म है।\n\nसेवा: {{2}}\nतारीख: {{3}}\nसमय: {{4}}\nटोकन: {{5}}\nबुकिंग ID: {{6}}\n\nकृपया समय से 10 मिनट पहले पहुँचें और पुरानी रिपोर्ट साथ लाएँ।",
+    example: ["रमेश", "न्यूरोसर्जन परामर्श", "सोमवार, 12 जनवरी", "सुबह 10:30", "OPD-07", "K7M2QX"],
+  },
+  reminder_day_before: {
+    name: "dsp_reminder_tomorrow",
+    body:
+      "नमस्ते {{1}}, याद दिला दें कि कल {{2}} को {{3}} बजे DSP Neuro Center में आपकी {{4}} की बुकिंग है। आपका टोकन {{5}} है।\n\nतैयारी: {{6}}\n\nसमय बदलना हो तो क्लिनिक पर कॉल करें।",
+    example: ["रमेश", "सोमवार, 12 जनवरी", "सुबह 10:30", "EEG जाँच", "EG-04", "टेस्ट से पहले बाल धो लें, तेल न लगाएँ।"],
+  },
+  reminder_same_day: {
+    name: "dsp_reminder_today",
+    body: "नमस्ते {{1}}, आज {{2}} बजे DSP Neuro Center में आपकी {{3}} की बुकिंग है। आपका टोकन {{4}} है।",
+    example: ["रमेश", "शाम 4:15", "न्यूरोसर्जन परामर्श", "OPD-02"],
+  },
+  followup_due: {
+    name: "dsp_followup_due",
+    body:
+      "नमस्ते {{1}}, डॉ. दीपक सिंह पँवार ने {{2}} को आपका फ़ॉलो-अप रखा है। अपनी सुविधा का समय यहाँ से बुक करें: {{3}}\n\nपिछली बार की रिपोर्ट और दवाइयाँ साथ लाएँ।",
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book"],
+  },
+  followup_missed: {
+    name: "dsp_followup_missed",
+    body:
+      "नमस्ते {{1}}, आपका फ़ॉलो-अप {{2}} को था। अगर अभी तक नहीं दिखाया है तो यहाँ से समय बुक करें: {{3}}\n\nकोई परेशानी हो तो क्लिनिक पर कॉल करें: {{4}}। धन्यवाद।",
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book", "+91 70555 95111"],
+  },
+  validity_ending: {
+    name: "dsp_followup_validity",
+    body:
+      "नमस्ते {{1}}, आपकी पिछली OPD जाँच की फ़ॉलो-अप वैधता {{2}} तक है। ज़रूरत हो तो समय यहाँ से बुक करें: {{3}} धन्यवाद।",
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book"],
+  },
+} as const;
+
+export type NotificationKind = keyof typeof TEMPLATES;
+
+export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
+  const results: { name: string; ok: boolean; detail: string }[] = [];
+  for (const t of Object.values(TEMPLATES)) {
+    try {
+      const r = await graph<{ id: string; status: string }>(env, `${wa.wabaId}/message_templates`, {
+        token: wa.token,
+        body: {
+          name: t.name,
+          language: wa.language,
+          category: "UTILITY",
+          components: [
+            { type: "BODY", text: t.body, example: { body_text: [t.example] } },
+            { type: "FOOTER", text: "DSP Neuro Center, Haldwani" },
+          ],
+        },
+      });
+      results.push({ name: t.name, ok: true, detail: r.status });
+    } catch (err) {
+      results.push({ name: t.name, ok: false, detail: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return results;
+}
+
+export async function listTemplates(wa: ActiveWhatsApp, env: Env) {
+  const data = await graph<{ data: { name: string; status: string; language: string; category: string }[] }>(
+    env,
+    `${wa.wabaId}/message_templates`,
+    { token: wa.token, query: { fields: "name,status,language,category", limit: "100" } },
+  );
+  const ours = new Set<string>(Object.values(TEMPLATES).map((t) => t.name));
+  return data.data.filter((t) => ours.has(t.name));
+}

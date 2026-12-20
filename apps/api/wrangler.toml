@@ -1,0 +1,42 @@
+name = "dsp-neuro-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# The API is served on the same origin as each site, so cookies stay first-party
+# and no CORS is needed:
+#   dspneurocenter.in/api/*         -> public booking API
+#   portal.dspneurocenter.in/api/*  -> staff API
+# Uncomment after the domain is added to Cloudflare.
+# routes = [
+#   { pattern = "dspneurocenter.in/api/*", zone_name = "dspneurocenter.in" },
+#   { pattern = "portal.dspneurocenter.in/api/*", zone_name = "dspneurocenter.in" },
+# ]
+
+[vars]
+PUBLIC_SITE_URL = "https://dspneurocenter.in"
+PORTAL_URL = "https://portal.dspneurocenter.in"
+META_GRAPH_VERSION = "v22.0"
+# Secrets (set with `wrangler secret put <NAME>`; for local dev put them in .dev.vars):
+#   TOKEN_ENCRYPTION_KEY   base64 32-byte key used to encrypt the WhatsApp access token
+#   META_APP_ID            CodeSkate Meta app id (Tech Provider)
+#   META_APP_SECRET        CodeSkate Meta app secret
+#   META_ES_CONFIG_ID      Embedded Signup configuration id for this clinic
+#   WHATSAPP_VERIFY_TOKEN  random string Meta echoes back when verifying the webhook
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dsp_neuro"
+database_id = "00000000-0000-0000-0000-000000000000" # replace after `wrangler d1 create dsp_neuro`
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "dsp-neuro-records"
+
+[triggers]
+# Every 15 minutes: send due reminders, schedule follow-ups.
+crons = ["*/15 * * * *"]
+
+[observability]
+enabled = true

@@ -1,0 +1,179 @@
+---
+import "../styles/global.css";
+import Logo from "../components/Logo.astro";
+import Icon from "../components/Icon.astro";
+import { CLINIC, DOCTOR, prettyPhone, t, tel, type Lang } from "../data/content";
+import { UI, href } from "../data/ui";
+
+interface Props {
+  lang: Lang;
+  title: string;
+  description: string;
+  /** Path without the /en prefix, e.g. "/services/eeg". Used for hreflang. */
+  path: string;
+  image?: string;
+  noindex?: boolean;
+  hideMobileBar?: boolean;
+}
+const { lang, title, description, path, image = "/photos/exterior-1200.webp", noindex = false, hideMobileBar = false } = Astro.props;
+const ui = UI[lang];
+const site = Astro.site!;
+const canonical = new URL(href(lang, path), site).toString();
+const alt = { hi: new URL(href("hi", path), site).toString(), en: new URL(href("en", path), site).toString() };
+const otherLang: Lang = lang === "hi" ? "en" : "hi";
+const phone = CLINIC.appointmentPhone;
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "MedicalClinic",
+  name: "DSP Neuro Center",
+  alternateName: "डीएसपी न्यूरो सेंटर",
+  url: site.toString(),
+  image: new URL("/photos/exterior-1200.webp", site).toString(),
+  telephone: `+${phone}`,
+  medicalSpecialty: ["Neurologic", "Neurosurgery", "Physiotherapy"],
+  address: {
+    "@type": "PostalAddress",
+    streetAddress: "New I.T.I. Road, near Sushila Tiwari & Neelkanth Hospital",
+    addressLocality: "Haldwani",
+    addressRegion: "Uttarakhand",
+    postalCode: "263139",
+    addressCountry: "IN",
+  },
+  hasMap: CLINIC.mapsUrl,
+  openingHoursSpecification: [
+    { "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"], opens: "10:00", closes: "14:00" },
+    { "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"], opens: "16:00", closes: "18:00" },
+  ],
+  aggregateRating: { "@type": "AggregateRating", ratingValue: CLINIC.rating, reviewCount: CLINIC.reviews },
+  employee: { "@type": "Physician", name: DOCTOR.name.en, description: `${DOCTOR.degrees}, ${DOCTOR.role.en}` },
+};
+const nav = [
+  { label: ui.nav.services, to: href(lang, "/#services") },
+  { label: ui.nav.conditions, to: href(lang, "/#conditions") },
+  { label: ui.nav.doctor, to: href(lang, "/#doctor") },
+  { label: ui.nav.visit, to: href(lang, "/#visit") },
+];
+---
+<!doctype html>
+<html lang={lang === "hi" ? "hi" : "en"}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="hi-IN" href={alt.hi} />
+    <link rel="alternate" hreflang="en-IN" href={alt.en} />
+    <link rel="alternate" hreflang="x-default" href={alt.hi} />
+    {noindex && <meta name="robots" content="noindex" />}
+    <meta name="theme-color" content="#f7f4ee" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={new URL(image, site).toString()} />
+    <meta property="og:locale" content={lang === "hi" ? "hi_IN" : "en_IN"} />
+    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+  </head>
+  <body class="min-h-dvh bg-paper text-ink">
+    <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-full focus:bg-ink focus:px-4 focus:py-2 focus:text-paper">
+      {lang === "hi" ? "मुख्य सामग्री पर जाएँ" : "Skip to content"}
+    </a>
+
+    <header id="site-header" class="fixed inset-x-0 top-0 z-50 transition-[background-color,box-shadow] duration-300" data-scrolled="false">
+      <div class="container-x flex h-[4.5rem] items-center justify-between gap-6">
+        <a href={href(lang, "/")} aria-label="DSP Neuro Center home"><Logo lang={lang} /></a>
+        <nav aria-label="Main" class="hidden lg:block">
+          <ul class="flex items-center gap-8 text-[0.95rem] font-medium text-ink-2">
+            {nav.map((n) => <li><a class="link-underline py-1" href={n.to}>{n.label}</a></li>)}
+          </ul>
+        </nav>
+        <div class="flex items-center gap-2">
+          <a href={href(otherLang, path)} hreflang={otherLang} class="hidden h-10 items-center rounded-full px-3 text-sm font-semibold text-muted transition-colors hover:text-ink sm:inline-flex">{ui.switchLang}</a>
+          <a href={tel(phone)} class="btn btn-ghost hidden !min-h-10 !px-4 text-sm md:inline-flex">
+            <Icon name="phone" size={16} /> <span class="num">{prettyPhone(phone)}</span>
+          </a>
+          <a href={href(lang, "/book")} class="btn btn-primary hidden !min-h-10 !px-4 text-sm whitespace-nowrap sm:inline-flex">{ui.book}</a>
+          <button id="menu-btn" type="button" class="grid size-10 place-items-center rounded-full ring-1 ring-rule-strong lg:hidden" aria-expanded="false" aria-controls="mobile-menu" aria-label={lang === "hi" ? "मेनू" : "Menu"}>
+            <Icon name="list" size={20} />
+          </button>
+        </div>
+      </div>
+      <div id="mobile-menu" hidden class="border-t border-rule bg-paper lg:hidden">
+        <ul class="container-x flex flex-col py-4 text-lg">
+          {nav.map((n) => <li><a class="flex items-center justify-between border-b border-rule py-4" href={n.to}>{n.label}<Icon name="arrow" size={18} class="text-faint" /></a></li>)}
+          <li><a class="flex items-center justify-between py-4 font-semibold" href={href(otherLang, path)} hreflang={otherLang}>{ui.switchLang}<Icon name="arrow" size={18} class="text-faint" /></a></li>
+        </ul>
+      </div>
+    </header>
+
+    <main id="main" class="pb-24 md:pb-0">
+      <slot />
+    </main>
+
+    <footer class="relative mt-24 bg-ink text-paper">
+      <div class="container-x grid gap-12 py-16 md:grid-cols-12">
+        <div class="md:col-span-5">
+          <Logo lang={lang} inverted />
+          <p class="mt-6 max-w-sm text-paper/70">{ui.footer.tagline}</p>
+          <p class="mt-8 flex items-start gap-3 text-sm text-paper/60"><Icon name="warning" size={18} class="mt-0.5 shrink-0 text-ember" />{ui.emergency}</p>
+        </div>
+        <div class="md:col-span-4">
+          <p class="eyebrow !text-paper/50">{ui.visit.address}</p>
+          <p class="mt-3 max-w-xs text-paper/85">{t(CLINIC.address, lang)}</p>
+          <a href={CLINIC.mapsUrl} target="_blank" rel="noopener" class="link-underline mt-4 inline-flex items-center gap-1.5 text-sm font-semibold">{ui.directions}<Icon name="arrowUpRight" size={14} /></a>
+        </div>
+        <div class="md:col-span-3">
+          <p class="eyebrow !text-paper/50">{ui.visit.phone}</p>
+          <a href={tel(phone)} class="num display mt-3 block text-2xl">{prettyPhone(phone)}</a>
+          <ul class="mt-6 space-y-1.5 text-sm text-paper/70">
+            {CLINIC.timings.map((r) => <li class="flex justify-between gap-4"><span>{t(r.days, lang)}</span><span class="num text-paper/90">{t(r.hours, lang)}</span></li>)}
+          </ul>
+        </div>
+      </div>
+      <div class="container-x flex flex-col gap-3 border-t border-white/10 py-6 text-xs text-paper/50 sm:flex-row sm:justify-between">
+        <span>© {new Date().getFullYear()} DSP Neuro Center · {ui.footer.rights}</span>
+        <a href={href(lang, "/privacy")} class="link-underline">{ui.footer.privacy}</a>
+      </div>
+    </footer>
+
+    {!hideMobileBar && (
+      <nav aria-label={lang === "hi" ? "जल्दी संपर्क" : "Quick contact"} class="fixed inset-x-3 bottom-3 z-40 grid grid-cols-[1fr_1.6fr_1fr] gap-1.5 rounded-full bg-ink/95 p-1.5 shadow-[0_18px_40px_-16px_rgba(0,0,0,0.6)] backdrop-blur md:hidden" style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom));">
+        <a href={tel(phone)} class="flex h-12 items-center justify-center gap-2 rounded-full text-sm font-semibold text-paper"><Icon name="phone" size={18} />{ui.call}</a>
+        <a href={href(lang, "/book")} class="flex h-12 items-center justify-center gap-2 rounded-full bg-ember text-sm font-semibold text-white">{ui.book}</a>
+        <a href={`https://wa.me/${phone}`} class="flex h-12 items-center justify-center gap-2 rounded-full text-sm font-semibold text-paper" target="_blank" rel="noopener"><Icon name="whatsapp" size={18} />{ui.whatsapp}</a>
+      </nav>
+    )}
+
+    <script>
+      const header = document.getElementById("site-header")!;
+      const onScroll = () => header.dataset.scrolled = String(window.scrollY > 8);
+      onScroll();
+      addEventListener("scroll", onScroll, { passive: true });
+
+      const btn = document.getElementById("menu-btn");
+      const menu = document.getElementById("mobile-menu");
+      btn?.addEventListener("click", () => {
+        const open = btn.getAttribute("aria-expanded") === "true";
+        btn.setAttribute("aria-expanded", String(!open));
+        if (menu) menu.hidden = open;
+      });
+      menu?.addEventListener("click", (e) => {
+        if ((e.target as HTMLElement).closest("a")) { menu.hidden = true; btn?.setAttribute("aria-expanded", "false"); }
+      });
+
+      const io = new IntersectionObserver((entries) => {
+        for (const e of entries) if (e.isIntersecting) { e.target.classList.add("is-in"); io.unobserve(e.target); }
+      }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+      document.querySelectorAll("[data-reveal],[data-reveal-clip]").forEach((el) => io.observe(el));
+    </script>
+    <style is:global>
+      #site-header[data-scrolled="true"] {
+        background: color-mix(in oklab, var(--color-paper) 88%, transparent);
+        backdrop-filter: saturate(1.4) blur(14px);
+        box-shadow: 0 1px 0 var(--color-rule);
+      }
+    </style>
+  </body>
+</html>

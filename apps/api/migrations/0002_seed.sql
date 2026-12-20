@@ -1,0 +1,52 @@
+-- Default services and settings. Everything here can be edited from the staff portal.
+
+INSERT INTO services (id, slug, code, category, name_en, name_hi, summary_en, summary_hi, prep_en, prep_hi, duration_min, fee, show_fee, bookable_online, sort_order, updated_at) VALUES
+('svc_opd', 'consultation', 'OPD', 'consultation',
+ 'Neurosurgeon consultation', 'न्यूरोसर्जन परामर्श',
+ 'Consultation with Dr. Deepak Singh Panwar for brain, spine and nerve problems.',
+ 'दिमाग, रीढ़ की हड्डी और नसों की समस्याओं के लिए डॉ. दीपक सिंह पँवार से परामर्श।',
+ 'Bring all old prescriptions, MRI/CT films and reports. Write down your symptoms and the medicines you take.',
+ 'पुराने सभी पर्चे, MRI/CT फ़िल्म और रिपोर्ट साथ लाएँ। अपनी तकलीफ़ और चल रही दवाइयों की सूची लिख कर लाएँ।',
+ 15, NULL, 0, 1, 10, '2026-01-01T00:00:00Z'),
+('svc_xray', 'digital-xray', 'XR', 'diagnostics',
+ 'Digital X-ray', 'डिजिटल एक्स-रे',
+ 'Spine, skull, chest and limb X-rays on a digital system, viewed by the doctor the same day.',
+ 'रीढ़, सिर, छाती और हाथ-पैर का डिजिटल एक्स-रे। रिपोर्ट उसी दिन डॉक्टर देखते हैं।',
+ 'Remove jewellery, belts and anything metal. Tell the technician if you are or may be pregnant.',
+ 'गहने, बेल्ट और धातु की चीज़ें उतार दें। गर्भवती हों या शक हो तो टेक्नीशियन को ज़रूर बताएँ।',
+ 10, NULL, 0, 1, 20, '2026-01-01T00:00:00Z'),
+('svc_ncv', 'ncv-emg', 'NC', 'diagnostics',
+ 'NCV / EMG nerve test', 'NCV / EMG नस की जाँच',
+ 'Measures how well nerves and muscles work. Used for numbness, tingling, weakness and nerve pain.',
+ 'नसों और मांसपेशियों की ताक़त जाँचने का टेस्ट। सुन्नपन, झनझनाहट, कमज़ोरी और नसों के दर्द में किया जाता है।',
+ 'Bathe before the test and do not apply oil, cream or lotion on arms and legs. Wear loose clothes. Take your usual medicines unless the doctor says otherwise.',
+ 'टेस्ट से पहले नहा लें, हाथ-पैरों पर तेल, क्रीम या लोशन न लगाएँ। ढीले कपड़े पहनें। डॉक्टर ने मना न किया हो तो अपनी दवाइयाँ लेते रहें।',
+ 45, NULL, 0, 1, 30, '2026-01-01T00:00:00Z'),
+('svc_eeg', 'eeg', 'EG', 'diagnostics',
+ 'EEG brain wave test', 'EEG दिमाग़ की तरंगों की जाँच',
+ 'Records the electrical activity of the brain. Used for fits (mirgi), fainting and unexplained blackouts.',
+ 'दिमाग़ की विद्युत गतिविधि रिकॉर्ड करता है। मिर्गी के दौरे, बेहोशी और अचानक होश खोने में किया जाता है।',
+ 'Wash your hair the night before or the morning of the test. Do not use oil, gel or conditioner. Eat normally and continue your medicines.',
+ 'टेस्ट से पहली रात या उसी सुबह बाल धो लें। तेल, जेल या कंडीशनर न लगाएँ। खाना सामान्य रूप से खाएँ और दवाइयाँ चालू रखें।',
+ 45, NULL, 0, 1, 40, '2026-01-01T00:00:00Z'),
+('svc_physio', 'physiotherapy', 'PT', 'therapy',
+ 'Physiotherapy', 'फ़िज़ियोथेरेपी',
+ 'Traction, IFT and exercise therapy for back pain, neck pain, sciatica and recovery after paralysis or surgery.',
+ 'कमर दर्द, गर्दन दर्द, साइटिका और लकवे या ऑपरेशन के बाद रिकवरी के लिए ट्रैक्शन, IFT और व्यायाम।',
+ 'Wear loose, comfortable clothes. Bring the doctor''s prescription if you have one.',
+ 'ढीले और आरामदायक कपड़े पहनें। डॉक्टर का पर्चा हो तो साथ लाएँ।',
+ 30, NULL, 0, 1, 50, '2026-01-01T00:00:00Z'),
+('svc_daycare', 'day-care', 'DC', 'daycare',
+ 'Day-care and observation', 'डे-केयर और निगरानी',
+ 'Injections, IV drips and short observation under monitoring.',
+ 'इंजेक्शन, ड्रिप और कुछ घंटों की निगरानी।',
+ '', '', 60, NULL, 0, 0, 60, '2026-01-01T00:00:00Z');
+
+INSERT INTO counters (name, value) VALUES ('patient_uid', 0);
+
+INSERT INTO settings (key, value, updated_at) VALUES
+('clinic', '{"nameEn":"DSP Neuro Center","nameHi":"डीएसपी न्यूरो सेंटर","addressEn":"New I.T.I. Road, near Sushila Tiwari & Neelkanth Hospital, Haldwani (Nainital), Uttarakhand 263139","addressHi":"न्यू आई.टी.आई. रोड, सुशीला तिवारी व नीलकंठ हॉस्पिटल के पास, हल्द्वानी (नैनीताल), उत्तराखंड 263139","appointmentPhone":"917055595111","doctorPhone":"919410138690","showDoctorPhone":false,"whatsappPhone":"917055595111","mapsUrl":"https://maps.app.goo.gl/i3fWmV52eXT7Po3m8","googleRating":4.4,"googleReviewCount":8}', '2026-01-01T00:00:00Z'),
+('schedule', '[[],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}],[{"id":"morning","labelEn":"Morning","labelHi":"सुबह","start":"10:00","end":"14:00"},{"id":"evening","labelEn":"Evening","labelHi":"शाम","start":"16:00","end":"18:00"}]]', '2026-01-01T00:00:00Z'),
+('slot_rules', '{"slotMinutes":15,"patientsPerSlot":3,"bookingWindowDays":14,"minLeadMinutes":30}', '2026-01-01T00:00:00Z'),
+('display', '{"showFees":false}', '2026-01-01T00:00:00Z'),
+('reminders', '{"dayBeforeEnabled":true,"dayBeforeAt":"18:00","sameDayEnabled":false,"sameDayHoursBefore":2,"followupEnabled":true,"followupDaysBefore":1,"followupMissedEnabled":true,"followupMissedAfterDays":3,"validityDays":7,"validityReminderEnabled":false}', '2026-01-01T00:00:00Z');

@@ -1,0 +1,9 @@
+# Local development only. Never commit .dev.vars.
+DEV_INSECURE_COOKIES=1
+PUBLIC_SITE_URL=http://localhost:4321
+# node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+TOKEN_ENCRYPTION_KEY=
+WHATSAPP_VERIFY_TOKEN=local-verify-token
+META_APP_SECRET=local-app-secret
+# META_APP_ID=
+# META_ES_CONFIG_ID=

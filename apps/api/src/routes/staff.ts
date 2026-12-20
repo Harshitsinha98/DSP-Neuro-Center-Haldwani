@@ -1,0 +1,129 @@
+import { ALL_PERMISSIONS, ROLES, STAFF_FORBIDDEN, STAFF_TYPES, STAFF_TYPE_PRESETS, canCreateRole, normalizeIndianMobile, type Permission } from "@dsp/shared";
+import { Hono } from "hono";
+import { z } from "zod";
+import type { AppEnv } from "../env";
+import { requirePermission } from "../lib/auth";
+import { hashPassword, newId, randomBytes } from "../lib/crypto";
+import { auditStmt, nowIso } from "../lib/db";
+import { ApiError, readJson } from "../lib/http";
+
+export const staffRoutes = new Hono<AppEnv>();
+staffRoutes.use("*", requirePermission("staff.manage"));
+
+const permissionList = z.array(z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]])).max(ALL_PERMISSIONS.length);
+
+/** Readable temporary password, e.g. "Neuro-4827-kt". Must be changed at first login. */
+function tempPassword() {
+  const b = randomBytes(4);
+  const digits = String(((b[0]! << 8) | b[1]!) % 10000).padStart(4, "0");
+  const letters = "abcdefghjkmnpqrstuvwxyz";
+  return `Neuro-${digits}-${letters[b[2]! % letters.length]}${letters[b[3]! % letters.length]}`;
+}
+
+function cleanStaffPermissions(perms: Permission[], granter: Permission[]): Permission[] {
+  // Staff can't receive restricted rights, and nobody can grant what they don't have.
+  return [...new Set(perms)].filter((p) => !STAFF_FORBIDDEN.includes(p) && granter.includes(p));
+}
+
+staffRoutes.get("/", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, name, phone, email, role, staff_type, permissions, active, must_change_password, created_at, last_login_at FROM users ORDER BY active DESC, role, name",
+  ).all<any>();
+  return c.json({
+    users: results.map((u) => ({ ...u, permissions: JSON.parse(u.permissions), active: u.active === 1, must_change_password: u.must_change_password === 1 })),
+    presets: STAFF_TYPE_PRESETS,
+    forbidden: STAFF_FORBIDDEN,
+  });
+});
+
+staffRoutes.post("/", async (c) => {
+  const me = c.get("user");
+  const body = await readJson(
+    c,
+    z.object({
+      name: z.string().trim().min(2).max(80),
+      phone: z.string().min(10).max(16),
+      email: z.string().email().optional().nullable(),
+      role: z.enum(ROLES),
+      staffType: z.enum(STAFF_TYPES).optional().nullable(),
+      permissions: permissionList.optional(),
+    }),
+  );
+  if (!canCreateRole(me.role, body.role)) throw new ApiError(403, "You can only create staff accounts");
+  const phone = normalizeIndianMobile(body.phone);
+  if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
+  const db = c.env.DB;
+  if (await db.prepare("SELECT 1 FROM users WHERE phone = ?").bind(phone).first()) throw new ApiError(409, "An account with this mobile number already exists");
+
+  const staffType = body.role === "staff" ? (body.staffType ?? "reception") : null;
+  const permissions = body.role === "staff" ? cleanStaffPermissions(body.permissions ?? STAFF_TYPE_PRESETS[staffType!], me.permissions) : [];
+  const password = tempPassword();
+  const id = newId("usr");
+  const ts = nowIso();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO users (id, name, phone, email, password_hash, role, staff_type, permissions, active, must_change_password, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+      )
+      .bind(id, body.name, phone, body.email ?? null, await hashPassword(password), body.role, staffType, JSON.stringify(permissions), me.id, ts, ts),
+    auditStmt(db, me.id, "create", "user", id, { role: body.role, staffType, permissions }),
+  ]);
+  // The temporary password is shown once to the creator and never stored in plain text.
+  return c.json({ id, temporaryPassword: password }, 201);
+});
+
+async function loadTarget(c: any, id: string) {
+  const me = c.get("user");
+  const row = await c.env.DB.prepare("SELECT id, role FROM users WHERE id = ?").bind(id).first();
+  if (!row) throw new ApiError(404, "User not found");
+  if (row.id === me.id) throw new ApiError(422, "Use your profile to change your own account");
+  if (!canCreateRole(me.role, row.role)) throw new ApiError(403, "You can only manage staff accounts");
+  return row as { id: string; role: string };
+}
+
+staffRoutes.patch("/:id", async (c) => {
+  const me = c.get("user");
+  const target = await loadTarget(c, c.req.param("id"));
+  const body = await readJson(
+    c,
+    z.object({
+      name: z.string().trim().min(2).max(80).optional(),
+      email: z.string().email().nullable().optional(),
+      staffType: z.enum(STAFF_TYPES).optional(),
+      permissions: permissionList.optional(),
+      active: z.boolean().optional(),
+    }),
+  );
+  const db = c.env.DB;
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  if (body.name !== undefined) (sets.push("name = ?"), values.push(body.name));
+  if (body.email !== undefined) (sets.push("email = ?"), values.push(body.email));
+  if (target.role === "staff" && body.staffType !== undefined) (sets.push("staff_type = ?"), values.push(body.staffType));
+  if (target.role === "staff" && body.permissions !== undefined) (sets.push("permissions = ?"), values.push(JSON.stringify(cleanStaffPermissions(body.permissions, me.permissions))));
+  if (body.active !== undefined) (sets.push("active = ?"), values.push(body.active ? 1 : 0));
+  if (sets.length === 0) return c.json({ ok: true });
+  sets.push("updated_at = ?");
+  values.push(nowIso());
+  const stmts = [
+    db.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...values, target.id),
+    auditStmt(db, me.id, "update", "user", target.id, body),
+  ];
+  if (body.active === false) stmts.push(db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id));
+  await db.batch(stmts);
+  return c.json({ ok: true });
+});
+
+staffRoutes.post("/:id/reset-password", async (c) => {
+  const me = c.get("user");
+  const target = await loadTarget(c, c.req.param("id"));
+  const password = tempPassword();
+  const db = c.env.DB;
+  await db.batch([
+    db.prepare("UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?").bind(await hashPassword(password), nowIso(), target.id),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id),
+    auditStmt(db, me.id, "reset_password", "user", target.id),
+  ]);
+  return c.json({ temporaryPassword: password });
+});

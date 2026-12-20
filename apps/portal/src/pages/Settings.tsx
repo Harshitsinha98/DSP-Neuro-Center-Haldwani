@@ -1,0 +1,494 @@
+import { formatDateLong, istNow, weekdayName, type Session, type SlotRules, type WeeklySchedule } from "@dsp/shared";
+import { Plus, Trash } from "@phosphor-icons/react";
+import { motion } from "motion/react";
+import { useState } from "react";
+import { Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
+import { del, get, post, put, type Service } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import WhatsAppSettings from "./WhatsAppSettings";
+
+type AllSettings = {
+  clinic: Record<string, any>;
+  schedule: WeeklySchedule;
+  slot_rules: SlotRules;
+  display: { showFees: boolean };
+  reminders: Record<string, any>;
+  services: Service[];
+  closures: { date: string; reason: string }[];
+};
+
+const TABS = [
+  ["timings", "Timings & slots"],
+  ["services", "Services & fees"],
+  ["holidays", "Holidays"],
+  ["reminders", "Reminders"],
+  ["whatsapp", "WhatsApp"],
+  ["clinic", "Clinic info"],
+] as const;
+
+export default function Settings() {
+  const s = useAsync(() => get<AllSettings>("/settings"), []);
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>("timings");
+  return (
+    <>
+      <PageHead title="Settings" sub="Changes go live on the website within a minute." />
+      <div className="mb-6 flex gap-1 overflow-x-auto border-b border-rule" role="tablist">
+        {TABS.map(([k, label]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`relative shrink-0 px-4 py-3 text-sm font-semibold ${tab === k ? "text-ink" : "text-muted hover:text-ink"}`}>
+            {label}
+            {tab === k && <motion.span layoutId="settings-tab" className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ember" />}
+          </button>
+        ))}
+      </div>
+      {!s.data ? (
+        <Skeleton className="h-96" />
+      ) : (
+        <>
+          {tab === "timings" && <Timings data={s.data} onSaved={s.reload} />}
+          {tab === "services" && <Services data={s.data} onSaved={s.reload} />}
+          {tab === "holidays" && <Holidays data={s.data} onSaved={s.reload} />}
+          {tab === "reminders" && <Reminders data={s.data} onSaved={s.reload} />}
+          {tab === "whatsapp" && <WhatsAppSettings />}
+          {tab === "clinic" && <Clinic data={s.data} onSaved={s.reload} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function useSave() {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  return {
+    busy,
+    save: async (fn: () => Promise<unknown>, done: string) => {
+      setBusy(true);
+      try {
+        await fn();
+        toast(done);
+        return true;
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e), "error");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
+}
+
+const ORDER = [1, 2, 3, 4, 5, 6, 0];
+const dateFor = (wd: number) => `2026-01-${String(4 + wd).padStart(2, "0")}`;
+
+function Timings({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const [schedule, setSchedule] = useState<WeeklySchedule>(data.schedule);
+  const [rules, setRules] = useState<SlotRules>(data.slot_rules);
+  const { busy, save } = useSave();
+  const perHour = Math.round((60 / rules.slotMinutes) * rules.patientsPerSlot);
+  const setDay = (wd: number, sessions: Session[]) => setSchedule(schedule.map((d, i) => (i === wd ? sessions : d)));
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1fr_22rem]">
+      <section className="card p-5">
+        <h2 className="font-semibold">OPD timings</h2>
+        <p className="mt-1 text-sm text-muted">Each day can have up to four sessions. A day with no session is closed.</p>
+        <ul className="mt-5 divide-y divide-rule">
+          {ORDER.map((wd) => {
+            const sessions = schedule[wd] ?? [];
+            return (
+              <li key={wd} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-start">
+                <span className="w-28 shrink-0 pt-2.5 font-semibold">{weekdayName(dateFor(wd), "en")}</span>
+                <div className="flex-1 space-y-2">
+                  {sessions.length === 0 && <p className="pt-2.5 text-sm text-faint">Closed</p>}
+                  {sessions.map((s, i) => (
+                    <div key={i} className="flex flex-wrap items-center gap-2">
+                      <input className="input !w-28" value={s.labelEn} aria-label="Session name" onChange={(e) => setDay(wd, sessions.map((x, j) => (j === i ? { ...x, labelEn: e.target.value, id: e.target.value.toLowerCase().replace(/\W+/g, "-") || x.id } : x)))} />
+                      <input type="time" className="input num !w-32" value={s.start} aria-label="Start" onChange={(e) => setDay(wd, sessions.map((x, j) => (j === i ? { ...x, start: e.target.value } : x)))} />
+                      <span className="text-muted">to</span>
+                      <input type="time" className="input num !w-32" value={s.end} aria-label="End" onChange={(e) => setDay(wd, sessions.map((x, j) => (j === i ? { ...x, end: e.target.value } : x)))} />
+                      <button type="button" className="grid size-10 place-items-center rounded-xl text-muted hover:bg-ember-soft hover:text-ember-deep" aria-label="Remove session" onClick={() => setDay(wd, sessions.filter((_, j) => j !== i))}>
+                        <Trash size={18} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-2 sm:pt-0.5">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={sessions.length >= 4}
+                    onClick={() => setDay(wd, [...sessions, { id: `s${sessions.length + 1}`, labelEn: sessions.length ? "Evening" : "Morning", labelHi: sessions.length ? "शाम" : "सुबह", start: sessions.length ? "16:00" : "10:00", end: sessions.length ? "18:00" : "14:00" }])}
+                  >
+                    <Plus size={14} /> Session
+                  </button>
+                  {wd !== 1 && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDay(wd, (schedule[1] ?? []).map((x) => ({ ...x })))}>
+                      Same as Mon
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        <button
+          type="button"
+          className="btn btn-primary mt-4"
+          disabled={busy}
+          onClick={async () => {
+            const withHi = schedule.map((d) => d.map((s) => ({ ...s, labelHi: s.labelHi || s.labelEn, id: s.id || s.labelEn.toLowerCase() })));
+            if (await save(() => put("/settings/schedule", withHi), "Timings saved")) onSaved();
+          }}
+        >
+          Save timings
+        </button>
+      </section>
+
+      <section className="card h-fit p-5">
+        <h2 className="font-semibold">Slots and tokens</h2>
+        <p className="mt-1 text-sm text-muted">Default for all services. A service can override this in “Services & fees”.</p>
+        <div className="mt-5 space-y-4">
+          <Field label="Slot length (minutes)">
+            <select className="input" value={rules.slotMinutes} onChange={(e) => setRules({ ...rules, slotMinutes: Number(e.target.value) })}>
+              {[5, 10, 15, 20, 30, 45, 60].map((m) => (
+                <option key={m} value={m}>
+                  {m} minutes
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Patients per slot" hint="The average number of patients the doctor sees in one slot.">
+            <input type="number" min={1} max={50} className="input num" value={rules.patientsPerSlot} onChange={(e) => setRules({ ...rules, patientsPerSlot: Number(e.target.value) })} />
+          </Field>
+          <p className="num rounded-xl bg-paper-2 px-4 py-3 text-sm">
+            ≈ <b>{perHour}</b> patients per hour
+          </p>
+          <Field label="Patients can book up to (days ahead)">
+            <input type="number" min={1} max={90} className="input num" value={rules.bookingWindowDays} onChange={(e) => setRules({ ...rules, bookingWindowDays: Number(e.target.value) })} />
+          </Field>
+          <Field label="Stop online booking this many minutes before a slot">
+            <input type="number" min={0} max={1440} className="input num" value={rules.minLeadMinutes} onChange={(e) => setRules({ ...rules, minLeadMinutes: Number(e.target.value) })} />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary w-full"
+            disabled={busy}
+            onClick={async () => {
+              if (await save(() => put("/settings/slot_rules", rules), "Slot rules saved")) onSaved();
+            }}
+          >
+            Save slot rules
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Services({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const [showFees, setShowFees] = useState(data.display.showFees);
+  const [editing, setEditing] = useState<Service | "new" | null>(null);
+  const { save } = useSave();
+  return (
+    <div className="space-y-5">
+      <div className="card px-5 py-3">
+        <Toggle
+          checked={showFees}
+          onChange={async (v) => {
+            setShowFees(v);
+            if (!(await save(() => put("/settings/display", { showFees: v }), v ? "Fees are now visible on the website" : "Fees hidden from the website"))) setShowFees(!v);
+          }}
+          label="Show fees on the website"
+          hint="Master switch. When on, only services with “Show fee” ticked display their fee."
+        />
+      </div>
+      <ul className="card divide-y divide-rule">
+        {data.services.map((s) => (
+          <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+            <div>
+              <p className="font-semibold">
+                {s.name_en} <span className="font-normal text-muted">· {s.name_hi}</span>
+              </p>
+              <p className="num mt-0.5 text-sm text-muted">
+                {s.code} · {s.duration_min} min · {s.fee != null ? `₹${s.fee}${s.show_fee ? " (shown)" : " (hidden)"}` : "no fee set"} · {s.bookable_online ? "online booking on" : "clinic only"}
+                {s.patients_per_slot ? ` · ${s.patients_per_slot}/slot` : ""}
+                {!s.active && " · inactive"}
+              </p>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(s)}>
+              Edit
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button type="button" className="btn btn-ghost" onClick={() => setEditing("new")}>
+        <Plus size={16} /> Add service
+      </button>
+      {editing && <ServiceSheet service={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onSaved(); }} />}
+    </div>
+  );
+}
+
+function ServiceSheet({ service, onClose, onSaved }: { service: Service | null; onClose: () => void; onSaved: () => void }) {
+  const { busy, save } = useSave();
+  const [f, setF] = useState({
+    slug: service?.slug ?? "",
+    code: service?.code ?? "",
+    category: service?.category ?? "diagnostics",
+    nameEn: service?.name_en ?? "",
+    nameHi: service?.name_hi ?? "",
+    summaryEn: service?.summary_en ?? "",
+    summaryHi: service?.summary_hi ?? "",
+    prepEn: service?.prep_en ?? "",
+    prepHi: service?.prep_hi ?? "",
+    durationMin: service?.duration_min ?? 15,
+    fee: service?.fee ?? null,
+    showFee: service?.show_fee === 1,
+    bookableOnline: service ? service.bookable_online === 1 : true,
+    slotMinutes: service?.slot_minutes ?? null,
+    patientsPerSlot: service?.patients_per_slot ?? null,
+    active: service ? service.active === 1 : true,
+    sortOrder: service?.sort_order ?? 100,
+  });
+  const set = (k: keyof typeof f, v: unknown) => setF({ ...f, [k]: v });
+  const numOrNull = (v: string) => (v === "" ? null : Number(v));
+  return (
+    <Sheet open onClose={onClose} title={service ? `Edit ${service.name_en}` : "New service"} wide>
+      <form
+        className="grid gap-4 sm:grid-cols-6"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const ok = await save(() => (service ? put(`/settings/services/${service.id}`, f) : post("/settings/services", f)), "Service saved");
+          if (ok) onSaved();
+        }}
+      >
+        <Field label="Name (English)" className="sm:col-span-3">
+          <input className="input" required value={f.nameEn} onChange={(e) => set("nameEn", e.target.value)} />
+        </Field>
+        <Field label="Name (Hindi)" className="sm:col-span-3">
+          <input className="input" required value={f.nameHi} onChange={(e) => set("nameHi", e.target.value)} />
+        </Field>
+        <Field label="Web address" hint="e.g. nerve-test" className="sm:col-span-2">
+          <input className="input" required value={f.slug} onChange={(e) => set("slug", e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} />
+        </Field>
+        <Field label="Token prefix" hint="2–4 capitals, e.g. OPD" className="sm:col-span-2">
+          <input className="input" required value={f.code} onChange={(e) => set("code", e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4))} />
+        </Field>
+        <Field label="Category" className="sm:col-span-2">
+          <select className="input" value={f.category} onChange={(e) => set("category", e.target.value)}>
+            <option value="consultation">Consultation</option>
+            <option value="diagnostics">Test</option>
+            <option value="therapy">Therapy</option>
+            <option value="daycare">Day-care</option>
+            <option value="surgery">Surgery</option>
+          </select>
+        </Field>
+        <Field label="Short description (English)" className="sm:col-span-3">
+          <textarea className="input min-h-20" value={f.summaryEn} onChange={(e) => set("summaryEn", e.target.value)} />
+        </Field>
+        <Field label="Short description (Hindi)" className="sm:col-span-3">
+          <textarea className="input min-h-20" value={f.summaryHi} onChange={(e) => set("summaryHi", e.target.value)} />
+        </Field>
+        <Field label="Preparation (English)" hint="Sent in the reminder message" className="sm:col-span-3">
+          <textarea className="input min-h-20" value={f.prepEn} onChange={(e) => set("prepEn", e.target.value)} />
+        </Field>
+        <Field label="Preparation (Hindi)" hint="Sent in the reminder message" className="sm:col-span-3">
+          <textarea className="input min-h-20" value={f.prepHi} onChange={(e) => set("prepHi", e.target.value)} />
+        </Field>
+        <Field label="Duration (min)" className="sm:col-span-2">
+          <input type="number" className="input num" value={f.durationMin} onChange={(e) => set("durationMin", Number(e.target.value))} />
+        </Field>
+        <Field label="Fee (₹)" hint="Leave empty if not fixed" className="sm:col-span-2">
+          <input type="number" className="input num" value={f.fee ?? ""} onChange={(e) => set("fee", numOrNull(e.target.value))} />
+        </Field>
+        <Field label="Order on website" className="sm:col-span-2">
+          <input type="number" className="input num" value={f.sortOrder} onChange={(e) => set("sortOrder", Number(e.target.value))} />
+        </Field>
+        <Field label="Slot length override (min)" hint="Empty = clinic default" className="sm:col-span-3">
+          <input type="number" className="input num" value={f.slotMinutes ?? ""} onChange={(e) => set("slotMinutes", numOrNull(e.target.value))} />
+        </Field>
+        <Field label="Patients per slot override" hint="Empty = clinic default" className="sm:col-span-3">
+          <input type="number" className="input num" value={f.patientsPerSlot ?? ""} onChange={(e) => set("patientsPerSlot", numOrNull(e.target.value))} />
+        </Field>
+        <div className="divide-y divide-rule rounded-xl bg-paper-2 px-4 sm:col-span-6">
+          <Toggle checked={f.showFee} onChange={(v) => set("showFee", v)} label="Show fee" hint="Only visible when “Show fees on the website” is also on." />
+          <Toggle checked={f.bookableOnline} onChange={(v) => set("bookableOnline", v)} label="Patients can book online" />
+          <Toggle checked={f.active} onChange={(v) => set("active", v)} label="Active" />
+        </div>
+        <button type="submit" className="btn btn-primary sm:col-span-6" disabled={busy}>
+          Save service
+        </button>
+      </form>
+    </Sheet>
+  );
+}
+
+function Holidays({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const toast = useToast();
+  const [date, setDate] = useState(istNow().date);
+  const [reason, setReason] = useState("");
+  return (
+    <div className="grid gap-6 lg:grid-cols-[22rem_1fr]">
+      <form
+        className="card h-fit space-y-4 p-5"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            const r = await post<{ affectedBookings: number }>("/settings/closures", { date, reason });
+            toast(r.affectedBookings ? `Closed. ${r.affectedBookings} existing booking(s) on this day need a call.` : "Holiday added", r.affectedBookings ? "info" : "ok");
+            setReason("");
+            onSaved();
+          } catch (err) {
+            toast(err instanceof Error ? err.message : String(err), "error");
+          }
+        }}
+      >
+        <h2 className="font-semibold">Close the clinic on a day</h2>
+        <Field label="Date">
+          <input type="date" className="input num" min={istNow().date} value={date} onChange={(e) => setDate(e.target.value)} required />
+        </Field>
+        <Field label="Reason (shown to patients)">
+          <input className="input" placeholder="Holi, doctor on leave…" value={reason} onChange={(e) => setReason(e.target.value)} required minLength={2} />
+        </Field>
+        <button type="submit" className="btn btn-primary w-full">
+          Add holiday
+        </button>
+      </form>
+      <section>
+        {data.closures.length === 0 ? (
+          <p className="card p-5 text-muted">No upcoming holidays.</p>
+        ) : (
+          <ul className="card divide-y divide-rule">
+            {data.closures.map((c) => (
+              <li key={c.date} className="flex items-center justify-between gap-3 px-5 py-3">
+                <span>
+                  <span className="font-semibold">{formatDateLong(c.date, "en")}</span> <span className="text-muted">· {c.reason}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={async () => {
+                    await del(`/settings/closures/${c.date}`);
+                    onSaved();
+                  }}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Reminders({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const [r, setR] = useState(data.reminders);
+  const { busy, save } = useSave();
+  const set = (k: string, v: unknown) => setR({ ...r, [k]: v });
+  return (
+    <section className="card max-w-2xl p-5">
+      <h2 className="font-semibold">Automatic WhatsApp messages</h2>
+      <p className="mt-1 text-sm text-muted">Sent only to patients who agreed to WhatsApp messages. Each message costs about ₹0.12 (Meta's charge).</p>
+      <div className="mt-4 divide-y divide-rule">
+        <div className="py-3">
+          <Toggle checked={r.dayBeforeEnabled} onChange={(v) => set("dayBeforeEnabled", v)} label="Reminder the day before" hint="Includes token and preparation instructions." />
+          {r.dayBeforeEnabled && (
+            <Field label="Send at" className="mt-2 max-w-40">
+              <input type="time" className="input num" value={r.dayBeforeAt} onChange={(e) => set("dayBeforeAt", e.target.value)} />
+            </Field>
+          )}
+        </div>
+        <div className="py-3">
+          <Toggle checked={r.sameDayEnabled} onChange={(v) => set("sameDayEnabled", v)} label="Reminder on the same day" />
+          {r.sameDayEnabled && (
+            <Field label="Hours before the slot" className="mt-2 max-w-40">
+              <input type="number" min={1} max={6} className="input num" value={r.sameDayHoursBefore} onChange={(e) => set("sameDayHoursBefore", Number(e.target.value))} />
+            </Field>
+          )}
+        </div>
+        <div className="py-3">
+          <Toggle checked={r.followupEnabled} onChange={(v) => set("followupEnabled", v)} label="Follow-up reminder" hint="Before the follow-up date the doctor sets in the visit note." />
+          {r.followupEnabled && (
+            <Field label="Days before" className="mt-2 max-w-40">
+              <input type="number" min={0} max={7} className="input num" value={r.followupDaysBefore} onChange={(e) => set("followupDaysBefore", Number(e.target.value))} />
+            </Field>
+          )}
+        </div>
+        <div className="py-3">
+          <Toggle checked={r.followupMissedEnabled} onChange={(v) => set("followupMissedEnabled", v)} label="Missed follow-up message" hint="Skipped automatically if the patient has already booked." />
+          {r.followupMissedEnabled && (
+            <Field label="Days after the follow-up date" className="mt-2 max-w-40">
+              <input type="number" min={1} max={30} className="input num" value={r.followupMissedAfterDays} onChange={(e) => set("followupMissedAfterDays", Number(e.target.value))} />
+            </Field>
+          )}
+        </div>
+        <div className="py-3">
+          <Field label="Free follow-up validity (days)" hint="OPD visits within this many days of a consultation are marked as follow-ups." className="max-w-xs">
+            <input type="number" min={0} max={60} className="input num" value={r.validityDays} onChange={(e) => set("validityDays", Number(e.target.value))} />
+          </Field>
+          <Toggle checked={r.validityReminderEnabled} onChange={(v) => set("validityReminderEnabled", v)} label="Tell patients a day before validity ends" />
+        </div>
+      </div>
+      <button type="button" className="btn btn-primary mt-4" disabled={busy} onClick={async () => (await save(() => put("/settings/reminders", r), "Reminder settings saved")) && onSaved()}>
+        Save
+      </button>
+    </section>
+  );
+}
+
+function Clinic({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const { can } = useAuth();
+  const [c, setC] = useState<Record<string, any>>({ ...data.clinic, appointmentPhone: String(data.clinic.appointmentPhone).replace(/^91/, ""), doctorPhone: String(data.clinic.doctorPhone).replace(/^91/, ""), whatsappPhone: String(data.clinic.whatsappPhone).replace(/^91/, "") });
+  const { busy, save } = useSave();
+  const set = (k: string, v: unknown) => setC({ ...c, [k]: v });
+  return (
+    <form
+      className="card grid max-w-3xl gap-4 p-5 sm:grid-cols-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (await save(() => put("/settings/clinic", c), "Clinic details saved")) onSaved();
+      }}
+    >
+      <fieldset disabled={!can("settings.manage")} className="contents">
+        <Field label="Name (English)">
+          <input className="input" value={c.nameEn} onChange={(e) => set("nameEn", e.target.value)} />
+        </Field>
+        <Field label="Name (Hindi)">
+          <input className="input" value={c.nameHi} onChange={(e) => set("nameHi", e.target.value)} />
+        </Field>
+        <Field label="Address (English)" className="sm:col-span-2">
+          <input className="input" value={c.addressEn} onChange={(e) => set("addressEn", e.target.value)} />
+        </Field>
+        <Field label="Address (Hindi)" className="sm:col-span-2">
+          <input className="input" value={c.addressHi} onChange={(e) => set("addressHi", e.target.value)} />
+        </Field>
+        <Field label="Appointment phone">
+          <input className="input num" value={c.appointmentPhone} onChange={(e) => set("appointmentPhone", e.target.value)} />
+        </Field>
+        <Field label="WhatsApp number on website">
+          <input className="input num" value={c.whatsappPhone} onChange={(e) => set("whatsappPhone", e.target.value)} />
+        </Field>
+        <Field label="Doctor's mobile">
+          <input className="input num" value={c.doctorPhone} onChange={(e) => set("doctorPhone", e.target.value)} />
+        </Field>
+        <div className="pt-6">
+          <Toggle checked={c.showDoctorPhone} onChange={(v) => set("showDoctorPhone", v)} label="Show doctor's mobile on website" />
+        </div>
+        <Field label="Google Maps link" className="sm:col-span-2">
+          <input className="input" value={c.mapsUrl} onChange={(e) => set("mapsUrl", e.target.value)} />
+        </Field>
+        <Field label="Google rating">
+          <input type="number" step="0.1" className="input num" value={c.googleRating ?? ""} onChange={(e) => set("googleRating", e.target.value === "" ? null : Number(e.target.value))} />
+        </Field>
+        <Field label="Google review count">
+          <input type="number" className="input num" value={c.googleReviewCount ?? ""} onChange={(e) => set("googleReviewCount", e.target.value === "" ? null : Number(e.target.value))} />
+        </Field>
+        <button type="submit" className="btn btn-primary sm:col-span-2" disabled={busy}>
+          Save clinic details
+        </button>
+      </fieldset>
+    </form>
+  );
+}

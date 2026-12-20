@@ -1,0 +1,132 @@
+# Setup: accounts, credentials and go-live
+
+This is everything needed to take the code live. Steps marked **(you)** need the
+clinic or CodeSkate owner; the rest is done by the developer.
+
+## 1. Accounts to create
+
+| # | Account | Who | Why | Cost |
+|---|---|---|---|---|
+| 1 | **Cloudflare** (dash.cloudflare.com) | you | Hosts both websites, the API, the database (D1), the file storage (R2) and the reminder cron | Free tier |
+| 2 | **Domain `dspneurocenter.in`** | you | Google Business Profile already links to this domain, and it is currently unregistered. Buy it from GoDaddy, Hostinger, BigRock or Namecheap (Cloudflare Registrar does not sell `.in`), then change its nameservers to the two Cloudflare gives you | ~₹800–1,200 / year |
+| 3 | **Meta Business portfolio for the clinic** (business.facebook.com) | clinic | The clinic's WhatsApp account lives in the clinic's own portfolio, not in CodeSkate's | Free |
+| 4 | **WhatsApp number** | clinic | Either the existing WhatsApp Business app number (coexistence), or a number that is not on WhatsApp (new SIM / landline) | ₹0 or ~₹160 / month for a SIM |
+| 5 | **Payment method in WhatsApp Manager** | clinic | Meta bills the clinic directly for template messages (Tech Providers cannot share a credit line) | ~₹0.115 + GST per reminder |
+
+No SMS/DLT account is needed: confirmations and reminders go over WhatsApp.
+
+## 2. Credentials the developer needs
+
+Share these privately (not in chat history or email threads that others read).
+
+**Cloudflare**
+- Add the developer as a member of the Cloudflare account (*Manage account → Members*) with the
+  *Administrator* role, **or** create an API token with these permissions and share it:
+  - Account · Workers Scripts · Edit
+  - Account · Workers R2 Storage · Edit
+  - Account · D1 · Edit
+  - Account · Cloudflare Pages · Edit
+  - Zone · Workers Routes · Edit (zone: dspneurocenter.in)
+  - Zone · DNS · Edit (zone: dspneurocenter.in)
+- The **Account ID** (right sidebar on the Cloudflare dashboard).
+
+**CodeSkate Meta app (Tech Provider)**
+- `META_APP_ID` and `META_APP_SECRET` of the CodeSkate app (*App settings → Basic*).
+- A new **Embedded Signup configuration** for the clinic: *WhatsApp → Embedded Signup Builder* →
+  create a configuration → copy its **Configuration ID** (`META_ES_CONFIG_ID`).
+  Permissions: `whatsapp_business_management`, `whatsapp_business_messaging`.
+- In *App settings → Basic → App domains* add `portal.dspneurocenter.in`, and in
+  *Facebook Login for Business → Settings → Allowed domains for the JavaScript SDK* add
+  `https://portal.dspneurocenter.in`. The Connect button on the portal will not open otherwise.
+
+**People**
+- Name and mobile number of the first admin (and the doctor, if different). Their temporary
+  passwords are generated and shown once.
+
+The developer generates two more secrets itself: `TOKEN_ENCRYPTION_KEY` (encrypts the WhatsApp
+token at rest) and `WHATSAPP_VERIFY_TOKEN` (webhook handshake).
+
+## 3. How WhatsApp works with the CodeSkate Tech Provider app
+
+```
+Patient ──books on website──▶ API (Cloudflare Worker) ──▶ D1 database
+   │                                   ▲
+   └─ taps "Confirm on WhatsApp" ──▶ Meta ──webhook (override)──┘
+                                        ▲
+             reminders (cron, every 15 min) ── Graph API ──┘
+```
+
+1. **Connect (one time, ~5 minutes).** Admin opens *Portal → Settings → WhatsApp → Connect with
+   Facebook*. This is Meta's Embedded Signup running under the CodeSkate app. The clinic owner
+   logs in with Facebook, picks or creates the clinic's business portfolio, and adds the number.
+   - *Existing WhatsApp Business app number*: choose that option; the phone app keeps working.
+   - *New number*: choose a 6-digit PIN in the portal first; Meta verifies the number by SMS or call.
+2. **What the API does on connect** (`apps/api/src/routes/whatsapp.ts`):
+   exchanges the signup code for a business token, registers the number (cloud-API numbers only),
+   then calls `POST /{waba-id}/subscribed_apps` with `override_callback_uri`
+   = `https://dspneurocenter.in/api/whatsapp/webhook`.
+   The override sends only this clinic's events to this API; CodeSkate's own webhook keeps working.
+   The token is stored AES-256-GCM encrypted.
+3. **Templates.** Click *Submit templates* once. Six Hindi utility templates are created
+   (`dsp_booking_confirmed`, `dsp_reminder_tomorrow`, `dsp_reminder_today`, `dsp_followup_due`,
+   `dsp_followup_missed`, `dsp_followup_validity`). Meta usually approves them within minutes to a day.
+4. **Booking verification (free).** After booking, the patient taps *Confirm on WhatsApp*; WhatsApp
+   opens with `… कोड: K7M2QX` typed in. When the message arrives, the webhook checks that the sender's
+   number matches the booking, marks it confirmed, records WhatsApp opt-in and replies with the token.
+   That reply is inside the 24-hour customer-service window, so Meta does not charge for it.
+5. **Reminders (paid templates, ~₹0.115 each).** Day-before reminder at 6 pm, optional same-day
+   reminder, follow-up reminder before the date the doctor sets, and a missed-follow-up nudge.
+   Each one is re-checked right before sending and skipped if the booking was cancelled or the
+   patient already booked again. All of this can be switched on/off in *Settings → Reminders*.
+6. **Business verification.** Until the clinic's portfolio is verified by Meta, it can start
+   conversations with 250 unique people per 24 hours. Verify with the clinic registration,
+   GST or Udyam certificate when convenient.
+
+**Privacy note.** Clinic messages pass through the CodeSkate Meta app, so CodeSkate acts as a data
+processor for the clinic. Keep a short data-processing agreement between CodeSkate and the clinic.
+
+## 4. Deploy (developer)
+
+```bash
+npm install
+npx wrangler login                       # or export CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID
+
+# Database and storage
+npx wrangler d1 create dsp_neuro         # put the id into apps/api/wrangler.toml
+npx wrangler r2 bucket create dsp-neuro-records
+npm run db:migrate:remote -w @dsp/api
+
+# Secrets
+cd apps/api
+openssl rand -base64 32 | npx wrangler secret put TOKEN_ENCRYPTION_KEY
+openssl rand -hex 24    | npx wrangler secret put WHATSAPP_VERIFY_TOKEN
+npx wrangler secret put META_APP_ID
+npx wrangler secret put META_APP_SECRET
+npx wrangler secret put META_ES_CONFIG_ID
+
+# Uncomment `routes` in wrangler.toml, then:
+npx wrangler deploy
+node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --phone 94101XXXXX --role doctor --remote
+cd ../..
+
+# Websites (Cloudflare Pages)
+npm run build
+npx wrangler pages deploy apps/website/dist --project-name dsp-website
+npx wrangler pages deploy apps/portal/dist  --project-name dsp-portal
+```
+
+In the Cloudflare dashboard attach custom domains: `dspneurocenter.in` (and `www`) → `dsp-website`,
+`portal.dspneurocenter.in` → `dsp-portal`. The Worker routes send `/api/*` on both hosts to the API,
+so cookies stay first-party and no CORS is needed.
+
+**Backups.** D1 keeps point-in-time recovery (Time Travel: 7 days on the free plan, 30 on paid). For an extra copy, run
+`npx wrangler d1 export dsp_neuro --remote --output backup-$(date +%F).sql` weekly and keep it
+outside Cloudflare. Files in R2 are never deleted by the app; "Archive" only hides them.
+
+## 5. Things still to confirm with the clinic
+
+- Which timing is correct: letterhead (10–2, 4–6) or the infographic (10–7)? The site uses the letterhead; staff can change it in *Settings → Timings*.
+- Fees: none are set. Enter them in *Settings → Services & fees*; they stay hidden until the master switch is turned on.
+- Is +91 70555 95111 on WhatsApp? The website's WhatsApp button points to it.
+- Original logo file (the site uses a placeholder mark).
+- Patient consent for any photo that shows a patient; the website uses only photos without identifiable patients.

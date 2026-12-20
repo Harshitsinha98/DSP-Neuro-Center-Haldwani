@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+/**
+ * Create the first admin account.
+ *
+ *   node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --phone 9410138690 [--role doctor] [--remote]
+ *
+ * Prints a temporary password once. It must be changed at first login.
+ * Uses the same PBKDF2 format as src/lib/crypto.ts.
+ */
+import { execFileSync } from "node:child_process";
+import { webcrypto as crypto } from "node:crypto";
+import { writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const args = Object.fromEntries(
+  process.argv.slice(2).reduce((acc, cur, i, all) => {
+    if (cur.startsWith("--")) acc.push([cur.slice(2), all[i + 1] && !all[i + 1].startsWith("--") ? all[i + 1] : true]);
+    return acc;
+  }, []),
+);
+
+const name = String(args.name || "");
+let phone = String(args.phone || "").replace(/\D/g, "");
+if (phone.length === 10) phone = `91${phone}`;
+const role = args.role === "doctor" ? "doctor" : "admin";
+if (name.length < 2 || !/^91[6-9]\d{9}$/.test(phone)) {
+  console.error('Usage: node scripts/create-admin.mjs --name "Full Name" --phone 98XXXXXXXX [--role doctor] [--remote]');
+  process.exit(1);
+}
+
+const b64 = (u8) => Buffer.from(u8).toString("base64");
+const salt = crypto.getRandomValues(new Uint8Array(16));
+const raw = crypto.getRandomValues(new Uint8Array(6));
+const password = `Neuro-${Buffer.from(raw).toString("hex").slice(0, 4)}-${(raw[4] % 90) + 10}`;
+const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100000 }, key, 256);
+const hash = `pbkdf2$100000$${b64(salt)}$${b64(new Uint8Array(bits))}`;
+const id = `usr_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("base64url")}`;
+const now = new Date().toISOString();
+const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
+const sql = `INSERT INTO users (id, name, phone, password_hash, role, permissions, active, must_change_password, created_at, updated_at)
+VALUES (${q(id)}, ${q(name)}, ${q(phone)}, ${q(hash)}, ${q(role)}, '[]', 1, 1, ${q(now)}, ${q(now)});`;
+
+const file = join(tmpdir(), `dsp-admin-${Date.now()}.sql`);
+writeFileSync(file, sql);
+try {
+  execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", args.remote ? "--remote" : "--local", `--file=${file}`], { stdio: "inherit" });
+} finally {
+  unlinkSync(file);
+}
+console.log(`\n${role} created: ${name} (+${phone})\nTemporary password: ${password}\nChange it after the first login.\n`);

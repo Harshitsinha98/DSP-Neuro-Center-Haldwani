@@ -1,0 +1,148 @@
+@import "@fontsource-variable/instrument-sans/index.css";
+@import "@fontsource/mukta/devanagari-400.css";
+@import "@fontsource/mukta/devanagari-600.css";
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f7f4ee;
+  --color-paper-2: #efe9df;
+  --color-card: #fffdf9;
+  --color-ink: #15171c;
+  --color-ink-2: #2a2e36;
+  --color-muted: #5c606b;
+  --color-faint: #8b8f98;
+  --color-rule: #e3ddd2;
+  --color-rule-strong: #cfc7b9;
+  --color-ember: #d6431c;
+  --color-ember-deep: #b5360f;
+  --color-ember-soft: #fbe6dc;
+  --color-sage: #2f6b55;
+  --color-sage-soft: #e1eee7;
+  --color-amber: #9a6a00;
+  --color-amber-soft: #f6ecd2;
+  --color-sky: #2d5f8a;
+  --color-sky-soft: #e2ecf5;
+  --font-sans: "Instrument Sans Variable", "Mukta", ui-sans-serif, system-ui, sans-serif;
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ember);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  button,
+  a,
+  label[for],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-radius: 0.8rem;
+    font-weight: 600;
+    font-size: 0.925rem;
+    transition: background-color 160ms, color 160ms, box-shadow 160ms, transform 120ms;
+    white-space: nowrap;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+  }
+  .btn-primary {
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #000;
+  }
+  .btn-ember {
+    background: var(--color-ember);
+    color: #fff;
+  }
+  .btn-ember:hover:not(:disabled) {
+    background: var(--color-ember-deep);
+  }
+  .btn-ghost {
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-rule-strong);
+    color: var(--color-ink);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1px var(--color-ink);
+  }
+  .btn-danger {
+    background: var(--color-ember-soft);
+    color: var(--color-ember-deep);
+  }
+  .btn-sm {
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    font-size: 0.85rem;
+    border-radius: 0.65rem;
+  }
+  .input {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: 0.75rem;
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-rule-strong);
+    color: var(--color-ink);
+    font-size: 1rem;
+    transition: box-shadow 160ms;
+  }
+  .input:focus {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--color-ink);
+  }
+  .input::placeholder {
+    color: var(--color-faint);
+  }
+  .label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-muted);
+  }
+  .card {
+    background: var(--color-card);
+    border-radius: 1.1rem;
+    box-shadow: 0 0 0 1px var(--color-rule);
+  }
+  .eyebrow {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--color-faint);
+  }
+}

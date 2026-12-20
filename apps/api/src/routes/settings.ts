@@ -1,0 +1,172 @@
+import { SERVICE_CATEGORIES, isDate, isTime, istNow, normalizeIndianMobile, validateSchedule, validateSlotRules } from "@dsp/shared";
+import { Hono } from "hono";
+import { z } from "zod";
+import type { AppEnv } from "../env";
+import { requirePermission } from "../lib/auth";
+import { newId } from "../lib/crypto";
+import { auditStmt, getSettings, nowIso, putSettingStmt } from "../lib/db";
+import { ApiError, readJson } from "../lib/http";
+
+export const settingsRoutes = new Hono<AppEnv>();
+
+settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
+  const s = await getSettings(c.env.DB, ["clinic", "schedule", "slot_rules", "display", "reminders", "whatsapp"]);
+  const { results: services } = await c.env.DB.prepare("SELECT * FROM services ORDER BY sort_order").all();
+  const { results: closures } = await c.env.DB.prepare("SELECT date, reason FROM closures WHERE date >= ? ORDER BY date").bind(istNow().date).all();
+  const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
+  return c.json({ ...s, whatsapp, services, closures });
+});
+
+const sessionSchema = z.object({
+  id: z.string().min(1).max(30),
+  labelEn: z.string().min(1).max(30),
+  labelHi: z.string().min(1).max(30),
+  start: z.string().refine(isTime),
+  end: z.string().refine(isTime),
+});
+
+const settingSchemas = {
+  clinic: z.object({
+    nameEn: z.string().min(2).max(80),
+    nameHi: z.string().min(2).max(80),
+    addressEn: z.string().min(5).max(300),
+    addressHi: z.string().min(5).max(300),
+    appointmentPhone: z.string(),
+    doctorPhone: z.string(),
+    showDoctorPhone: z.boolean(),
+    whatsappPhone: z.string(),
+    mapsUrl: z.string().url().max(300),
+    googleRating: z.number().min(0).max(5).nullable(),
+    googleReviewCount: z.number().int().min(0).nullable(),
+  }),
+  schedule: z.array(z.array(sessionSchema).max(4)).length(7),
+  slot_rules: z.object({
+    slotMinutes: z.number().int(),
+    patientsPerSlot: z.number().int(),
+    bookingWindowDays: z.number().int(),
+    minLeadMinutes: z.number().int(),
+  }),
+  display: z.object({ showFees: z.boolean() }),
+  reminders: z.object({
+    dayBeforeEnabled: z.boolean(),
+    dayBeforeAt: z.string().refine(isTime),
+    sameDayEnabled: z.boolean(),
+    sameDayHoursBefore: z.number().int().min(1).max(6),
+    followupEnabled: z.boolean(),
+    followupDaysBefore: z.number().int().min(0).max(7),
+    followupMissedEnabled: z.boolean(),
+    followupMissedAfterDays: z.number().int().min(1).max(30),
+    validityDays: z.number().int().min(0).max(60),
+    validityReminderEnabled: z.boolean(),
+  }),
+} as const;
+
+type EditableKey = keyof typeof settingSchemas;
+
+settingsRoutes.put("/:key", requirePermission("settings.manage"), async (c) => {
+  const key = c.req.param("key") as EditableKey;
+  const schema = settingSchemas[key];
+  if (!schema) throw new ApiError(404, "Unknown setting");
+  const value: any = await readJson(c, schema);
+  if (key === "schedule") {
+    const err = validateSchedule(value);
+    if (err) throw new ApiError(422, err);
+  }
+  if (key === "slot_rules") {
+    const err = validateSlotRules(value);
+    if (err) throw new ApiError(422, err);
+  }
+  if (key === "clinic") {
+    for (const f of ["appointmentPhone", "doctorPhone", "whatsappPhone"] as const) {
+      const n = normalizeIndianMobile(value[f]);
+      if (!n) throw new ApiError(422, `${f}: Enter a valid mobile number`);
+      value[f] = n;
+    }
+  }
+  const me = c.get("user");
+  await c.env.DB.batch([putSettingStmt(c.env.DB, key, value, me.id), auditStmt(c.env.DB, me.id, "update", "setting", key, value)]);
+  return c.json({ ok: true, value });
+});
+
+// ─── Services ──────────────────────────────────────────────────────────────
+
+const serviceSchema = z.object({
+  slug: z.string().regex(/^[a-z0-9-]{2,40}$/, "Use lowercase letters, numbers and dashes"),
+  code: z.string().regex(/^[A-Z]{2,4}$/, "Use 2–4 capital letters"),
+  category: z.enum(SERVICE_CATEGORIES),
+  nameEn: z.string().trim().min(2).max(80),
+  nameHi: z.string().trim().min(2).max(80),
+  summaryEn: z.string().max(400).default(""),
+  summaryHi: z.string().max(400).default(""),
+  prepEn: z.string().max(600).default(""),
+  prepHi: z.string().max(600).default(""),
+  durationMin: z.number().int().min(5).max(480),
+  fee: z.number().int().min(0).max(1_000_000).nullable(),
+  showFee: z.boolean(),
+  bookableOnline: z.boolean(),
+  slotMinutes: z.number().int().min(5).max(120).nullable(),
+  patientsPerSlot: z.number().int().min(1).max(50).nullable(),
+  active: z.boolean(),
+  sortOrder: z.number().int().min(0).max(1000),
+});
+
+function serviceValues(b: z.infer<typeof serviceSchema>) {
+  return [b.slug, b.code, b.category, b.nameEn, b.nameHi, b.summaryEn, b.summaryHi, b.prepEn, b.prepHi, b.durationMin, b.fee, b.showFee ? 1 : 0, b.bookableOnline ? 1 : 0, b.slotMinutes, b.patientsPerSlot, b.active ? 1 : 0, b.sortOrder, nowIso()];
+}
+
+settingsRoutes.post("/services", requirePermission("settings.manage"), async (c) => {
+  const body = await readJson(c, serviceSchema);
+  const id = newId("svc");
+  const me = c.get("user");
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO services (slug, code, category, name_en, name_hi, summary_en, summary_hi, prep_en, prep_hi, duration_min, fee, show_fee, bookable_online, slot_minutes, patients_per_slot, active, sort_order, updated_at, id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(...serviceValues(body), id),
+      auditStmt(c.env.DB, me.id, "create", "service", id, body),
+    ]);
+  } catch (err) {
+    if (err instanceof Error && /UNIQUE/.test(err.message)) throw new ApiError(409, "A service with this URL name already exists");
+    throw err;
+  }
+  return c.json({ id }, 201);
+});
+
+settingsRoutes.put("/services/:id", requirePermission("settings.manage"), async (c) => {
+  const body = await readJson(c, serviceSchema);
+  const me = c.get("user");
+  const res = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE services SET slug = ?, code = ?, category = ?, name_en = ?, name_hi = ?, summary_en = ?, summary_hi = ?, prep_en = ?, prep_hi = ?,
+         duration_min = ?, fee = ?, show_fee = ?, bookable_online = ?, slot_minutes = ?, patients_per_slot = ?, active = ?, sort_order = ?, updated_at = ?
+       WHERE id = ?`,
+    ).bind(...serviceValues(body), c.req.param("id")),
+    auditStmt(c.env.DB, me.id, "update", "service", c.req.param("id"), body),
+  ]);
+  if (!res[0]!.meta.changes) throw new ApiError(404, "Service not found");
+  return c.json({ ok: true });
+});
+
+// ─── Holidays / closures ───────────────────────────────────────────────────
+
+settingsRoutes.post("/closures", requirePermission("settings.manage"), async (c) => {
+  const body = await readJson(c, z.object({ date: z.string().refine(isDate), reason: z.string().trim().min(2).max(80) }));
+  const me = c.get("user");
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO closures (date, reason, created_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(date) DO UPDATE SET reason = excluded.reason")
+      .bind(body.date, body.reason, me.id, nowIso()),
+    auditStmt(c.env.DB, me.id, "create", "closure", body.date, body),
+  ]);
+  const affected = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM appointments WHERE date = ? AND status IN ('booked','confirmed')").bind(body.date).first<{ n: number }>();
+  return c.json({ ok: true, affectedBookings: affected?.n ?? 0 });
+});
+
+settingsRoutes.delete("/closures/:date", requirePermission("settings.manage"), async (c) => {
+  const me = c.get("user");
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM closures WHERE date = ?").bind(c.req.param("date")),
+    auditStmt(c.env.DB, me.id, "delete", "closure", c.req.param("date")),
+  ]);
+  return c.json({ ok: true });
+});
