@@ -11,7 +11,7 @@ reportRoutes.get("/summary", requirePermission("reports.view"), async (c) => {
   const from = c.req.query("from") ?? addDays(to, -29);
   if (!isDate(from) || !isDate(to) || from > to) throw new ApiError(422, "Invalid date range");
   const db = c.env.DB;
-  const [byDay, byService, bySource, newPatients, followupsDue] = await Promise.all([
+  const [byDay, byService, bySource, newPatients, followupsDue, charges] = await Promise.all([
     db
       .prepare("SELECT date, status, COUNT(*) AS n FROM appointments WHERE date BETWEEN ? AND ? GROUP BY date, status ORDER BY date")
       .bind(from, to)
@@ -33,6 +33,13 @@ reportRoutes.get("/summary", requirePermission("reports.view"), async (c) => {
       )
       .bind(istNow().date, addDays(istNow().date, 7))
       .all(),
+    db
+      .prepare(
+        `SELECT t.department, COUNT(*) AS n, SUM(t.amount) AS total FROM tasks t JOIN appointments a ON a.id = t.appointment_id
+         WHERE a.date BETWEEN ? AND ? AND t.status IN ('done','verified') AND t.amount IS NOT NULL GROUP BY t.department ORDER BY total DESC`,
+      )
+      .bind(from, to)
+      .all(),
   ]);
   return c.json({
     from,
@@ -42,6 +49,7 @@ reportRoutes.get("/summary", requirePermission("reports.view"), async (c) => {
     bySource: bySource.results,
     newPatients: newPatients?.n ?? 0,
     followupsNextWeek: followupsDue.results,
+    charges: charges.results,
   });
 });
 

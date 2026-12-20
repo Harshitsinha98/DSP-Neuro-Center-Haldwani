@@ -75,7 +75,8 @@ export default function Desk() {
     const s = stageOf(v);
     const vit = v.tasks.find((t) => t.kind === "vitals" && t.status !== "cancelled");
     const work = v.tasks.filter((t) => t.kind === "test" || t.kind === "pharmacy");
-    const bill = v.tasks.find((t) => t.kind === "pharmacy" && t.amount != null)?.amount;
+    const charged = v.tasks.filter((t) => t.amount != null && t.status !== "cancelled");
+    const bill = charged.length ? charged.reduce((sum, t) => sum + (t.amount ?? 0), 0) : null;
     const busy = busyId === v.id;
     return (
       <motion.li layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3.5">
@@ -153,9 +154,23 @@ export default function Desk() {
               <Plus size={14} /> Department
             </button>
           )}
+          {s === "checkout" && charged.length > 0 && (
+            <div className="w-full rounded-xl bg-paper-2 px-3 py-2 text-xs">
+              {charged.map((t) => (
+                <p key={t.id} className="num flex justify-between">
+                  <span>{DEPARTMENTS[t.department].en}</span>
+                  <span>₹{t.amount}</span>
+                </p>
+              ))}
+              <p className="num mt-1 flex justify-between border-t border-rule pt-1 font-semibold">
+                <span>Total to collect</span>
+                <span>₹{bill}</span>
+              </p>
+            </div>
+          )}
           {s === "checkout" && (
             <button type="button" disabled={busy} className="btn btn-primary btn-sm flex-1" onClick={() => act(v, "complete", {}, `${v.patient_name}: visit complete`)}>
-              Complete visit{bill != null ? ` · ₹${bill}` : ""}
+              Complete visit{bill != null ? ` · ₹${bill.toLocaleString("en-IN")}` : ""}
             </button>
           )}
         </div>

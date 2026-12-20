@@ -53,11 +53,11 @@ type Task = {
 
 async function myDepartments(c: Context<AppEnv>): Promise<Department[]> {
   const user = c.get("user");
-  if (user.role !== "staff") return DEPARTMENT_KEYS;
   const row = await c.env.DB.prepare("SELECT departments FROM users WHERE id = ?").bind(user.id).first<{ departments: string }>();
   const list = JSON.parse(row?.departments || "[]") as Department[];
-  const deps = list.length ? list : (STAFF_TYPE_DEPARTMENTS[user.staffType ?? ""] ?? []);
-  return can(c, "frontdesk.manage") && !deps.includes("reception") ? [...deps, "reception"] : deps;
+  // Doctors and admins only get department work if they were explicitly given a department.
+  const deps = user.role !== "staff" ? list : list.length ? list : (STAFF_TYPE_DEPARTMENTS[user.staffType ?? ""] ?? []);
+  return can(c, "frontdesk.manage") && user.role !== "doctor" && !deps.includes("reception") ? [...deps, "reception"] : deps;
 }
 
 async function loadVisit(db: D1Database, id: string): Promise<Row> {
@@ -121,7 +121,7 @@ workflowRoutes.get("/live", async (c) => {
       .all(),
     db
       .prepare(
-        `SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','in_progress') AND (assigned_to = ? OR (assigned_to IS NULL AND department IN (${deps.map(() => "?").join(",") || "''"})))`,
+        `SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','in_progress') AND kind != 'note' AND (assigned_to = ? OR (assigned_to IS NULL AND department IN (${deps.map(() => "?").join(",") || "''"})))`,
       )
       .bind(user.id, ...deps)
       .first<{ n: number }>(),
@@ -156,7 +156,7 @@ workflowRoutes.get("/team", requirePermission("bookings.view"), async (c) => {
   return c.json({
     team: results.map((u) => {
       const list = JSON.parse(u.departments || "[]") as Department[];
-      return { id: u.id, name: u.name, role: u.role, staffType: u.staff_type, departments: u.role === "staff" ? (list.length ? list : STAFF_TYPE_DEPARTMENTS[u.staff_type ?? ""] ?? []) : DEPARTMENT_KEYS };
+      return { id: u.id, name: u.name, role: u.role, staffType: u.staff_type, departments: u.role === "staff" ? (list.length ? list : STAFF_TYPE_DEPARTMENTS[u.staff_type ?? ""] ?? []) : list };
     }),
   });
 });

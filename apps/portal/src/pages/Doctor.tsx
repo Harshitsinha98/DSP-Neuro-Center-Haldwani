@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Lightbox, Thumbs, Uploader, istDateOf, type Attachment, type Vitals } from "../components/records";
+import Timeline from "../components/Timeline";
 import { Empty, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, post, type Appointment } from "../lib/api";
 import { useOnLive } from "../lib/live";
@@ -374,43 +375,12 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
             )}
           </section>
 
-          {/* History */}
+          {/* Timeline */}
           <section className="card p-5">
-            <h3 className="flex items-center gap-2 font-semibold">
-              <Clock size={18} className="text-ember" /> History
+            <h3 className="mb-4 flex items-center gap-2 font-semibold">
+              <Clock size={18} className="text-ember" /> Timeline · every visit, test and report by day
             </h3>
-            {pastVisits.length === 0 ? (
-              <p className="mt-3 text-sm text-faint">No earlier visit notes.</p>
-            ) : (
-              <ol className="relative mt-4 space-y-4 border-l border-rule pl-5">
-                {pastVisits.slice(0, 8).map((v) => {
-                  const done = (p.tasks ?? []).filter((t) => t.appointment_id === v.appointment_id && t.kind !== "vitals" && t.kind !== "note");
-                  return (
-                    <li key={v.id} className="relative">
-                      <span className="absolute top-1.5 -left-[1.6rem] size-2.5 rounded-full bg-ember ring-4 ring-card" />
-                      <p className="text-xs font-semibold text-muted">{formatDateLong(v.date, "en")}</p>
-                      {v.complaints && <p className="mt-1 text-sm text-ink-2">{v.complaints}</p>}
-                      {v.diagnosis && (
-                        <p className="mt-1 text-sm">
-                          <b>Diagnosis:</b> {v.diagnosis}
-                        </p>
-                      )}
-                      {v.advice && <p className="mt-1 text-sm text-muted">{v.advice}</p>}
-                      {done.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {done.map((t) => (
-                            <span key={t.id} className={`chip ${TASK_TONE[t.status]}`}>
-                              {DEPARTMENTS[t.department].en}
-                              {t.amount != null ? ` ₹${t.amount}` : ""}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
+            <Timeline profile={p as any} onOpenFile={setViewer} limitDays={12} />
             <Link to={`/patients/${p.patient.id}`} className="mt-4 inline-flex text-sm font-semibold text-ember hover:underline">
               Open full record
             </Link>

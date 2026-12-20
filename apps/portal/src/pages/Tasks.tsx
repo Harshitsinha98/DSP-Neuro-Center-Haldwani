@@ -181,12 +181,19 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
 
               {(t.status === "in_progress" || t.kind === "vitals") && (
                 <>
+                  {t.kind === "test" && (
+                    <label className="block">
+                      <span className="label">Charges for this test (₹)</span>
+                      <input className="input num text-xl" inputMode="numeric" placeholder="e.g. 450" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ""))} />
+                      <span className="mt-1 block text-xs text-faint">Added to the patient's file and the checkout total.</span>
+                    </label>
+                  )}
                   {t.kind !== "pharmacy" && <input className="input" placeholder="Note for reception / doctor (optional)" value={note} onChange={(e) => setNote(e.target.value)} />}
                   <button
                     type="button"
                     disabled={busy || (t.kind === "vitals" && !hasVitals) || (t.kind === "pharmacy" && !amount)}
                     className="btn btn-ember h-14 w-full text-base"
-                    onClick={() => run(() => post(`/tasks/${t.id}/done`, { note: note || undefined, amount: t.kind === "pharmacy" ? Number(amount) : undefined }), t.kind === "vitals" ? "Sent to reception for verification" : "Done. Reception has been updated.")}
+                    onClick={() => run(() => post(`/tasks/${t.id}/done`, { note: note || undefined, amount: t.kind === "pharmacy" || (t.kind === "test" && amount) ? Number(amount) : undefined }), t.kind === "vitals" ? "Sent to reception for verification" : "Done. Reception has been updated.")}
                   >
                     <CheckCircle size={20} weight="fill" /> {t.kind === "vitals" ? (hasVitals ? "Done, send to reception" : "Save vitals first") : t.kind === "pharmacy" ? "Medicines given" : "Test done"}
                   </button>

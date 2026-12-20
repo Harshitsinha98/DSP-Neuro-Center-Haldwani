@@ -125,7 +125,7 @@ check("technician sees X-ray task", Boolean(xray) && xray.instructions === "LS s
 r = await pharm.call("POST", `/tasks/${xray.id}/start`);
 check("pharmacist cannot take X-ray task", r.status === 403, r.data);
 await tech.call("POST", `/tasks/${xray.id}/start`);
-r = await tech.call("POST", `/tasks/${xray.id}/done`, { note: "Report handed to patient" });
+r = await tech.call("POST", `/tasks/${xray.id}/done`, { note: "Report handed to patient", amount: 450 });
 check("X-ray done", r.status === 200, r.data);
 
 board = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((v) => v.id === apptId);
@@ -149,6 +149,12 @@ r = await desk.call("POST", `/visits/${apptId}/complete`, {});
 check("visit complete", r.status === 200, r.data);
 const prof = (await admin.call("GET", `/patients/${patientId}`)).data;
 check("record has vitals, report, tasks and bill", prof.vitals.length === 1 && prof.attachments.length === 1 && prof.tasks.some((t) => t.amount === 640) && prof.appointments[0].status === "completed", { v: prof.vitals.length, a: prof.attachments.length, t: prof.tasks });
+
+check("X-ray charge saved", prof.tasks.some((t) => t.department === "xray" && t.amount === 450), prof.tasks);
+const docTasks = (await admin.call("GET", "/tasks/mine")).data;
+check("department tasks do not go to doctor/admin", docTasks.tasks.length === 0, docTasks);
+const rep = (await admin.call("GET", "/reports/summary")).data;
+check("reports include department charges", rep.charges?.some((c) => c.department === "pharmacy" && c.total === 640), rep.charges);
 
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

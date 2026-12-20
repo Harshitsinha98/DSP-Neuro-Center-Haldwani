@@ -4,6 +4,8 @@ import { motion } from "motion/react";
 import { useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 import BookingSheet from "../components/BookingSheet";
+import Timeline from "../components/Timeline";
+import { Lightbox as FileLightbox } from "../components/records";
 import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, useAsync, useToast } from "../components/ui";
 import { api, get, patch, post, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -13,6 +15,7 @@ type Visit = { id: string; date: string; complaints: string | null; diagnosis: s
 type Vitals = { id: string; recorded_at: string; bp_systolic: number | null; bp_diastolic: number | null; pulse: number | null; spo2: number | null; temperature_f: number | null; weight_kg: number | null; height_cm: number | null; sugar_mgdl: number | null; notes: string | null };
 type Attachment = { id: string; visit_id: string | null; category: string; content_type: string; size_bytes: number; caption: string | null; taken_on: string | null; created_at: string };
 type Profile = {
+  tasks?: any[];
   patient: { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null; address: string | null; notes: string | null; whatsapp_opt_in: number };
   visits: Visit[];
   vitals: Vitals[];
@@ -47,19 +50,12 @@ export default function PatientDetail() {
   const [sheet, setSheet] = useState<null | "vitals" | "visit" | "upload" | "book">(null);
   const [editVisit, setEditVisit] = useState<Visit | null>(null);
   const [viewer, setViewer] = useState<Attachment | null>(null);
+  const [timelineFile, setTimelineFile] = useState<Attachment | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const camera = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
-  const timeline = useMemo(() => {
-    if (!prof.data) return [];
-    const days = new Map<string, { visits: Visit[]; vitals: Vitals[]; files: Attachment[] }>();
-    const at = (d: string) => days.get(d) ?? days.set(d, { visits: [], vitals: [], files: [] }).get(d)!;
-    prof.data.visits.forEach((v) => at(v.date).visits.push(v));
-    prof.data.vitals.forEach((v) => at(istDateOf(v.recorded_at)).vitals.push(v));
-    prof.data.attachments.forEach((a) => at(istDateOf(a.created_at)).files.push(a));
-    return [...days.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  }, [prof.data]);
+
 
   if (prof.loading && !prof.data) return <Skeleton className="h-96" />;
   if (prof.error || !prof.data) return <Empty title="Patient not found">{prof.error}</Empty>;
@@ -136,75 +132,12 @@ export default function PatientDetail() {
         ))}
       </div>
 
-      {tab === "timeline" &&
-        (timeline.length === 0 ? (
-          <Empty title="No records yet">Add vitals, a visit note or upload a report to start this patient's history.</Empty>
-        ) : (
-          <ol className="relative space-y-6 border-l border-rule pl-6">
-            {timeline.map(([day, d]) => (
-              <li key={day} className="relative">
-                <span className="absolute top-1.5 -left-[1.9rem] size-3 rounded-full bg-ember ring-4 ring-paper" />
-                <p className="text-sm font-semibold text-muted">{formatDateLong(day, "en")}</p>
-                <div className="mt-2 space-y-3">
-                  {d.visits.map((v) => (
-                    <article key={v.id} className="card p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <p className="eyebrow">Visit</p>
-                        {can("records.vitals") && (
-                          <button type="button" className="text-sm font-semibold text-ember hover:underline" onClick={() => { setEditVisit(v); setSheet("visit"); }}>
-                            Edit
-                          </button>
-                        )}
-                      </div>
-                      <dl className="mt-2 grid gap-3 text-[0.95rem] sm:grid-cols-2">
-                        {(
-                          [
-                            ["Complaints", v.complaints],
-                            ["Diagnosis", v.diagnosis],
-                            ["Prescription", v.prescription],
-                            ["Advice", v.advice],
-                          ] as const
-                        )
-                          .filter(([, val]) => val)
-                          .map(([k, val]) => (
-                            <div key={k}>
-                              <dt className="text-xs font-semibold text-faint">{k}</dt>
-                              <dd className="mt-0.5 whitespace-pre-wrap">{val}</dd>
-                            </div>
-                          ))}
-                      </dl>
-                      {v.followup_date && (
-                        <p className="mt-3 inline-flex rounded-full bg-sage-soft px-3 py-1 text-sm font-semibold text-sage">Follow-up: {formatDateLong(v.followup_date, "en")}</p>
-                      )}
-                    </article>
-                  ))}
-                  {d.vitals.map((v) => (
-                    <article key={v.id} className="card p-4">
-                      <p className="eyebrow">Vitals · {istTimeOf(v.recorded_at)}</p>
-                      <dl className="num mt-2 grid grid-cols-3 gap-3 sm:grid-cols-6">
-                        {v.bp_systolic != null && <Vital k="BP" v={`${v.bp_systolic}/${v.bp_diastolic ?? "–"}`} />}
-                        {v.pulse != null && <Vital k="Pulse" v={`${v.pulse}`} />}
-                        {v.spo2 != null && <Vital k="SpO₂" v={`${v.spo2}%`} />}
-                        {v.temperature_f != null && <Vital k="Temp" v={`${v.temperature_f}°F`} />}
-                        {v.weight_kg != null && <Vital k="Weight" v={`${v.weight_kg} kg`} />}
-                        {v.weight_kg != null && v.height_cm != null && <Vital k="BMI" v={(v.weight_kg / (v.height_cm / 100) ** 2).toFixed(1)} />}
-                        {v.sugar_mgdl != null && <Vital k="Sugar" v={`${v.sugar_mgdl}`} />}
-                      </dl>
-                      {v.notes && <p className="mt-2 text-sm text-muted">{v.notes}</p>}
-                    </article>
-                  ))}
-                  {d.files.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {d.files.map((a) => (
-                        <Thumb key={a.id} a={a} url={fileUrl(a)} onOpen={() => setViewer(a)} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ol>
-        ))}
+      {tab === "timeline" && (
+        <div>
+          <Timeline profile={prof.data as any} onOpenFile={(a) => setTimelineFile(a as any)} />
+          <FileLightbox patientId={patient.id} files={prof.data.attachments as any} open={timelineFile as any} onClose={() => setTimelineFile(null)} />
+        </div>
+      )}
 
       {tab === "files" && (
         <div>

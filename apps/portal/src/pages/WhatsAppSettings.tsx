@@ -18,20 +18,35 @@ declare global {
   }
 }
 
-function loadFacebookSdk(appId: string, version: string) {
-  return new Promise<void>((resolve) => {
-    if (window.FB) return resolve();
-    window.fbAsyncInit = () => {
-      window.FB.init({ appId, autoLogAppEvents: true, xfbml: false, version });
-      resolve();
-    };
+let sdkPromise: Promise<any> | null = null;
+/** Load and init the Meta JS SDK once. Rejects (instead of hanging) if it is blocked. */
+function loadFacebookSdk(appId: string, version: string): Promise<any> {
+  if (window.FB) {
+    window.FB.init({ appId, cookie: true, xfbml: false, version });
+    return Promise.resolve(window.FB);
+  }
+  sdkPromise ??= new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Facebook login did not load. Check your internet or ad-blocker and reload the page.")), 15_000);
     const s = document.createElement("script");
+    s.id = "meta-jssdk";
     s.src = "https://connect.facebook.net/en_US/sdk.js";
     s.async = true;
     s.defer = true;
     s.crossOrigin = "anonymous";
+    s.onload = () => {
+      clearTimeout(timer);
+      if (!window.FB) return reject(new Error("Facebook login could not start"));
+      window.FB.init({ appId, cookie: true, xfbml: false, version });
+      resolve(window.FB);
+    };
+    s.onerror = () => {
+      clearTimeout(timer);
+      sdkPromise = null;
+      reject(new Error("Facebook login could not be loaded"));
+    };
     document.body.appendChild(s);
   });
+  return sdkPromise;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -54,58 +69,117 @@ export default function WhatsAppSettings() {
   const [pin, setPin] = useState("");
   const [coexist, setCoexist] = useState(true);
   const [busy, setBusy] = useState(false);
-  const sessionInfo = useRef<{ waba_id?: string; phone_number_id?: string } | null>(null);
+  const flow = useRef<{ code: string | null; signup: { wabaId: string; phoneNumberId: string; onboardingType: "business_app" | "cloud_api" } | null; done: boolean; timer?: ReturnType<typeof setTimeout> }>({ code: null, signup: null, done: false });
+  const [message, setMessage] = useState<string | null>(null);
   const log = useAsync(() => get<{ log: any[] }>("/whatsapp/log"), []);
   const [templates, setTemplates] = useState<{ name: string; status: string }[] | null>(null);
-
-  useEffect(() => {
-    const onMsg = (e: MessageEvent) => {
-      if (!String(e.origin).endsWith("facebook.com")) return;
-      try {
-        const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
-        if (data?.type === "WA_EMBEDDED_SIGNUP" && data.data) sessionInfo.current = data.data;
-      } catch {}
-    };
-    window.addEventListener("message", onMsg);
-    return () => window.removeEventListener("message", onMsg);
-  }, []);
 
   useEffect(() => {
     if (st.data?.whatsapp.connected) get<{ templates: { name: string; status: string }[] }>("/whatsapp/templates").then((r) => setTemplates(r.templates)).catch(() => setTemplates([]));
   }, [st.data?.whatsapp.connected]);
 
+  // Preload the SDK so FB.login runs inside the click and the popup is not blocked.
+  useEffect(() => {
+    const es = st.data?.embeddedSignup;
+    if (es && !st.data?.whatsapp.connected) loadFacebookSdk(es.appId, es.graphVersion).catch((e) => setMessage(e.message));
+  }, [st.data?.embeddedSignup?.appId, st.data?.whatsapp.connected]);
+
   if (!st.data) return <Skeleton className="h-72" />;
   const { whatsapp, embeddedSignup } = st.data;
   const admin = can("settings.whatsapp");
 
-  async function connect() {
+  function stop(msg: string | null) {
+    clearTimeout(flow.current.timer);
+    window.removeEventListener("message", onMeta);
+    flow.current.done = true;
+    setBusy(false);
+    setMessage(msg);
+  }
+
+  async function finishIfReady() {
+    const f = flow.current;
+    if (f.done || !f.code || !f.signup?.wabaId) return;
+    if (f.signup.onboardingType === "cloud_api" && !f.signup.phoneNumberId) return;
+    if (f.signup.onboardingType === "cloud_api" && !/^\d{6}$/.test(pin)) return stop("This is a new number, so Meta needs a 6-digit PIN. Choose “New number”, enter a PIN and connect again.");
+    f.done = true;
+    window.removeEventListener("message", onMeta);
+    clearTimeout(f.timer);
+    setMessage("Meta finished. Saving the connection…");
+    try {
+      const r = await post<{ displayPhone: string }>("/whatsapp/connect", {
+        code: f.code,
+        wabaId: f.signup.wabaId,
+        phoneNumberId: f.signup.phoneNumberId || undefined,
+        onboardingType: f.signup.onboardingType,
+        pin: f.signup.onboardingType === "cloud_api" ? pin : undefined,
+      });
+      toast(`Connected ${r.displayPhone}`);
+      setMessage(null);
+      st.reload();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onMeta(event: MessageEvent) {
+    let host = "";
+    try {
+      host = new URL(event.origin).hostname;
+    } catch {
+      return;
+    }
+    if (!(host === "facebook.com" || host.endsWith(".facebook.com"))) return;
+    let payload: any;
+    try {
+      payload = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+    } catch {
+      return;
+    }
+    if (payload?.type !== "WA_EMBEDDED_SIGNUP") return;
+    const d = payload.data ?? {};
+    if (payload.event === "FINISH" || payload.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+      flow.current.signup = {
+        wabaId: String(d.waba_id ?? ""),
+        phoneNumberId: String(d.phone_number_id ?? ""),
+        onboardingType: payload.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" ? "business_app" : "cloud_api",
+      };
+      finishIfReady();
+    } else if (payload.event === "FINISH_ONLY_WABA") {
+      stop("Meta finished without a phone number. Connect again and add or pick a phone number.");
+    } else if (payload.event === "CANCEL" || payload.event === "ERROR") {
+      stop(d.error_message ? `Meta reported: ${d.error_message}` : "The WhatsApp window was closed before finishing.");
+    }
+  }
+
+  function connect() {
     if (!embeddedSignup) return;
     if (!coexist && !/^\d{6}$/.test(pin)) return toast("Choose a 6-digit PIN first", "error");
+    if (!window.FB) {
+      setMessage("Facebook login is still loading. Wait a few seconds and press Connect again.");
+      loadFacebookSdk(embeddedSignup.appId, embeddedSignup.graphVersion).catch((e) => setMessage(e.message));
+      return;
+    }
+    flow.current = { code: null, signup: null, done: false };
     setBusy(true);
-    await loadFacebookSdk(embeddedSignup.appId, embeddedSignup.graphVersion);
+    setMessage("Finish the steps in the Facebook window…");
+    window.addEventListener("message", onMeta);
+    // Safety net: never leave the button stuck on "Connecting".
+    flow.current.timer = setTimeout(() => !flow.current.done && stop("Timed out waiting for Facebook. If the window did not open, allow pop-ups for this site and try again."), 10 * 60_000);
+    // Must be a plain (non-async) callback: the Facebook SDK rejects async functions.
     window.FB.login(
-      async (response: any) => {
+      (response: any) => {
         const code = response?.authResponse?.code;
-        const info = sessionInfo.current;
-        if (!code || !info?.waba_id) {
-          setBusy(false);
-          return toast("WhatsApp signup was not completed", "error");
+        if (!code) {
+          // Give a late FINISH/CANCEL message a moment to arrive before giving up.
+          setTimeout(() => !flow.current.done && !flow.current.code && stop("Facebook did not return a login code. Complete all steps in the window and try again."), 1500);
+          return;
         }
-        try {
-          const r = await post<{ displayPhone: string }>("/whatsapp/connect", {
-            code,
-            wabaId: info.waba_id,
-            phoneNumberId: info.phone_number_id,
-            onboardingType: coexist ? "business_app" : "cloud_api",
-            pin: coexist ? undefined : pin,
-          });
-          toast(`Connected ${r.displayPhone}`);
-          st.reload();
-        } catch (e) {
-          toast(e instanceof Error ? e.message : String(e), "error");
-        } finally {
-          setBusy(false);
-        }
+        flow.current.code = code;
+        finishIfReady();
+        // Code arrived but no FINISH event yet: wait up to 20 s for it.
+        setTimeout(() => !flow.current.done && stop("Meta did not send the WhatsApp account details. Try Connect again."), 20_000);
       },
       {
         config_id: embeddedSignup.configId,
@@ -204,9 +278,18 @@ export default function WhatsAppSettings() {
                     <input className="input num max-w-40" inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} />
                   </Field>
                 )}
-                <button type="button" className="btn btn-ember" disabled={busy} onClick={connect}>
-                  {busy ? "Connecting…" : "Connect with Facebook"}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn btn-ember" disabled={busy} onClick={connect}>
+                    {busy ? "Connecting…" : "Connect with Facebook"}
+                  </button>
+                  {busy && (
+                    <button type="button" className="btn btn-ghost" onClick={() => stop(null)}>
+                      Cancel
+                    </button>
+                  )}
+                </div>
+                {message && <p role="status" className="rounded-xl bg-paper-2 px-4 py-3 text-sm text-ink-2">{message}</p>}
+                <p className="text-xs text-faint">Facebook opens in a pop-up. If nothing opens, allow pop-ups for this site. The site address must be in the Meta app's allowed domains.</p>
               </div>
             )}
           </>

@@ -1,4 +1,4 @@
-import { addDays, displayMobile, formatDateLong, istNow } from "@dsp/shared";
+import { DEPARTMENTS, addDays, displayMobile, formatDateLong, istNow } from "@dsp/shared";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Empty, PageHead, Skeleton, useAsync } from "../components/ui";
@@ -11,6 +11,7 @@ type Summary = {
   bySource: { source: string; n: number }[];
   newPatients: number;
   followupsNextWeek: { followup_date: string; id: string; uid: string; name: string; phone: string }[];
+  charges: { department: string; n: number; total: number }[];
 };
 
 export default function Reports() {
@@ -35,7 +36,7 @@ export default function Reports() {
   }, [s.data, from, range]);
   const max = Math.max(1, ...days.map(([, d]) => d.total));
   const totals = days.reduce((a, [, d]) => ({ total: a.total + d.total, done: a.done + d.done, noShow: a.noShow + d.noShow }), { total: 0, done: 0, noShow: 0 });
-  const revenue = (s.data?.byService ?? []).reduce((sum, r) => sum + (r.fee ?? 0) * r.paid_visits, 0);
+  const revenue = (s.data?.byService ?? []).reduce((sum, r) => sum + (r.fee ?? 0) * r.paid_visits, 0) + (s.data?.charges ?? []).reduce((sum, r) => sum + (r.total ?? 0), 0);
 
   return (
     <>
@@ -88,7 +89,7 @@ export default function Reports() {
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-xs text-faint">Dark = completed, light = booked but not completed. Est. fees use the fee set for each service and skip follow-ups.</p>
+            <p className="mt-2 text-xs text-faint">Dark = completed, light = booked but not completed. Est. fees = consultation fees set for each service (follow-ups skipped) + charges entered by departments.</p>
           </section>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -112,6 +113,21 @@ export default function Reports() {
                   ))}
                 </tbody>
               </table>
+              {s.data.charges.length > 0 && (
+                <>
+                  <p className="mt-5 font-semibold">Tests & pharmacy charges</p>
+                  <ul className="num mt-2 divide-y divide-rule text-sm">
+                    {s.data.charges.map((c) => (
+                      <li key={c.department} className="flex justify-between py-2">
+                        <span>
+                          {DEPARTMENTS[c.department as keyof typeof DEPARTMENTS]?.en ?? c.department} <span className="text-faint">· {c.n}</span>
+                        </span>
+                        <span className="font-semibold">₹{(c.total ?? 0).toLocaleString("en-IN")}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <p className="mt-4 text-sm text-muted">
                 Source: {s.data.bySource.map((r) => `${r.source.replace("_", "-")} ${r.n}`).join(" · ") || "—"}
               </p>

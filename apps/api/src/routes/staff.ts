@@ -107,7 +107,7 @@ staffRoutes.patch("/:id", async (c) => {
   if (body.email !== undefined) (sets.push("email = ?"), values.push(body.email));
   if (target.role === "staff" && body.staffType !== undefined) (sets.push("staff_type = ?"), values.push(body.staffType));
   if (target.role === "staff" && body.permissions !== undefined) (sets.push("permissions = ?"), values.push(JSON.stringify(cleanStaffPermissions(body.permissions, me.permissions))));
-  if (target.role === "staff" && body.departments !== undefined) (sets.push("departments = ?"), values.push(JSON.stringify(body.departments)));
+  if (body.departments !== undefined) (sets.push("departments = ?"), values.push(JSON.stringify(body.departments)));
   if (body.active !== undefined) (sets.push("active = ?"), values.push(body.active ? 1 : 0));
   if (sets.length === 0) return c.json({ ok: true });
   sets.push("updated_at = ?");

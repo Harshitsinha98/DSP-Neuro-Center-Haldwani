@@ -45,6 +45,7 @@ function Home() {
   if (!user) return <Navigate to="/login" replace />;
   if (user.role === "doctor") return <Navigate to="/doctor" replace />;
   if (can("frontdesk.manage")) return <Navigate to="/desk" replace />;
+  if (user.role === "admin") return <Navigate to="/desk" replace />;
   return <Navigate to="/tasks" replace />;
 }
 
