@@ -2,7 +2,7 @@
 /**
  * Create the first admin account.
  *
- *   node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --phone 9410138690 [--role doctor] [--remote]
+ *   node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --phone 9410138690 [--role doctor|staff] [--remote]
  *
  * Prints a temporary password once. It must be changed at first login.
  * Uses the same PBKDF2 format as src/lib/crypto.ts.
@@ -23,9 +23,12 @@ const args = Object.fromEntries(
 const name = String(args.name || "");
 let phone = String(args.phone || "").replace(/\D/g, "");
 if (phone.length === 10) phone = `91${phone}`;
-const role = args.role === "doctor" ? "doctor" : "admin";
+const role = ["doctor", "staff"].includes(args.role) ? args.role : "admin";
+// Staff presets mirror packages/shared/src/auth.ts STAFF_TYPE_PRESETS.reception.
+const staffType = role === "staff" ? "reception" : null;
+const staffPerms = role === "staff" ? ["bookings.view", "patients.view", "bookings.manage", "patients.manage", "records.vitals", "records.upload"] : [];
 if (name.length < 2 || !/^91[6-9]\d{9}$/.test(phone)) {
-  console.error('Usage: node scripts/create-admin.mjs --name "Full Name" --phone 98XXXXXXXX [--role doctor] [--remote]');
+  console.error('Usage: node scripts/create-admin.mjs --name "Full Name" --phone 98XXXXXXXX [--role doctor|staff] [--remote]');
   process.exit(1);
 }
 
@@ -40,8 +43,8 @@ const id = `usr_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toStri
 const now = new Date().toISOString();
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
-const sql = `INSERT INTO users (id, name, phone, password_hash, role, permissions, active, must_change_password, created_at, updated_at)
-VALUES (${q(id)}, ${q(name)}, ${q(phone)}, ${q(hash)}, ${q(role)}, '[]', 1, 1, ${q(now)}, ${q(now)});`;
+const sql = `INSERT INTO users (id, name, phone, password_hash, role, staff_type, permissions, active, must_change_password, created_at, updated_at)
+VALUES (${q(id)}, ${q(name)}, ${q(phone)}, ${q(hash)}, ${q(role)}, ${staffType ? q(staffType) : "NULL"}, ${q(JSON.stringify(staffPerms))}, 1, 1, ${q(now)}, ${q(now)});`;
 
 const file = join(tmpdir(), `dsp-admin-${Date.now()}.sql`);
 writeFileSync(file, sql);

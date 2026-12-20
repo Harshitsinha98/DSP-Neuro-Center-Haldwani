@@ -140,6 +140,29 @@ export const TEMPLATES = {
 
 export type NotificationKind = keyof typeof TEMPLATES;
 
+/** Authentication template for patient login codes. Meta fixes the wording for this category. */
+export const OTP_TEMPLATE = { name: "dsp_login_otp", language: "en_US" } as const;
+
+export async function sendOtp(wa: ActiveWhatsApp, env: Env, to: string, code: string) {
+  const data = await graph<{ messages?: { id: string }[] }>(env, `${wa.phoneNumberId}/messages`, {
+    token: wa.token,
+    body: {
+      messaging_product: "whatsapp",
+      to,
+      type: "template",
+      template: {
+        name: OTP_TEMPLATE.name,
+        language: { code: OTP_TEMPLATE.language },
+        components: [
+          { type: "body", parameters: [{ type: "text", text: code }] },
+          { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: code }] },
+        ],
+      },
+    },
+  });
+  return data.messages?.[0]?.id ?? null;
+}
+
 export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
   const results: { name: string; ok: boolean; detail: string }[] = [];
   for (const t of Object.values(TEMPLATES)) {
@@ -161,6 +184,24 @@ export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
       results.push({ name: t.name, ok: false, detail: err instanceof Error ? err.message : String(err) });
     }
   }
+  try {
+    const r = await graph<{ id: string; status: string }>(env, `${wa.wabaId}/message_templates`, {
+      token: wa.token,
+      body: {
+        name: OTP_TEMPLATE.name,
+        language: OTP_TEMPLATE.language,
+        category: "AUTHENTICATION",
+        components: [
+          { type: "BODY", add_security_recommendation: true },
+          { type: "FOOTER", code_expiration_minutes: 10 },
+          { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", text: "Copy code" }] },
+        ],
+      },
+    });
+    results.push({ name: OTP_TEMPLATE.name, ok: true, detail: r.status });
+  } catch (err) {
+    results.push({ name: OTP_TEMPLATE.name, ok: false, detail: err instanceof Error ? err.message : String(err) });
+  }
   return results;
 }
 
@@ -170,6 +211,6 @@ export async function listTemplates(wa: ActiveWhatsApp, env: Env) {
     `${wa.wabaId}/message_templates`,
     { token: wa.token, query: { fields: "name,status,language,category", limit: "100" } },
   );
-  const ours = new Set<string>(Object.values(TEMPLATES).map((t) => t.name));
+  const ours = new Set<string>([...Object.values(TEMPLATES).map((t) => t.name), OTP_TEMPLATE.name]);
   return data.data.filter((t) => ours.has(t.name));
 }

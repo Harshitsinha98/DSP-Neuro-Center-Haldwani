@@ -134,7 +134,16 @@ outside Cloudflare. Files in R2 are never deleted by the app; "Archive" only hid
 The Pages sites forward `/api/*` to the Worker with a small function (`apps/*/functions/api/[[path]].ts`) and a service binding.
 When `dspneurocenter.in` is on Cloudflare: uncomment `routes` in `apps/api/wrangler.toml`, set `PUBLIC_SITE_URL` / `PORTAL_URL`
 to the real hosts, redeploy the Worker, attach the custom domains to the two Pages projects, and delete the two `functions/` folders.
-Not yet set: `META_APP_ID`, `META_APP_SECRET`, `META_ES_CONFIG_ID` (WhatsApp will stay disconnected until they are).
+Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`). For the Connect button to open on the temporary portal, `dsp-portal-95g.pages.dev` must be in the CodeSkate app's App domains and *Allowed domains for the JavaScript SDK*; the webhook override points to `https://dsp-website-ds4.pages.dev/api/whatsapp/webhook` until the domain is attached (reconnect WhatsApp after the domain switch so the override URL updates).
+
+## 4c. How patients get back to their token
+
+1. **WhatsApp:** after the patient confirms, the reply contains the token, time and private booking link.
+2. **Same phone:** every booking (and every booking link opened) is saved in the browser; *My booking* lists them.
+3. **Any phone, no WhatsApp needed:** *My booking → Booking ID* + mobile number opens the booking.
+4. **WhatsApp login:** once WhatsApp is connected and the `dsp_login_otp` authentication template is approved,
+   *My booking* also offers mobile number + WhatsApp code; the patient stays signed in for 30 days and sees all bookings on that number.
+5. **Calendar:** the ticket page has *Add to calendar* (.ics with a 2-hour alarm).
 
 ## 5. Things still to confirm with the clinic
 

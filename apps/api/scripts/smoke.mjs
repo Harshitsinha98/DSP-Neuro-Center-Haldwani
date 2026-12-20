@@ -84,6 +84,15 @@ check("patient reschedule keeps booking code", moved.status === 200 && moved.dat
 const retry4 = await call("POST", "/public/bookings", { service: "consultation", date: day.date, slot: slot.start, name: names[3], phone: "9876543213", consent: true });
 check("freed seat can be booked again", retry4.status === 201, retry4.data);
 
+const found = await call("POST", "/public/lookup", { code: first.booking.code, phone: "9876543210" });
+check("booking ID + mobile lookup works", found.status === 200 && found.data.booking.manageUrl.includes(first.booking.code), found.data);
+const notFound = await call("POST", "/public/lookup", { code: first.booking.code, phone: "9876500001" });
+check("lookup with the wrong mobile is rejected", notFound.status === 404);
+const otp = await call("GET", "/public/otp");
+check("OTP login reports unavailable without WhatsApp", otp.status === 200 && otp.data.available === false, otp.data);
+const me = await call("GET", "/public/me/bookings");
+check("patient bookings need a login", me.status === 401);
+
 console.log("staff");
 const bad = await call("POST", "/auth/login", { phone: process.env.ADMIN_PHONE, password: "wrong-pass1" }, { staff: true });
 check("wrong password rejected", bad.status === 401);
