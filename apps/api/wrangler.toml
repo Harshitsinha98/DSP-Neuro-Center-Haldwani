@@ -14,8 +14,8 @@ compatibility_flags = ["nodejs_compat"]
 # ]
 
 [vars]
-PUBLIC_SITE_URL = "https://dspneurocenter.in"
-PORTAL_URL = "https://portal.dspneurocenter.in"
+PUBLIC_SITE_URL = "https://dsp-website-ds4.pages.dev"
+PORTAL_URL = "https://dsp-portal-95g.pages.dev"
 META_GRAPH_VERSION = "v22.0"
 # Secrets (set with `wrangler secret put <NAME>`; for local dev put them in .dev.vars):
 #   TOKEN_ENCRYPTION_KEY   base64 32-byte key used to encrypt the WhatsApp access token
@@ -27,7 +27,7 @@ META_GRAPH_VERSION = "v22.0"
 [[d1_databases]]
 binding = "DB"
 database_name = "dsp_neuro"
-database_id = "00000000-0000-0000-0000-000000000000" # replace after `wrangler d1 create dsp_neuro`
+database_id = "49d92e2a-9ec7-4faf-9ae3-0321784a1405"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
