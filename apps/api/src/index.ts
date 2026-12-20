@@ -1,0 +1,61 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import type { AppEnv, Env } from "./env";
+import { requireAuth } from "./lib/auth";
+import { ApiError } from "./lib/http";
+import { appointmentRoutes } from "./routes/appointments";
+import { authRoutes } from "./routes/auth";
+import { patientRoutes } from "./routes/patients";
+import { publicRoutes } from "./routes/public";
+import { reportRoutes } from "./routes/reports";
+import { settingsRoutes } from "./routes/settings";
+import { staffRoutes } from "./routes/staff";
+import { whatsappAdminRoutes, whatsappWebhook } from "./routes/whatsapp";
+import { processDueNotifications } from "./services/notifications";
+
+const app = new Hono<AppEnv>();
+
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
+});
+
+app.get("/api/health", (c) => c.json({ ok: true }));
+
+app.route("/api/public", publicRoutes);
+app.route("/api/whatsapp/webhook", whatsappWebhook);
+app.route("/api/auth", authRoutes);
+
+const staff = new Hono<AppEnv>();
+staff.use("*", requireAuth);
+staff.route("/appointments", appointmentRoutes);
+staff.route("/patients", patientRoutes);
+staff.route("/settings", settingsRoutes);
+staff.route("/staff", staffRoutes);
+staff.route("/reports", reportRoutes);
+staff.route("/whatsapp", whatsappAdminRoutes);
+app.route("/api", staff);
+
+app.notFound((c) => c.json({ error: "Not found" }, 404));
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return c.json({ error: err.message, code: err instanceof ApiError ? err.code : undefined }, err.status);
+  }
+  console.error(JSON.stringify({ msg: "unhandled", path: c.req.path, error: String(err), stack: (err as Error).stack }));
+  return c.json({ error: "Something went wrong. Please try again." }, 500);
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      processDueNotifications(env).then(
+        (r) => console.log(JSON.stringify({ msg: "reminders", ...r })),
+        (err) => console.error(JSON.stringify({ msg: "reminders_failed", error: String(err) })),
+      ),
+    );
+  },
+} satisfies ExportedHandler<Env>;

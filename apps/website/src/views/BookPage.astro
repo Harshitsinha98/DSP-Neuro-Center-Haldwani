@@ -1,0 +1,32 @@
+---
+import BookingFlow from "../components/islands/BookingFlow.tsx";
+import ManageBooking from "../components/islands/ManageBooking.tsx";
+import Layout from "../layouts/Layout.astro";
+import { CLINIC, prettyPhone, tel, type Lang } from "../data/content";
+import { href } from "../data/ui";
+
+interface Props { lang: Lang; mode: "book" | "manage" }
+const { lang, mode } = Astro.props;
+const title = mode === "book"
+  ? lang === "hi" ? "टोकन बुक करें | DSP Neuro Center, हल्द्वानी" : "Book a token | DSP Neuro Center, Haldwani"
+  : lang === "hi" ? "आपकी बुकिंग | DSP Neuro Center" : "Your booking | DSP Neuro Center";
+const heading = mode === "book"
+  ? lang === "hi" ? "टोकन बुक करें" : "Book a token"
+  : lang === "hi" ? "आपकी बुकिंग" : "Your booking";
+---
+<Layout lang={lang} title={title} description={lang === "hi" ? "DSP Neuro Center में OPD, एक्स-रे, NCV/EMG, EEG या फ़िज़ियोथेरेपी का समय ऑनलाइन बुक करें।" : "Book OPD, X-ray, NCV/EMG, EEG or physiotherapy at DSP Neuro Center online."} path={mode === "book" ? "/book" : "/booking"} noindex={mode === "manage"} hideMobileBar>
+  <section class="container-x pt-[4.5rem]">
+    <div class="flex flex-col gap-4 border-b border-rule pt-10 pb-8 sm:flex-row sm:items-end sm:justify-between lg:pt-14">
+      <h1 class="display text-5xl sm:text-6xl">{heading}</h1>
+      <p class="text-sm text-muted">
+        {lang === "hi" ? "मदद चाहिए? कॉल करें " : "Need help? Call "}
+        <a href={tel(CLINIC.appointmentPhone)} class="num font-semibold text-ink underline underline-offset-4">{prettyPhone(CLINIC.appointmentPhone)}</a>
+      </p>
+    </div>
+    <div class="py-10 lg:py-14">
+      {mode === "book"
+        ? <BookingFlow client:load lang={lang} privacyHref={href(lang, "/privacy")} />
+        : <ManageBooking client:load lang={lang} bookHref={href(lang, "/book")} />}
+    </div>
+  </section>
+</Layout>

@@ -1,0 +1,162 @@
+import { addDays, displayMobile, formatDateLong, istNow } from "@dsp/shared";
+import { useMemo, useState } from "react";
+import { Link } from "react-router";
+import { Empty, PageHead, Skeleton, useAsync } from "../components/ui";
+import { get } from "../lib/api";
+import { useAuth } from "../lib/auth";
+
+type Summary = {
+  byDay: { date: string; status: string; n: number }[];
+  byService: { name_en: string; fee: number | null; n: number; completed: number; paid_visits: number }[];
+  bySource: { source: string; n: number }[];
+  newPatients: number;
+  followupsNextWeek: { followup_date: string; id: string; uid: string; name: string; phone: string }[];
+};
+
+export default function Reports() {
+  const { can } = useAuth();
+  const today = istNow().date;
+  const [range, setRange] = useState(30);
+  const from = addDays(today, -(range - 1));
+  const s = useAsync(() => get<Summary>(`/reports/summary?from=${from}&to=${today}`), [from, today]);
+  const [tab, setTab] = useState<"summary" | "audit">("summary");
+
+  const days = useMemo(() => {
+    const m = new Map<string, { total: number; done: number; noShow: number }>();
+    for (let i = 0; i < range; i++) m.set(addDays(from, i), { total: 0, done: 0, noShow: 0 });
+    for (const r of s.data?.byDay ?? []) {
+      const d = m.get(r.date);
+      if (!d || r.status === "cancelled") continue;
+      d.total += r.n;
+      if (r.status === "completed") d.done += r.n;
+      if (r.status === "no_show") d.noShow += r.n;
+    }
+    return [...m.entries()];
+  }, [s.data, from, range]);
+  const max = Math.max(1, ...days.map(([, d]) => d.total));
+  const totals = days.reduce((a, [, d]) => ({ total: a.total + d.total, done: a.done + d.done, noShow: a.noShow + d.noShow }), { total: 0, done: 0, noShow: 0 });
+  const revenue = (s.data?.byService ?? []).reduce((sum, r) => sum + (r.fee ?? 0) * r.paid_visits, 0);
+
+  return (
+    <>
+      <PageHead
+        title="Reports"
+        actions={
+          <div className="flex gap-1.5">
+            {can("audit.view") && (
+              <button type="button" className={`btn btn-sm ${tab === "audit" ? "btn-primary" : "btn-ghost"}`} onClick={() => setTab(tab === "audit" ? "summary" : "audit")}>
+                Audit log
+              </button>
+            )}
+            {[7, 30, 90].map((n) => (
+              <button key={n} type="button" className={`btn btn-sm ${range === n && tab === "summary" ? "btn-primary" : "btn-ghost"}`} onClick={() => { setRange(n); setTab("summary"); }}>
+                {n} days
+              </button>
+            ))}
+          </div>
+        }
+      />
+      {tab === "audit" ? (
+        <Audit />
+      ) : !s.data ? (
+        <Skeleton className="h-80" />
+      ) : (
+        <div className="space-y-6">
+          <dl className="grid grid-cols-2 gap-3 md:grid-cols-5">
+            {[
+              ["Bookings", totals.total],
+              ["Completed", totals.done],
+              ["No-shows", totals.noShow],
+              ["New patients", s.data.newPatients],
+              ["Est. fees", revenue ? `₹${revenue.toLocaleString("en-IN")}` : "—"],
+            ].map(([k, v]) => (
+              <div key={k} className="card px-4 py-3">
+                <dt className="text-xs text-muted">{k}</dt>
+                <dd className="num mt-0.5 text-2xl font-semibold">{v}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <section className="card p-5">
+            <p className="font-semibold">Bookings per day</p>
+            <div className="mt-4 flex h-44 items-end gap-[3px]" role="img" aria-label="Bookings per day chart">
+              {days.map(([date, d]) => (
+                <div key={date} className="group relative flex h-full flex-1 flex-col justify-end" title={`${formatDateLong(date, "en")}: ${d.total}`}>
+                  <div className="flex flex-col justify-end overflow-hidden rounded-t bg-ink/15" style={{ height: `${(d.total / max) * 100}%` }}>
+                    <div className="bg-ink" style={{ height: `${d.total ? (d.done / d.total) * 100 : 0}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-faint">Dark = completed, light = booked but not completed. Est. fees use the fee set for each service and skip follow-ups.</p>
+          </section>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section className="card p-5">
+              <p className="font-semibold">By service</p>
+              <table className="mt-3 w-full text-sm">
+                <thead className="text-left text-xs text-faint">
+                  <tr>
+                    <th className="py-1 font-semibold">Service</th>
+                    <th className="py-1 text-right font-semibold">Booked</th>
+                    <th className="py-1 text-right font-semibold">Done</th>
+                  </tr>
+                </thead>
+                <tbody className="num divide-y divide-rule">
+                  {s.data.byService.map((r) => (
+                    <tr key={r.name_en}>
+                      <td className="py-2">{r.name_en}</td>
+                      <td className="py-2 text-right">{r.n}</td>
+                      <td className="py-2 text-right">{r.completed}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="mt-4 text-sm text-muted">
+                Source: {s.data.bySource.map((r) => `${r.source.replace("_", "-")} ${r.n}`).join(" · ") || "—"}
+              </p>
+            </section>
+            <section className="card p-5">
+              <p className="font-semibold">Follow-ups due in the next 7 days</p>
+              {s.data.followupsNextWeek.length === 0 ? (
+                <p className="mt-3 text-sm text-muted">None.</p>
+              ) : (
+                <ul className="mt-3 divide-y divide-rule text-sm">
+                  {s.data.followupsNextWeek.map((f) => (
+                    <li key={`${f.id}-${f.followup_date}`} className="flex justify-between gap-3 py-2">
+                      <Link to={`/patients/${f.id}`} className="font-medium hover:underline">
+                        {f.name}
+                      </Link>
+                      <span className="num text-muted">
+                        {formatDateLong(f.followup_date, "en")} · {displayMobile(f.phone)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Audit() {
+  const a = useAsync(() => get<{ entries: { id: number; at: string; action: string; entity: string; entity_id: string | null; user_name: string | null; user_role: string | null; detail: string | null }[] }>("/reports/audit"), []);
+  if (!a.data) return <Skeleton className="h-80" />;
+  if (!a.data.entries.length) return <Empty title="No activity yet" />;
+  return (
+    <ul className="card divide-y divide-rule text-sm">
+      {a.data.entries.map((e) => (
+        <li key={e.id} className="grid gap-1 px-4 py-3 sm:grid-cols-[11rem_1fr]">
+          <span className="num text-muted">{new Date(e.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</span>
+          <span>
+            <b>{e.user_name ?? "Patient / system"}</b> {e.action.replace("_", " ")} {e.entity}
+            {e.entity_id ? <span className="font-mono text-xs text-faint"> {e.entity_id}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}

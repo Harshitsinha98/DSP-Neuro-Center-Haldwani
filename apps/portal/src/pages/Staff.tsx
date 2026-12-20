@@ -1,0 +1,232 @@
+import { PERMISSIONS, STAFF_TYPES, displayMobile, type Permission, type Role } from "@dsp/shared";
+import { Copy, UserPlus } from "@phosphor-icons/react";
+import { useState } from "react";
+import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
+import { get, patch, post } from "../lib/api";
+import { useAuth } from "../lib/auth";
+
+type U = { id: string; name: string; phone: string; email: string | null; role: Role; staff_type: string | null; permissions: Permission[]; active: boolean; must_change_password: boolean; last_login_at: string | null };
+type Data = { users: U[]; presets: Record<string, Permission[]>; forbidden: Permission[] };
+
+const TYPE_LABEL: Record<string, string> = { reception: "Reception", technician: "Technician (X-ray / NCV / EEG)", physio: "Physiotherapist", pharmacy: "Pharmacy", nurse: "Nurse / day-care" };
+
+export default function Staff() {
+  const { user, can } = useAuth();
+  const toast = useToast();
+  const d = useAsync(() => get<Data>("/staff"), []);
+  const [editing, setEditing] = useState<U | "new" | null>(null);
+  const [secret, setSecret] = useState<{ name: string; phone: string; password: string } | null>(null);
+
+  return (
+    <>
+      <PageHead
+        title="Staff"
+        sub={user?.role === "admin" ? "Create accounts for doctors and staff and choose what each person can do." : "Create staff accounts and choose what each person can do."}
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
+            <UserPlus size={18} /> Add person
+          </button>
+        }
+      />
+      {!d.data ? (
+        <Skeleton className="h-64" />
+      ) : d.data.users.length === 0 ? (
+        <Empty title="No accounts" />
+      ) : (
+        <ul className="card divide-y divide-rule">
+          {d.data.users.map((u) => {
+            const manageable = u.id !== user?.id && (user?.role === "admin" || u.role === "staff");
+            return (
+              <li key={u.id} className={`flex flex-wrap items-center justify-between gap-3 px-5 py-4 ${u.active ? "" : "opacity-55"}`}>
+                <div>
+                  <p className="font-semibold">
+                    {u.name}
+                    {u.id === user?.id && <span className="ml-2 text-sm font-normal text-faint">(you)</span>}
+                  </p>
+                  <p className="num text-sm text-muted">
+                    {displayMobile(u.phone)} · {u.role === "staff" ? (TYPE_LABEL[u.staff_type ?? ""] ?? "Staff") : u.role === "admin" ? "Admin" : "Doctor"}
+                    {!u.active && " · disabled"}
+                    {u.must_change_password && u.active && " · hasn't logged in yet"}
+                  </p>
+                </div>
+                {manageable && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(u)}>
+                    Manage
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {editing && d.data && (
+        <PersonSheet
+          person={editing === "new" ? null : editing}
+          data={d.data}
+          myRole={user!.role}
+          myPerms={user!.permissions}
+          onClose={() => setEditing(null)}
+          onSaved={(s) => {
+            setEditing(null);
+            d.reload();
+            if (s) setSecret(s);
+            else toast("Saved");
+          }}
+        />
+      )}
+
+      <Sheet open={!!secret} onClose={() => setSecret(null)} title="Share these login details">
+        {secret && (
+          <div>
+            <p className="text-muted">Give these to {secret.name}. The password is shown only once and must be changed at first login.</p>
+            <dl className="mt-4 space-y-3 rounded-2xl bg-ink p-5 text-paper">
+              <div>
+                <dt className="text-xs text-paper/60">Portal</dt>
+                <dd className="font-semibold">{location.origin}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-paper/60">Mobile</dt>
+                <dd className="num font-semibold">{secret.phone}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-paper/60">Temporary password</dt>
+                <dd className="num font-mono text-xl tracking-wide">{secret.password}</dd>
+              </div>
+            </dl>
+            <button
+              type="button"
+              className="btn btn-primary mt-4 w-full"
+              onClick={() => {
+                navigator.clipboard.writeText(`DSP Neuro Center staff portal\n${location.origin}\nMobile: ${secret.phone}\nPassword: ${secret.password}`).then(() => toast("Copied"));
+              }}
+            >
+              <Copy size={18} /> Copy
+            </button>
+          </div>
+        )}
+      </Sheet>
+      {!can("staff.manage") && null}
+    </>
+  );
+}
+
+function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { person: U | null; data: Data; myRole: Role; myPerms: Permission[]; onClose: () => void; onSaved: (secret?: { name: string; phone: string; password: string }) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(person?.name ?? "");
+  const [phone, setPhone] = useState(person ? person.phone.replace(/^91/, "") : "");
+  const [role, setRole] = useState<Role>(person?.role ?? "staff");
+  const [staffType, setStaffType] = useState(person?.staff_type ?? "reception");
+  const [perms, setPerms] = useState<Permission[]>(person?.permissions ?? data.presets.reception ?? []);
+  const [busy, setBusy] = useState(false);
+  const grantable = (Object.keys(PERMISSIONS) as Permission[]).filter((p) => !data.forbidden.includes(p) && myPerms.includes(p));
+
+  return (
+    <Sheet open onClose={onClose} title={person ? `Manage ${person.name}` : "Add person"} wide>
+      <div className="space-y-5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Full name">
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label="Mobile (used to log in)">
+            <input className="input num" value={phone} disabled={!!person} onChange={(e) => setPhone(e.target.value)} />
+          </Field>
+        </div>
+        {!person && myRole === "admin" && (
+          <div>
+            <span className="label">Role</span>
+            <div className="grid grid-cols-3 gap-2">
+              {(["staff", "doctor", "admin"] as Role[]).map((r) => (
+                <button key={r} type="button" onClick={() => setRole(r)} aria-pressed={role === r} className={`btn ${role === r ? "btn-primary" : "btn-ghost"}`}>
+                  {r === "staff" ? "Staff" : r === "doctor" ? "Doctor" : "Admin"}
+                </button>
+              ))}
+            </div>
+            {role !== "staff" && <p className="mt-2 text-sm text-muted">{role === "doctor" ? "Doctors can see and write everything clinical, manage bookings, settings and staff." : "Admins have full access, including WhatsApp setup and the audit log."}</p>}
+          </div>
+        )}
+        {role === "staff" && (
+          <>
+            <Field label="Job">
+              <select
+                className="input"
+                value={staffType}
+                onChange={(e) => {
+                  setStaffType(e.target.value);
+                  setPerms((data.presets[e.target.value] ?? []).filter((p) => grantable.includes(p)));
+                }}
+              >
+                {STAFF_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {TYPE_LABEL[t]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div>
+              <span className="label">What this person can do</span>
+              <div className="divide-y divide-rule rounded-xl bg-paper-2 px-4">
+                {grantable.map((p) => (
+                  <Toggle key={p} checked={perms.includes(p)} onChange={(v) => setPerms(v ? [...perms, p] : perms.filter((x) => x !== p))} label={PERMISSIONS[p]} />
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-faint">Staff can never write diagnosis or prescriptions, manage accounts or change settings.</p>
+            </div>
+          </>
+        )}
+        <div className="flex flex-wrap justify-between gap-2 border-t border-rule pt-5">
+          {person ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={async () => {
+                  if (!confirm(`Reset ${person.name}'s password? They will be logged out everywhere.`)) return;
+                  const r = await post<{ temporaryPassword: string }>(`/staff/${person.id}/reset-password`);
+                  onSaved({ name: person.name, phone: `+${person.phone}`, password: r.temporaryPassword });
+                }}
+              >
+                Reset password
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${person.active ? "btn-danger" : "btn-ghost"}`}
+                onClick={async () => {
+                  await patch(`/staff/${person.id}`, { active: !person.active });
+                  onSaved();
+                }}
+              >
+                {person.active ? "Disable account" : "Enable account"}
+              </button>
+            </div>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || name.trim().length < 2 || phone.replace(/\D/g, "").length < 10}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                if (person) {
+                  await patch(`/staff/${person.id}`, { name, ...(person.role === "staff" ? { staffType, permissions: perms } : {}) });
+                  onSaved();
+                } else {
+                  const r = await post<{ temporaryPassword: string }>("/staff", { name, phone, role, staffType: role === "staff" ? staffType : null, permissions: role === "staff" ? perms : undefined });
+                  onSaved({ name, phone: `+91 ${phone.replace(/\D/g, "").slice(-10)}`, password: r.temporaryPassword });
+                }
+              } catch (e) {
+                toast(e instanceof Error ? e.message : String(e), "error");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {person ? "Save" : "Create account"}
+          </button>
+        </div>
+      </div>
+    </Sheet>
+  );
+}

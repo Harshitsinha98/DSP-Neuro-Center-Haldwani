@@ -1,0 +1,24 @@
+{
+  "name": "@dsp/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8787 --test-scheduled",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply dsp_neuro --local",
+    "db:migrate:remote": "wrangler d1 migrations apply dsp_neuro --remote",
+    "seed:admin": "node scripts/create-admin.mjs",
+    "typecheck": "tsc --noEmit",
+    "smoke": "scripts/smoke.sh"
+  },
+  "dependencies": {
+    "@dsp/shared": "*",
+    "hono": "^5.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "wrangler": "^4.176.0"
+  }
+}

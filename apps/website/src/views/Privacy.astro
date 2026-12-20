@@ -1,0 +1,37 @@
+---
+import Layout from "../layouts/Layout.astro";
+import { CLINIC, prettyPhone, type Lang } from "../data/content";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const hi = lang === "hi";
+const sections = hi
+  ? [
+      ["हम क्या जानकारी लेते हैं", "बुकिंग के लिए मरीज़ का नाम, मोबाइल नंबर, उम्र, लिंग और तकलीफ़ का छोटा विवरण। क्लिनिक में इलाज के दौरान डॉक्टर और स्टाफ़ आपकी जाँच, रिपोर्ट और दवाइयों का रिकॉर्ड रखते हैं।"],
+      ["जानकारी का इस्तेमाल", "केवल आपकी बुकिंग, इलाज, याद दिलाने वाले मैसेज और फ़ॉलो-अप के लिए। हम आपकी जानकारी किसी को बेचते नहीं और विज्ञापन के लिए इस्तेमाल नहीं करते।"],
+      ["WhatsApp मैसेज", "जब आप WhatsApp पर बुकिंग कन्फर्म करते हैं, तब हम उसी नंबर पर बुकिंग, याद दिलाने और फ़ॉलो-अप के मैसेज भेजते हैं। मैसेज बंद करवाने के लिए क्लिनिक पर बताएँ।"],
+      ["सुरक्षा", "रिकॉर्ड सुरक्षित सर्वर पर रखे जाते हैं। केवल क्लिनिक के अधिकृत डॉक्टर और स्टाफ़ लॉग-इन करके देख सकते हैं, और हर बदलाव का रिकॉर्ड रहता है।"],
+      ["आपके अधिकार", "डिजिटल व्यक्तिगत डेटा संरक्षण अधिनियम, 2023 के तहत आप अपनी जानकारी देखने, सुधारने या सहमति वापस लेने के लिए क्लिनिक से संपर्क कर सकते हैं। मेडिकल रिकॉर्ड क़ानून के अनुसार तय समय तक रखे जाते हैं।"],
+    ]
+  : [
+      ["What we collect", "For bookings: the patient's name, mobile number, age, gender and a short note about the problem. During treatment the doctor and staff keep records of examinations, reports and medicines."],
+      ["How we use it", "Only for your booking, treatment, reminders and follow-ups. We never sell your data or use it for advertising."],
+      ["WhatsApp messages", "When you confirm a booking on WhatsApp, we send booking, reminder and follow-up messages to that number. Tell the clinic if you want them stopped."],
+      ["Security", "Records are stored on secure servers. Only authorised clinic doctors and staff can log in to see them, and every change is logged."],
+      ["Your rights", "Under the Digital Personal Data Protection Act, 2023 you may contact the clinic to see or correct your data or withdraw consent. Medical records are kept for the period the law requires."],
+    ];
+---
+<Layout lang={lang} title={hi ? "प्राइवेसी नीति | DSP Neuro Center" : "Privacy policy | DSP Neuro Center"} description={hi ? "DSP Neuro Center मरीज़ों की जानकारी कैसे रखता है।" : "How DSP Neuro Center handles patient information."} path="/privacy">
+  <section class="container-x max-w-3xl pt-[4.5rem]">
+    <h1 class="display pt-12 text-5xl">{hi ? "प्राइवेसी नीति" : "Privacy policy"}</h1>
+    <div class="mt-10 space-y-10">
+      {sections.map(([h, p]) => (
+        <div>
+          <h2 class="text-xl font-semibold">{h}</h2>
+          <p class="mt-3 text-ink-2">{p}</p>
+        </div>
+      ))}
+      <p class="text-ink-2">{hi ? "संपर्क: " : "Contact: "}<span class="num font-semibold">{prettyPhone(CLINIC.appointmentPhone)}</span></p>
+    </div>
+  </section>
+</Layout>

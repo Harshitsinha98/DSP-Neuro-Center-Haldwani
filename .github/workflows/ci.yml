@@ -1,0 +1,24 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit -p apps/api
+      - run: npm run build
+      - name: API smoke test
+        run: |
+          printf 'DEV_INSECURE_COOKIES=1\nTOKEN_ENCRYPTION_KEY=%s\nWHATSAPP_VERIFY_TOKEN=local-verify-token\nMETA_APP_SECRET=local-app-secret\nPUBLIC_SITE_URL=http://localhost:4321\n' "$(openssl rand -base64 32)" > apps/api/.dev.vars
+          apps/api/scripts/smoke.sh

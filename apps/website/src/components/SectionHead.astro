@@ -1,0 +1,17 @@
+---
+interface Props { n: string; title: string; lede?: string; stacked?: boolean }
+const { n, title, lede, stacked = false } = Astro.props;
+---
+{stacked ? (
+  <div class="border-t border-ink pt-6" data-reveal>
+    <p class="num eyebrow">{n}</p>
+    <h2 class="display mt-6 text-4xl sm:text-5xl">{title}</h2>
+    {lede && <p class="mt-4 max-w-md text-ink-2">{lede}</p>}
+  </div>
+) : (
+  <div class="grid gap-6 border-t border-ink pt-6 md:grid-cols-12" data-reveal>
+    <p class="num eyebrow md:col-span-2">{n}</p>
+    <h2 class="display text-4xl sm:text-5xl md:col-span-5">{title}</h2>
+    {lede && <p class="max-w-md text-ink-2 md:col-span-5 md:justify-self-end">{lede}</p>}
+  </div>
+)}

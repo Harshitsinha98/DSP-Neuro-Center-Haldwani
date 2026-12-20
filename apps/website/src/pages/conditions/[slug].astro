@@ -1,0 +1,9 @@
+---
+import ConditionPage from "../../views/ConditionPage.astro";
+import { CONDITIONS } from "../../data/content";
+export function getStaticPaths() {
+  return CONDITIONS.map((condition) => ({ params: { slug: condition.slug }, props: { condition } }));
+}
+const { condition } = Astro.props;
+---
+<ConditionPage lang="hi" condition={condition} />

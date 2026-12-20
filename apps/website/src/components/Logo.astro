@@ -1,0 +1,18 @@
+---
+// Placeholder wordmark until the clinic's original logo file is available.
+interface Props { lang: "hi" | "en"; inverted?: boolean }
+const { lang, inverted = false } = Astro.props;
+---
+<span class:list={["inline-flex items-center gap-2.5", inverted ? "text-paper" : "text-ink"]}>
+  <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true" class="shrink-0">
+    <circle cx="17" cy="17" r="16" fill="none" stroke="currentColor" stroke-width="1.25" />
+    <path d="M17 6.5v21M12 10.5c3 1.8 7 1.8 10 0M11 16c3.6 2 8.4 2 12 0M12 21.5c3 1.8 7 1.8 10 0" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+    <circle cx="17" cy="6.5" r="2.4" fill="var(--color-ember)" />
+  </svg>
+  <span class="leading-none">
+    <span class="block whitespace-nowrap font-[family-name:var(--font-display)] text-[1.15rem] font-semibold tracking-[-0.02em]">DSP Neuro Center</span>
+    <span class:list={["mt-1 block text-[0.68rem] font-medium tracking-[0.12em] uppercase", inverted ? "text-paper/60" : "text-muted"]}>
+      {lang === "hi" ? "हल्द्वानी" : "Haldwani"}
+    </span>
+  </span>
+</span>
