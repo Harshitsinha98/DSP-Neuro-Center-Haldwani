@@ -6,7 +6,7 @@ import { requirePermission } from "../lib/auth";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
-import { cancelAppointmentNotifications, queueConfirmation, scheduleAppointmentReminders, scheduleValidityReminder, sendNotificationNow } from "../services/notifications";
+import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, scheduleValidityReminder, sendNotificationNow } from "../services/notifications";
 
 export const appointmentRoutes = new Hono<AppEnv>();
 
@@ -133,6 +133,7 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   ]);
   const updated = await getAppointment(db, appt.id);
   if (body.status === "cancelled" || body.status === "no_show") await cancelAppointmentNotifications(db, appt.id);
+  if (body.status === "cancelled") await notifyChange(c.env, c.executionCtx, "booking_cancelled", updated);
   if (body.status === "booked") await scheduleAppointmentReminders(db, updated);
   if (body.status === "completed") await scheduleValidityReminder(db, updated);
   return c.json({ appointment: view(updated) });
@@ -170,6 +171,7 @@ appointmentRoutes.patch("/:id/reschedule", requirePermission("bookings.manage"),
   ]);
   const moved = await getAppointment(db, appt.id);
   await scheduleAppointmentReminders(db, moved);
+  await notifyChange(c.env, c.executionCtx, "booking_rescheduled", moved);
   return c.json({ appointment: view(moved) });
 });
 

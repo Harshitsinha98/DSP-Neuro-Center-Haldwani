@@ -2,7 +2,7 @@ import { formatDateLong, formatTimeFor, monthName, weekdayName, STATUS_LABELS, t
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { api, type Booking, type DayInfo, type SessionSlots } from "../../lib/api";
-import { saveBooking } from "../../lib/saved";
+import { clearSavedBookings } from "../../lib/saved";
 
 type Lang = "hi" | "en";
 
@@ -76,9 +76,7 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
       .then((r) => {
         setBooking(r.booking);
         setVerifyUrl(r.verify?.whatsappUrl ?? null);
-        // Opening the link from WhatsApp also saves the booking on this phone.
-        const url = `${location.origin}/booking?code=${r.booking.code}&t=${params.t}`;
-        saveBooking({ code: r.booking.code, url, date: r.booking.date, slot: r.booking.slotStart, token: r.booking.token, serviceHi: r.booking.serviceNameHi, serviceEn: r.booking.serviceNameEn });
+        clearSavedBookings();
       })
       .catch(() => setError(c.notFound));
   }, []);

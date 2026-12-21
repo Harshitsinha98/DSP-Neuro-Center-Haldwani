@@ -83,6 +83,19 @@ export async function scheduleValidityReminder(db: D1Database, appt: Appointment
   await insertStmt(db, { kind: "validity_ending", patientId: appt.patient_id, phone: appt.patient_phone, at, appointmentId: appt.id }).run();
 }
 
+/**
+ * Tell the patient about a cancellation or a new time straight away.
+ * Runs in the background so the request is not slowed down by Meta.
+ */
+export async function notifyChange(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, kind: "booking_cancelled" | "booking_rescheduled", appt: Pick<AppointmentView, "id" | "patient_id" | "patient_phone">) {
+  const db = env.DB;
+  const ok = await db.prepare("SELECT whatsapp_opt_in FROM patients WHERE id = ?").bind(appt.patient_id).first<{ whatsapp_opt_in: number }>();
+  if (!ok?.whatsapp_opt_in) return;
+  await insertStmt(db, { kind, patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
+  const row = await db.prepare("SELECT id FROM notifications WHERE kind = ? AND appointment_id = ?").bind(kind, appt.id).first<{ id: string }>();
+  if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "notify_change_failed", kind, error: String(err) }))));
+}
+
 /** Queue an immediate confirmation (used for bookings made by staff). */
 export async function queueConfirmation(db: D1Database, appt: AppointmentView) {
   await insertStmt(db, { kind: "booking_confirmation", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
@@ -129,10 +142,15 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
       if (booked) return { skip: "patient already booked again" };
       return { params: [firstName, formatDateLong(until, "hi"), bookUrl] };
     }
+    if (n.kind === "booking_cancelled") {
+      if (a.status !== "cancelled") return { skip: "booking is active again" };
+      return { params: [`${formatDateLong(a.date, "hi")}, ${formatTimeFor(a.slot_start, "hi")}`, tokenLabel(a)] };
+    }
     if (!["booked", "confirmed"].includes(a.status)) return { skip: `appointment is ${a.status}` };
     if (istToUtc(a.date, a.slot_start).getTime() < Date.now()) return { skip: "appointment time passed" };
     const when = formatDateLong(a.date, "hi");
     const time = formatTimeFor(a.slot_start, "hi");
+    if (n.kind === "booking_rescheduled") return { params: [`${when}, ${time}`, tokenLabel(a)] };
     if (n.kind === "booking_confirmation") return { params: [`${when}, ${time}`, tokenLabel(a)] };
     if (n.kind === "reminder_day_before") return { params: [time, tokenLabel(a)] };
     if (n.kind === "reminder_same_day") return { params: [time, tokenLabel(a)] };

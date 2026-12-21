@@ -1,15 +1,16 @@
 import { formatDateLong, formatTimeFor, STATUS_LABELS, type AppointmentStatus } from "@dsp/shared";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { forgetBooking, loadSaved, localManageHref, type SavedBooking } from "../../lib/saved";
+import { clearSavedBookings, localManageHref, type SavedBooking } from "../../lib/saved";
 
 type Lang = "hi" | "en";
 type Summary = { code: string; status: string; verified: boolean; serviceNameEn: string; serviceNameHi: string; date: string; slotStart: string; token: string; patientName: string; manageUrl: string };
 
 const COPY = {
   hi: {
-    saved: "इस फ़ोन पर की गई बुकिंग",
-    savedNone: "इस फ़ोन से अभी कोई बुकिंग नहीं हुई है।",
+    loginTitle: "अपनी बुकिंग देखने के लिए लॉग-इन करें",
+    loginSub: "अपना मोबाइल नंबर डालें। WhatsApp पर आए कोड से लॉग-इन करते ही उस नंबर की सारी बुकिंग यहाँ दिखेंगी।",
+    loginSubNoOtp: "बुकिंग ID और मोबाइल नंबर डालकर अपनी बुकिंग खोलें।",
     find: "अपनी बुकिंग ढूँढें",
     tabOtp: "WhatsApp कोड से लॉग-इन",
     tabId: "बुकिंग ID से",
@@ -35,8 +36,9 @@ const COPY = {
     help: "कोई परेशानी हो तो क्लिनिक पर कॉल करें, रिसेप्शन आपका टोकन बता देगा।",
   },
   en: {
-    saved: "Booked on this phone",
-    savedNone: "No bookings have been made from this phone yet.",
+    loginTitle: "Log in to see your bookings",
+    loginSub: "Enter your mobile number. After logging in with the WhatsApp code, every booking on that number shows here.",
+    loginSubNoOtp: "Enter your booking ID and mobile number to open your booking.",
     find: "Find your booking",
     tabOtp: "Log in with WhatsApp code",
     tabId: "With booking ID",
@@ -112,7 +114,6 @@ function TicketRow({ lang, b, onRemove, c }: { lang: Lang; b: Summary | SavedBoo
 
 export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: string }) {
   const c = COPY[lang];
-  const [saved, setSaved] = useState<SavedBooking[]>([]);
   const [otpAvailable, setOtpAvailable] = useState<boolean | null>(null);
   const [me, setMe] = useState<{ phoneLast4: string; upcoming: Summary[]; past: Summary[] } | null>(null);
   const [tab, setTab] = useState<"otp" | "id">("id");
@@ -129,7 +130,7 @@ export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: s
       .catch(() => setMe(null));
 
   useEffect(() => {
-    setSaved(loadSaved().filter((b) => b.date >= new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)));
+    clearSavedBookings();
     loadMe();
     call<{ available: boolean }>("/otp")
       .then((r) => {
@@ -179,29 +180,9 @@ export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: s
             )}
           </section>
         ) : (
-          <section>
-            <h2 className="display text-3xl">{c.saved}</h2>
-            {saved.length === 0 ? (
-              <p className="mt-4 text-muted">{c.savedNone}</p>
-            ) : (
-              <ul className="mt-5 space-y-3">
-                <AnimatePresence initial={false}>
-                  {saved.map((b) => (
-                    <motion.div key={b.code} layout exit={{ opacity: 0, x: -20 }}>
-                      <TicketRow
-                        lang={lang}
-                        b={b}
-                        c={c}
-                        onRemove={() => {
-                          forgetBooking(b.code);
-                          setSaved((s) => s.filter((x) => x.code !== b.code));
-                        }}
-                      />
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
-              </ul>
-            )}
+          <section className="rounded-[1.75rem] bg-paper-2 p-7">
+            <h2 className="display text-3xl">{c.loginTitle}</h2>
+            <p className="mt-3 max-w-md text-ink-2">{otpAvailable ? c.loginSub : c.loginSubNoOtp}</p>
           </section>
         )}
         <a href={bookHref} className="btn btn-primary mt-10">

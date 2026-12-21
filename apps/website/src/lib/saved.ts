@@ -20,11 +20,11 @@ export function loadSaved(): SavedBooking[] {
   }
 }
 
-export function saveBooking(b: Omit<SavedBooking, "savedAt">) {
+/** Bookings are no longer kept on the device; patients log in to see them. Clears anything saved earlier. */
+export function clearSavedBookings() {
   try {
-    const list = loadSaved().filter((x) => x.code !== b.code);
-    list.unshift({ ...b, savedAt: Date.now() });
-    localStorage.setItem(KEY, JSON.stringify(list.slice(0, 20)));
+    localStorage.removeItem(KEY);
+    localStorage.removeItem("dsp:last-booking");
   } catch {}
 }
 

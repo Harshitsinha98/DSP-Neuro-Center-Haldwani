@@ -61,6 +61,8 @@ const REJECT_HELP: Record<string, string> = {
 
 const KIND_LABEL: Record<string, string> = {
   booking_confirmation: "Booking confirmation",
+  booking_cancelled: "Booking cancelled",
+  booking_rescheduled: "Booking date changed",
   reminder_day_before: "Day-before reminder",
   reminder_same_day: "Same-day reminder",
   followup_due: "Follow-up reminder",
@@ -365,6 +367,8 @@ type CatTpl = { name: string; kind: string; category: string; body: string };
 
 const KIND_TITLE: Record<string, string> = {
   booking_confirmation: "Booking confirmation",
+  booking_cancelled: "Booking cancelled",
+  booking_rescheduled: "Booking date changed",
   reminder_day_before: "Day-before reminder",
   reminder_same_day: "Same-day reminder",
   followup_due: "Follow-up reminder",

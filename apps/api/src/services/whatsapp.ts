@@ -121,6 +121,18 @@ export const TEMPLATES = {
       "आज DSP Neuro Center, हल्द्वानी में आपकी बुकिंग है।\n\nसमय: {{1}}\nटोकन नंबर: {{2}}\n\nकृपया समय पर क्लिनिक पहुँचें। धन्यवाद।",
     example: ["शाम 4:15", "OPD-02"],
   },
+  booking_cancelled: {
+    name: "dsp_booking_cancelled",
+    body:
+      "DSP Neuro Center, हल्द्वानी में आपकी बुकिंग रद्द कर दी गई है।\n\nतारीख और समय: {{1}}\nटोकन नंबर: {{2}}\n\nनया समय चाहिए तो वेबसाइट से दोबारा बुक करें या क्लिनिक पर कॉल करें। धन्यवाद।",
+    example: ["सोमवार, 12 जनवरी, सुबह 10:30", "OPD-07"],
+  },
+  booking_rescheduled: {
+    name: "dsp_booking_rescheduled",
+    body:
+      "DSP Neuro Center, हल्द्वानी में आपकी बुकिंग का समय बदल दिया गया है।\n\nनई तारीख और समय: {{1}}\nनया टोकन नंबर: {{2}}\n\nकृपया नए समय से 10 मिनट पहले क्लिनिक पहुँचें। धन्यवाद।",
+    example: ["मंगलवार, 13 जनवरी, शाम 4:15", "OPD-03"],
+  },
   followup_due: {
     name: "dsp_followup_due",
     body:

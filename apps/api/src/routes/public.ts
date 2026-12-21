@@ -6,7 +6,7 @@ import { timingSafeEqual } from "../lib/crypto";
 import { auditStmt, getSettings, hitRateLimit, nowIso, rulesForService, type ServiceRow } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
 import { createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
-import { cancelAppointmentNotifications, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
+import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
 
 export const publicRoutes = new Hono<AppEnv>();
@@ -228,6 +228,7 @@ publicRoutes.post("/bookings/:code/cancel", async (c) => {
     auditStmt(c.env.DB, null, "cancel", "appointment", appt.id, { by: "patient" }),
   ]);
   await cancelAppointmentNotifications(c.env.DB, appt.id);
+  await notifyChange(c.env, c.executionCtx, "booking_cancelled", appt);
   return c.json({ booking: bookingView(await getAppointment(c.env.DB, appt.id)) });
 });
 
@@ -262,5 +263,6 @@ publicRoutes.post("/bookings/:code/reschedule", async (c) => {
   ]);
   const moved = await getAppointment(db, appt.id);
   await scheduleAppointmentReminders(db, moved);
+  await notifyChange(c.env, c.executionCtx, "booking_rescheduled", moved);
   return c.json({ booking: bookingView(moved) });
 });

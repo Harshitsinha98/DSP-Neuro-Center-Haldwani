@@ -1,7 +1,7 @@
 import { formatDateLong, formatTimeFor, istNow, monthName, weekdayName, normalizeIndianMobile } from "@dsp/shared";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { icsFor, localManageHref, saveBooking } from "../../lib/saved";
+import { clearSavedBookings, icsFor, localManageHref } from "../../lib/saved";
 import { ApiError, api, getConfig, type Booking, type DayInfo, type PublicConfig, type PublicService, type SessionSlots } from "../../lib/api";
 
 type Lang = "hi" | "en";
@@ -61,7 +61,7 @@ const COPY = {
     howTitle: "आपका टोकन कहाँ मिलेगा",
     how: [
       "टोकन और समय का मैसेज WhatsApp पर आ जाएगा।",
-      "यह बुकिंग इस फ़ोन में सेव हो गई है। ऊपर “मेरी बुकिंग” में कभी भी देखें।",
+      "ऊपर “मेरी बुकिंग” में मोबाइल नंबर से लॉग-इन करके अपनी सारी बुकिंग देखें।",
       "दूसरे फ़ोन से: “मेरी बुकिंग” में बुकिंग ID और मोबाइल नंबर डालें।",
       "एक दिन पहले शाम को WhatsApp पर याद दिलाने का मैसेज आएगा।",
     ],
@@ -119,7 +119,7 @@ const COPY = {
     howTitle: "Where to find your token",
     how: [
       "Your token and time arrive as a WhatsApp message.",
-      "This booking is saved on this phone. Open “My booking” at the top any time.",
+      "Log in with your mobile number under “My booking” to see all your bookings.",
       "From another phone: enter your booking ID and mobile number in “My booking”.",
       "The evening before, you get a WhatsApp reminder.",
     ],
@@ -238,7 +238,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
         website: form.website,
       });
       setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null, auto: Boolean((res as { autoConfirm?: boolean }).autoConfirm) });
-      saveBooking({ code: res.booking.code, url: res.manageUrl, date: res.booking.date, slot: res.booking.slotStart, token: res.booking.token, serviceHi: res.booking.serviceNameHi, serviceEn: res.booking.serviceNameEn });
+      clearSavedBookings();
       go(3);
     } catch (err) {
       if (err instanceof ApiError && err.code === "slot_full") {
