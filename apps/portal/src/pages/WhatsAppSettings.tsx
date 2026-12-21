@@ -49,6 +49,15 @@ function loadFacebookSdk(appId: string, version: string): Promise<any> {
   return sdkPromise;
 }
 
+const REJECT_HELP: Record<string, string> = {
+  INVALID_FORMAT: "INVALID_FORMAT · wording or variables are formatted in a way Meta does not accept",
+  TAG_CONTENT_MISMATCH: "TAG_CONTENT_MISMATCH · Meta thinks the text does not match the Utility category",
+  INCORRECT_CATEGORY: "INCORRECT_CATEGORY · Meta thinks this should be a different category",
+  PROMOTIONAL: "PROMOTIONAL · Meta read the text as marketing",
+  ABUSIVE_CONTENT: "ABUSIVE_CONTENT",
+  SCAM: "SCAM · usually triggered by links or by a new, unverified business",
+};
+
 const KIND_LABEL: Record<string, string> = {
   booking_confirmation: "Booking confirmation",
   reminder_day_before: "Day-before reminder",
@@ -72,10 +81,10 @@ export default function WhatsAppSettings() {
   const flow = useRef<{ code: string | null; signup: { wabaId: string; phoneNumberId: string; onboardingType: "business_app" | "cloud_api" } | null; done: boolean; timer?: ReturnType<typeof setTimeout> }>({ code: null, signup: null, done: false });
   const [message, setMessage] = useState<string | null>(null);
   const log = useAsync(() => get<{ log: any[] }>("/whatsapp/log"), []);
-  const [templates, setTemplates] = useState<{ name: string; status: string }[] | null>(null);
+  const [templates, setTemplates] = useState<{ name: string; status: string; category?: string; previous_category?: string; rejected_reason?: string }[] | null>(null);
 
   useEffect(() => {
-    if (st.data?.whatsapp.connected) get<{ templates: { name: string; status: string }[] }>("/whatsapp/templates").then((r) => setTemplates(r.templates)).catch(() => setTemplates([]));
+    if (st.data?.whatsapp.connected) get<{ templates: NonNullable<typeof templates> }>("/whatsapp/templates").then((r) => setTemplates(r.templates)).catch(() => setTemplates([]));
   }, [st.data?.whatsapp.connected]);
 
   // Preload the SDK so FB.login runs inside the click and the popup is not blocked.
@@ -217,7 +226,7 @@ export default function WhatsAppSettings() {
                         const r = await post<{ results: { name: string; ok: boolean; detail: string }[] }>("/whatsapp/templates");
                         const failed = r.results.filter((x) => !x.ok);
                         toast(failed.length ? `${failed.length} failed: ${failed[0]!.detail}` : "Templates submitted to Meta for approval", failed.length ? "error" : "ok");
-                        const t = await get<{ templates: { name: string; status: string }[] }>("/whatsapp/templates");
+                        const t = await get<{ templates: NonNullable<typeof templates> }>("/whatsapp/templates");
                         setTemplates(t.templates);
                       } catch (e) {
                         toast(e instanceof Error ? e.message : String(e), "error");
@@ -231,9 +240,17 @@ export default function WhatsAppSettings() {
               {templates && templates.length === 0 && <p className="mt-2 text-sm text-muted">No templates yet. Submit them once; Meta usually approves within minutes to a day.</p>}
               <ul className="mt-2 divide-y divide-rule">
                 {templates?.map((t) => (
-                  <li key={t.name} className="flex justify-between py-2 text-sm">
-                    <span className="font-mono">{t.name}</span>
-                    <span className={t.status === "APPROVED" ? "font-semibold text-sage" : t.status === "REJECTED" ? "font-semibold text-ember-deep" : "text-amber"}>{t.status}</span>
+                  <li key={t.name} className="py-2 text-sm">
+                    <p className="flex justify-between gap-3">
+                      <span className="font-mono">{t.name}</span>
+                      <span className={t.status === "APPROVED" ? "font-semibold text-sage" : t.status === "REJECTED" ? "font-semibold text-ember-deep" : "text-amber"}>{t.status}</span>
+                    </p>
+                    {t.rejected_reason && t.rejected_reason !== "NONE" && (
+                      <p className="mt-1 text-xs text-ember-deep">Meta's reason: {REJECT_HELP[t.rejected_reason] ?? t.rejected_reason}</p>
+                    )}
+                    {t.previous_category && t.previous_category !== t.category && (
+                      <p className="mt-1 text-xs text-amber">Meta changed the category from {t.previous_category} to {t.category}.</p>
+                    )}
                   </li>
                 ))}
               </ul>

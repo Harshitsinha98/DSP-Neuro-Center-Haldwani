@@ -206,10 +206,10 @@ export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
 }
 
 export async function listTemplates(wa: ActiveWhatsApp, env: Env) {
-  const data = await graph<{ data: { name: string; status: string; language: string; category: string }[] }>(
+  const data = await graph<{ data: { name: string; status: string; language: string; category: string; rejected_reason?: string; previous_category?: string }[] }>(
     env,
     `${wa.wabaId}/message_templates`,
-    { token: wa.token, query: { fields: "name,status,language,category", limit: "100" } },
+    { token: wa.token, query: { fields: "name,status,language,category,previous_category,rejected_reason", limit: "100" } },
   );
   const ours = new Set<string>([...Object.values(TEMPLATES).map((t) => t.name), OTP_TEMPLATE.name]);
   return data.data.filter((t) => ours.has(t.name));
