@@ -2,7 +2,7 @@ import { formatTime12, istNow } from "@dsp/shared";
 import { CheckCircle, WhatsappLogo } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { Empty, Field, Skeleton, useAsync, useToast } from "../components/ui";
-import { get, post } from "../lib/api";
+import { api, get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type Status = {
@@ -82,9 +82,18 @@ export default function WhatsAppSettings() {
   const [message, setMessage] = useState<string | null>(null);
   const log = useAsync(() => get<{ log: any[] }>("/whatsapp/log"), []);
   const [templates, setTemplates] = useState<{ name: string; status: string; category?: string; previous_category?: string; rejected_reason?: string }[] | null>(null);
+  const [catalog, setCatalog] = useState<{ name: string; kind: string; category: string; body: string }[]>([]);
+  const [tplBusy, setTplBusy] = useState<string | null>(null);
+  const loadTemplates = () =>
+    get<{ templates: NonNullable<typeof templates>; catalog: typeof catalog }>("/whatsapp/templates")
+      .then((r) => {
+        setTemplates(r.templates);
+        setCatalog(r.catalog ?? []);
+      })
+      .catch(() => setTemplates([]));
 
   useEffect(() => {
-    if (st.data?.whatsapp.connected) get<{ templates: NonNullable<typeof templates> }>("/whatsapp/templates").then((r) => setTemplates(r.templates)).catch(() => setTemplates([]));
+    if (st.data?.whatsapp.connected) loadTemplates();
   }, [st.data?.whatsapp.connected]);
 
   // Preload the SDK so FB.login runs inside the click and the popup is not blocked.
@@ -215,45 +224,39 @@ export default function WhatsAppSettings() {
               </div>
             </div>
             <div className="mt-6">
-              <div className="flex items-center justify-between gap-3">
-                <p className="font-semibold">Message templates</p>
-                {admin && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={async () => {
-                      try {
-                        const r = await post<{ results: { name: string; ok: boolean; detail: string }[] }>("/whatsapp/templates");
-                        const failed = r.results.filter((x) => !x.ok);
-                        toast(failed.length ? `${failed.length} failed: ${failed[0]!.detail}` : "Templates submitted to Meta for approval", failed.length ? "error" : "ok");
-                        const t = await get<{ templates: NonNullable<typeof templates> }>("/whatsapp/templates");
-                        setTemplates(t.templates);
-                      } catch (e) {
-                        toast(e instanceof Error ? e.message : String(e), "error");
-                      }
-                    }}
-                  >
-                    Submit templates
-                  </button>
-                )}
-              </div>
-              {templates && templates.length === 0 && <p className="mt-2 text-sm text-muted">No templates yet. Submit them once; Meta usually approves within minutes to a day.</p>}
-              <ul className="mt-2 divide-y divide-rule">
-                {templates?.map((t) => (
-                  <li key={t.name} className="py-2 text-sm">
-                    <p className="flex justify-between gap-3">
-                      <span className="font-mono">{t.name}</span>
-                      <span className={t.status === "APPROVED" ? "font-semibold text-sage" : t.status === "REJECTED" ? "font-semibold text-ember-deep" : "text-amber"}>{t.status}</span>
-                    </p>
-                    {t.rejected_reason && t.rejected_reason !== "NONE" && (
-                      <p className="mt-1 text-xs text-ember-deep">Meta's reason: {REJECT_HELP[t.rejected_reason] ?? t.rejected_reason}</p>
-                    )}
-                    {t.previous_category && t.previous_category !== t.category && (
-                      <p className="mt-1 text-xs text-amber">Meta changed the category from {t.previous_category} to {t.category}.</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <TemplateList
+                admin={admin}
+                templates={templates}
+                catalog={catalog}
+                busy={tplBusy}
+                onSubmit={async (names) => {
+                  setTplBusy(names?.join(",") ?? "all");
+                  try {
+                    const r = await post<{ results: { name: string; ok: boolean; detail: string }[] }>("/whatsapp/templates", names ? { names } : {});
+                    const failed = r.results.filter((x) => !x.ok);
+                    if (!r.results.length) toast("All templates are already on Meta", "info");
+                    else toast(failed.length ? `${failed[0]!.name}: ${failed[0]!.detail}` : `Submitted ${r.results.length} to Meta`, failed.length ? "error" : "ok");
+                    await loadTemplates();
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : String(e), "error");
+                  } finally {
+                    setTplBusy(null);
+                  }
+                }}
+                onDelete={async (name) => {
+                  if (!confirm(`Delete ${name} from Meta? Meta does not allow the same name again for 30 days.`)) return;
+                  setTplBusy(name);
+                  try {
+                    await api(`/whatsapp/templates/${name}`, { method: "DELETE" });
+                    toast(`Deleted ${name}`);
+                    await loadTemplates();
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : String(e), "error");
+                  } finally {
+                    setTplBusy(null);
+                  }
+                }}
+              />
             </div>
             {admin && (
               <button
@@ -349,6 +352,94 @@ export default function WhatsAppSettings() {
           </ul>
         )}
       </section>
+    </div>
+  );
+}
+
+type MetaTpl = { name: string; status: string; category?: string; previous_category?: string; rejected_reason?: string };
+type CatTpl = { name: string; kind: string; category: string; body: string };
+
+const KIND_TITLE: Record<string, string> = {
+  booking_confirmation: "Booking confirmation",
+  reminder_day_before: "Day-before reminder",
+  reminder_same_day: "Same-day reminder",
+  followup_due: "Follow-up reminder",
+  followup_missed: "Missed follow-up",
+  validity_ending: "Validity ending",
+  login_otp: "Patient login code",
+};
+
+function TemplateList({ admin, templates, catalog, busy, onSubmit, onDelete }: { admin: boolean; templates: MetaTpl[] | null; catalog: CatTpl[]; busy: string | null; onSubmit: (names?: string[]) => void; onDelete: (name: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!templates) return <Skeleton className="mt-4 h-40" />;
+  const onMeta = new Map(templates.map((t) => [t.name, t]));
+  const ours = new Set(catalog.map((c) => c.name));
+  const missing = catalog.filter((c) => !onMeta.has(c.name));
+  const old = templates.filter((t) => !ours.has(t.name));
+  const tone = (st?: string) => (st === "APPROVED" ? "text-sage" : st === "REJECTED" || st === "PAUSED" || st === "DISABLED" ? "text-ember-deep" : st ? "text-amber" : "text-faint");
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="font-semibold">Message templates</p>
+        {admin && missing.length > 0 && (
+          <button type="button" className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => onSubmit()}>
+            {busy === "all" ? "Submitting…" : `Submit ${missing.length} not on Meta`}
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-xs text-faint">Meta reviews each template, usually within minutes to a day. Approved ones start sending automatically.</p>
+      <ul className="mt-3 divide-y divide-rule">
+        {catalog.map((c) => {
+          const m = onMeta.get(c.name);
+          const canResubmit = !m || m.status === "REJECTED";
+          return (
+            <li key={c.name} className="py-2.5 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button type="button" onClick={() => setOpen(open === c.name ? null : c.name)} className="text-left">
+                  <span className="block font-semibold">{KIND_TITLE[c.kind] ?? c.kind}</span>
+                  <span className="font-mono text-xs text-muted">{c.name}</span>
+                </button>
+                <span className="flex items-center gap-2">
+                  <span className={`text-xs font-semibold ${tone(m?.status)}`}>{m?.status ?? "NOT SUBMITTED"}</span>
+                  {admin && canResubmit && !m && (
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onSubmit([c.name])}>
+                      {busy === c.name ? "…" : "Submit"}
+                    </button>
+                  )}
+                  {admin && m && m.status !== "APPROVED" && (
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onDelete(c.name)}>
+                      Delete
+                    </button>
+                  )}
+                </span>
+              </div>
+              {m?.rejected_reason && m.rejected_reason !== "NONE" && <p className="mt-1 text-xs text-ember-deep">Meta's reason: {REJECT_HELP[m.rejected_reason] ?? m.rejected_reason}</p>}
+              {m?.previous_category && m.previous_category !== m.category && <p className="mt-1 text-xs text-amber">Meta changed the category from {m.previous_category} to {m.category}.</p>}
+              {open === c.name && <p className="mt-2 rounded-xl bg-paper-2 p-3 text-xs whitespace-pre-wrap text-ink-2">{c.body}</p>}
+            </li>
+          );
+        })}
+      </ul>
+      {old.length > 0 && (
+        <div className="mt-4 rounded-2xl bg-paper-2 p-3">
+          <p className="text-xs font-semibold text-muted">Old versions on Meta (not used any more, safe to delete)</p>
+          <ul className="mt-2 space-y-1.5">
+            {old.map((t) => (
+              <li key={t.name} className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono">{t.name}</span>
+                <span className="flex items-center gap-2">
+                  <span className={`font-semibold ${tone(t.status)}`}>{t.status}</span>
+                  {admin && (
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onDelete(t.name)}>
+                      {busy === t.name ? "…" : "Delete"}
+                    </button>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

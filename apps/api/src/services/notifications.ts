@@ -133,11 +133,9 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
     if (istToUtc(a.date, a.slot_start).getTime() < Date.now()) return { skip: "appointment time passed" };
     const when = formatDateLong(a.date, "hi");
     const time = formatTimeFor(a.slot_start, "hi");
-    if (n.kind === "booking_confirmation") return { params: [firstName, a.service_name_hi, when, time, tokenLabel(a), a.code] };
-    if (n.kind === "reminder_day_before") {
-      return { params: [firstName, when, time, a.service_name_hi, tokenLabel(a), a.service_prep_hi || "पुरानी रिपोर्ट और पर्चे साथ लाएँ।"] };
-    }
-    if (n.kind === "reminder_same_day") return { params: [firstName, time, a.service_name_hi, tokenLabel(a)] };
+    if (n.kind === "booking_confirmation") return { params: [`${when}, ${time}`, tokenLabel(a)] };
+    if (n.kind === "reminder_day_before") return { params: [time, tokenLabel(a)] };
+    if (n.kind === "reminder_same_day") return { params: [time, tokenLabel(a)] };
   }
 
   if (n.visit_id) {

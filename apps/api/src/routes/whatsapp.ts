@@ -7,7 +7,7 @@ import { encryptSecret, hmacSha256Hex, timingSafeEqual } from "../lib/crypto";
 import { auditStmt, getSetting, nowIso, putSettingStmt } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
-import { activeWhatsApp, createTemplates, exchangeCode, graph, listTemplates, sendText } from "../services/whatsapp";
+import { activeWhatsApp, createTemplates, deleteTemplate, exchangeCode, graph, listTemplates, sendText, templateCatalog } from "../services/whatsapp";
 
 // ─── Portal: connect the clinic's WhatsApp through Embedded Signup ─────────
 
@@ -94,13 +94,24 @@ whatsappAdminRoutes.post("/disconnect", requirePermission("settings.whatsapp"), 
 whatsappAdminRoutes.get("/templates", requirePermission("settings.manage"), async (c) => {
   const wa = await activeWhatsApp(c.env);
   if (!wa) throw new ApiError(409, "Connect WhatsApp first");
-  return c.json({ templates: await listTemplates(wa, c.env) });
+  return c.json({ templates: await listTemplates(wa, c.env), catalog: templateCatalog() });
 });
 
 whatsappAdminRoutes.post("/templates", requirePermission("settings.whatsapp"), async (c) => {
   const wa = await activeWhatsApp(c.env);
   if (!wa) throw new ApiError(409, "Connect WhatsApp first");
-  return c.json({ results: await createTemplates(wa, c.env) });
+  const body = await readJson(c, z.object({ names: z.array(z.string().regex(/^dsp_[a-z0-9_]+$/)).max(20).optional() }));
+  return c.json({ results: await createTemplates(wa, c.env, body.names) });
+});
+
+whatsappAdminRoutes.delete("/templates/:name", requirePermission("settings.whatsapp"), async (c) => {
+  const wa = await activeWhatsApp(c.env);
+  if (!wa) throw new ApiError(409, "Connect WhatsApp first");
+  const name = c.req.param("name");
+  if (!/^dsp_[a-z0-9_]+$/.test(name)) throw new ApiError(422, "Unknown template");
+  await deleteTemplate(wa, c.env, name);
+  await auditStmt(c.env.DB, c.get("user").id, "delete_template", "whatsapp", name).run();
+  return c.json({ ok: true });
 });
 
 whatsappAdminRoutes.get("/log", requirePermission("settings.manage"), async (c) => {

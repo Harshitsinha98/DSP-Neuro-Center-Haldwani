@@ -101,22 +101,25 @@ export async function sendText(wa: ActiveWhatsApp, env: Env, to: string, body: s
  * Parameter order must match `templateParams` in notifications.ts.
  */
 export const TEMPLATES = {
+  // v2: two short variables each, no free text. The first versions (dsp_booking_confirmed,
+  // dsp_reminder_tomorrow, dsp_reminder_today) had 4–6 variables in a short text and were rejected.
   booking_confirmation: {
-    name: "dsp_booking_confirmed",
+    name: "dsp_booking_confirmed_v2",
     body:
-      "नमस्ते {{1}}, DSP Neuro Center में आपकी बुकिंग कन्फर्म है।\n\nसेवा: {{2}}\nतारीख: {{3}}\nसमय: {{4}}\nटोकन: {{5}}\nबुकिंग ID: {{6}}\n\nकृपया समय से 10 मिनट पहले पहुँचें और पुरानी रिपोर्ट साथ लाएँ।",
-    example: ["रमेश", "न्यूरोसर्जन परामर्श", "सोमवार, 12 जनवरी", "सुबह 10:30", "OPD-07", "K7M2QX"],
+      "आपकी DSP Neuro Center, हल्द्वानी में बुकिंग कन्फर्म हो गई है।\n\nतारीख और समय: {{1}}\nटोकन नंबर: {{2}}\n\nकृपया समय से 10 मिनट पहले क्लिनिक पहुँचें और पुरानी रिपोर्ट साथ लाएँ।",
+    example: ["सोमवार, 12 जनवरी, सुबह 10:30", "OPD-07"],
   },
   reminder_day_before: {
-    name: "dsp_reminder_tomorrow",
+    name: "dsp_reminder_tomorrow_v2",
     body:
-      "नमस्ते {{1}}, याद दिला दें कि कल {{2}} को {{3}} बजे DSP Neuro Center में आपकी {{4}} की बुकिंग है। आपका टोकन {{5}} है।\n\nतैयारी: {{6}}\n\nसमय बदलना हो तो क्लिनिक पर कॉल करें।",
-    example: ["रमेश", "सोमवार, 12 जनवरी", "सुबह 10:30", "EEG जाँच", "EG-04", "टेस्ट से पहले बाल धो लें, तेल न लगाएँ।"],
+      "याद दिलाने के लिए: कल DSP Neuro Center, हल्द्वानी में आपकी बुकिंग है।\n\nसमय: {{1}}\nटोकन नंबर: {{2}}\n\nपुरानी रिपोर्ट और दवाइयों की पर्ची साथ लाएँ। समय बदलना हो तो क्लिनिक पर कॉल करें।",
+    example: ["सुबह 10:30", "OPD-07"],
   },
   reminder_same_day: {
-    name: "dsp_reminder_today",
-    body: "नमस्ते {{1}}, आज {{2}} बजे DSP Neuro Center में आपकी {{3}} की बुकिंग है। आपका टोकन {{4}} है।",
-    example: ["रमेश", "शाम 4:15", "न्यूरोसर्जन परामर्श", "OPD-02"],
+    name: "dsp_reminder_today_v2",
+    body:
+      "आज DSP Neuro Center, हल्द्वानी में आपकी बुकिंग है।\n\nसमय: {{1}}\nटोकन नंबर: {{2}}\n\nकृपया समय पर क्लिनिक पहुँचें। धन्यवाद।",
+    example: ["शाम 4:15", "OPD-02"],
   },
   followup_due: {
     name: "dsp_followup_due",
@@ -163,9 +166,21 @@ export async function sendOtp(wa: ActiveWhatsApp, env: Env, to: string, code: st
   return data.messages?.[0]?.id ?? null;
 }
 
-export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
+/** Every template this system uses, for the portal's template list. */
+export function templateCatalog() {
+  return [
+    ...Object.entries(TEMPLATES).map(([kind, t]) => ({ name: t.name, kind, category: "UTILITY", body: t.body as string })),
+    { name: OTP_TEMPLATE.name, kind: "login_otp", category: "AUTHENTICATION", body: "<code> is your verification code. For your security, do not share this code." },
+  ];
+}
+
+/** Submit templates to Meta. `names` limits which ones; by default only those Meta doesn't have yet. */
+export async function createTemplates(wa: ActiveWhatsApp, env: Env, names?: string[]) {
+  const existing = new Set((await listTemplates(wa, env)).map((t) => t.name));
+  const wanted = (name: string) => (names ? names.includes(name) : !existing.has(name));
   const results: { name: string; ok: boolean; detail: string }[] = [];
   for (const t of Object.values(TEMPLATES)) {
+    if (!wanted(t.name)) continue;
     try {
       const r = await graph<{ id: string; status: string }>(env, `${wa.wabaId}/message_templates`, {
         token: wa.token,
@@ -184,6 +199,7 @@ export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
       results.push({ name: t.name, ok: false, detail: err instanceof Error ? err.message : String(err) });
     }
   }
+  if (!wanted(OTP_TEMPLATE.name)) return results;
   try {
     const r = await graph<{ id: string; status: string }>(env, `${wa.wabaId}/message_templates`, {
       token: wa.token,
@@ -205,12 +221,15 @@ export async function createTemplates(wa: ActiveWhatsApp, env: Env) {
   return results;
 }
 
+export async function deleteTemplate(wa: ActiveWhatsApp, env: Env, name: string) {
+  await graph(env, `${wa.wabaId}/message_templates`, { token: wa.token, method: "DELETE", query: { name } });
+}
+
 export async function listTemplates(wa: ActiveWhatsApp, env: Env) {
   const data = await graph<{ data: { name: string; status: string; language: string; category: string; rejected_reason?: string; previous_category?: string }[] }>(
     env,
     `${wa.wabaId}/message_templates`,
     { token: wa.token, query: { fields: "name,status,language,category,previous_category,rejected_reason", limit: "100" } },
   );
-  const ours = new Set<string>([...Object.values(TEMPLATES).map((t) => t.name), OTP_TEMPLATE.name]);
-  return data.data.filter((t) => ours.has(t.name));
+  return data.data.filter((t) => t.name.startsWith("dsp_"));
 }
