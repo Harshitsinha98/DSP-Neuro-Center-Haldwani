@@ -21,7 +21,9 @@ whatsappAdminRoutes.get("/", requirePermission("settings.manage"), async (c) => 
   )
     .bind(new Date(Date.now() - 30 * 86_400_000).toISOString())
     .all();
+  const cron = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'cron'").first<{ value: string }>();
   return c.json({
+    cronLastRun: cron ? (JSON.parse(cron.value).lastRun as string) : null,
     whatsapp: safe,
     embeddedSignup: c.env.META_APP_ID && c.env.META_ES_CONFIG_ID ? { appId: c.env.META_APP_ID, configId: c.env.META_ES_CONFIG_ID, graphVersion: c.env.META_GRAPH_VERSION } : null,
     last30Days: recent,
@@ -221,6 +223,20 @@ whatsappWebhook.post("/", async (c) => {
         if (st.status === "failed") {
           const reason = st.errors?.[0]?.title ?? "delivery failed";
           work.push(db.prepare("UPDATE notifications SET status = 'failed', last_error = ? WHERE provider_id = ?").bind(`Meta: ${reason}`, String(st.id)).run());
+        } else if (st.status === "delivered" || st.status === "read") {
+          // Delivery of the booking confirmation proves the number is on WhatsApp: confirm the booking.
+          const ts = nowIso();
+          work.push(
+            db.batch([
+              db.prepare("UPDATE notifications SET status = 'sent', last_error = ? WHERE provider_id = ?").bind(st.status, String(st.id)),
+              db
+                .prepare(
+                  `UPDATE appointments SET status = 'confirmed', verified_at = COALESCE(verified_at, ?), status_changed_at = ?, updated_at = ?
+                   WHERE status = 'booked' AND id = (SELECT appointment_id FROM notifications WHERE provider_id = ? AND kind = 'booking_confirmation')`,
+                )
+                .bind(ts, ts, ts, String(st.id)),
+            ]),
+          );
         }
       }
     }

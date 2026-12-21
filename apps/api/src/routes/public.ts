@@ -6,7 +6,7 @@ import { timingSafeEqual } from "../lib/crypto";
 import { auditStmt, getSettings, hitRateLimit, nowIso, rulesForService, type ServiceRow } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
 import { createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
-import { cancelAppointmentNotifications, scheduleAppointmentReminders } from "../services/notifications";
+import { cancelAppointmentNotifications, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
 
 export const publicRoutes = new Hono<AppEnv>();
@@ -182,11 +182,23 @@ publicRoutes.post("/bookings", async (c) => {
   await auditStmt(db, null, "create", "appointment", appt.id, { source: "online", ip }).run();
 
   const wa = await activeWhatsApp(c.env).catch(() => null);
+  let autoConfirm = false;
+  if (wa) {
+    // The booking form's consent covers WhatsApp updates, so send the confirmation straight away.
+    // The booking turns "confirmed" when Meta reports the message as delivered (see webhook).
+    await db.prepare("UPDATE patients SET whatsapp_opt_in = 1, whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, ?) WHERE id = ?").bind(nowIso(), patient.id).run();
+    const nid = await queueConfirmation(db, appt);
+    if (nid) {
+      autoConfirm = true;
+      c.executionCtx.waitUntil(sendNotificationNow(c.env, nid).catch((err) => console.error(JSON.stringify({ msg: "confirm_send_failed", error: String(err) }))));
+    }
+  }
   return c.json(
     {
       booking: bookingView(appt),
       manageUrl: `${c.env.PUBLIC_SITE_URL}/booking?code=${appt.code}&t=${appt.manage_token}`,
       verify: wa ? { whatsappUrl: verificationLink(wa.displayPhone.replace(/\D/g, ""), appt.code) } : null,
+      autoConfirm,
     },
     201,
   );

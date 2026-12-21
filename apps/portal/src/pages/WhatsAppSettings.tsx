@@ -6,6 +6,7 @@ import { api, get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type Status = {
+  cronLastRun: string | null;
   whatsapp: { connected: boolean; displayPhone?: string; verifiedName?: string; wabaId?: string; connectedAt?: string; onboardingType?: string };
   embeddedSignup: { appId: string; configId: string; graphVersion: string } | null;
   last30Days: { kind: string; status: string; n: number }[];
@@ -317,6 +318,9 @@ export default function WhatsAppSettings() {
       </section>
 
       <section className="card h-fit p-5">
+        <p className={`mb-4 rounded-xl px-3 py-2 text-xs font-semibold ${st.data.cronLastRun && Date.now() - new Date(st.data.cronLastRun).getTime() < 40 * 60_000 ? "bg-sage-soft text-sage" : "bg-ember-soft text-ember-deep"}`}>
+          Reminder job (every 15 min): {st.data.cronLastRun ? `last ran ${Math.max(0, Math.round((Date.now() - new Date(st.data.cronLastRun).getTime()) / 60_000))} min ago` : "has not run yet"}
+        </p>
         <p className="font-semibold">Last 30 days</p>
         {st.data.last30Days.length === 0 ? (
           <p className="mt-2 text-sm text-muted">No messages yet.</p>

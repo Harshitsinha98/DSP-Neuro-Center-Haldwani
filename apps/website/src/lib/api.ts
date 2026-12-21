@@ -88,7 +88,7 @@ export const api = {
   slots: (service: string, date: string) =>
     request<{ date: string; open: boolean; closedReason: string | null; sessions: SessionSlots[] }>(`/services/${service}/slots?date=${date}`),
   book: (body: unknown) =>
-    request<{ booking: Booking; manageUrl: string; verify: { whatsappUrl: string } | null }>("/bookings", { method: "POST", body: JSON.stringify(body) }),
+    request<{ booking: Booking; manageUrl: string; verify: { whatsappUrl: string } | null; autoConfirm?: boolean }>("/bookings", { method: "POST", body: JSON.stringify(body) }),
   booking: (code: string, t: string) =>
     request<{ booking: Booking; verify: { whatsappUrl: string } | null }>(`/bookings/${encodeURIComponent(code)}?t=${encodeURIComponent(t)}`),
   cancel: (code: string, t: string) => request<{ booking: Booking }>(`/bookings/${encodeURIComponent(code)}/cancel`, { method: "POST", body: JSON.stringify({ t }) }),

@@ -199,6 +199,10 @@ export async function sendNotificationNow(env: Env, id: string) {
 
 export async function processDueNotifications(env: Env) {
   const db = env.DB;
+  await db
+    .prepare("INSERT INTO settings (key, value, updated_at) VALUES ('cron', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(JSON.stringify({ lastRun: nowIso() }), nowIso())
+    .run();
   // Recover rows left in "sending" by a crashed run.
   await db
     .prepare("UPDATE notifications SET status = 'pending' WHERE status = 'sending' AND scheduled_at < ?")

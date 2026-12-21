@@ -26,7 +26,7 @@ const COPY = {
     complaint: "तकलीफ़ (ज़रूरी नहीं)",
     complaintPh: "जैसे: 2 हफ़्ते से कमर से पैर तक दर्द",
     referred: "डॉक्टर ने यह जाँच लिखी है",
-    consent: "मैं सहमति देता/देती हूँ कि DSP Neuro Center मेरी यह जानकारी बुकिंग और इलाज के लिए सुरक्षित रखे और इस्तेमाल करे।",
+    consent: "मैं सहमति देता/देती हूँ कि DSP Neuro Center मेरी यह जानकारी बुकिंग और इलाज के लिए सुरक्षित रखे, और इस नंबर पर बुकिंग, याद दिलाने और फ़ॉलो-अप के WhatsApp मैसेज भेजे।",
     privacy: "प्राइवेसी नीति",
     next: "आगे",
     back: "पीछे",
@@ -39,6 +39,8 @@ const COPY = {
     errConsent: "आगे बढ़ने के लिए सहमति ज़रूरी है",
     doneTitle: "टोकन बुक हो गया",
     doneSub: "बस एक क़दम बाकी है: WhatsApp पर कन्फर्म करें।",
+    doneSubAuto: "कन्फर्मेशन और टोकन का मैसेज आपके WhatsApp पर भेज दिया गया है।",
+    noMsg: "मैसेज नहीं आया? यहाँ से WhatsApp पर कन्फर्म करें",
     doneSubNoWa: "क्लिनिक से जल्द ही कॉल करके आपकी बुकिंग कन्फर्म की जाएगी।",
     waCta: "WhatsApp पर कन्फर्म करें",
     waNote: "WhatsApp खुलेगा और मैसेज पहले से लिखा होगा। बस भेज दें।",
@@ -58,7 +60,7 @@ const COPY = {
     calendar: "कैलेंडर में जोड़ें",
     howTitle: "आपका टोकन कहाँ मिलेगा",
     how: [
-      "WhatsApp पर कन्फर्म करते ही टोकन, समय और बुकिंग लिंक का मैसेज आ जाएगा।",
+      "टोकन और समय का मैसेज WhatsApp पर आ जाएगा।",
       "यह बुकिंग इस फ़ोन में सेव हो गई है। ऊपर “मेरी बुकिंग” में कभी भी देखें।",
       "दूसरे फ़ोन से: “मेरी बुकिंग” में बुकिंग ID और मोबाइल नंबर डालें।",
       "एक दिन पहले शाम को WhatsApp पर याद दिलाने का मैसेज आएगा।",
@@ -82,7 +84,7 @@ const COPY = {
     complaint: "Problem (optional)",
     complaintPh: "e.g. pain from back to leg for 2 weeks",
     referred: "The doctor has prescribed this test",
-    consent: "I agree that DSP Neuro Center may store and use these details for my booking and treatment.",
+    consent: "I agree that DSP Neuro Center may store and use these details for my booking and treatment, and send booking, reminder and follow-up messages to this number on WhatsApp.",
     privacy: "Privacy policy",
     next: "Continue",
     back: "Back",
@@ -95,6 +97,8 @@ const COPY = {
     errConsent: "Consent is required to continue",
     doneTitle: "Your token is booked",
     doneSub: "One last step: confirm it on WhatsApp.",
+    doneSubAuto: "Your confirmation and token have been sent to your WhatsApp.",
+    noMsg: "No message? Confirm on WhatsApp here",
     doneSubNoWa: "The clinic will call you shortly to confirm the booking.",
     waCta: "Confirm on WhatsApp",
     waNote: "WhatsApp opens with the message already typed. Just press send.",
@@ -114,7 +118,7 @@ const COPY = {
     calendar: "Add to calendar",
     howTitle: "Where to find your token",
     how: [
-      "Once you confirm on WhatsApp, you get a message with your token, time and booking link.",
+      "Your token and time arrive as a WhatsApp message.",
       "This booking is saved on this phone. Open “My booking” at the top any time.",
       "From another phone: enter your booking ID and mobile number in “My booking”.",
       "The evening before, you get a WhatsApp reminder.",
@@ -123,7 +127,7 @@ const COPY = {
 };
 
 type Form = { name: string; phone: string; age: string; gender: "" | "male" | "female" | "other"; complaint: string; referred: boolean; consent: boolean; website: string };
-type Done = { booking: Booking; manageUrl: string; whatsappUrl: string | null };
+type Done = { booking: Booking; manageUrl: string; whatsappUrl: string | null; auto: boolean };
 
 function readParams() {
   if (typeof window === "undefined") return { service: null, date: null, slot: null };
@@ -233,7 +237,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
         consent: true,
         website: form.website,
       });
-      setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null });
+      setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null, auto: Boolean((res as { autoConfirm?: boolean }).autoConfirm) });
       saveBooking({ code: res.booking.code, url: res.manageUrl, date: res.booking.date, slot: res.booking.slotStart, token: res.booking.token, serviceHi: res.booking.serviceNameHi, serviceEn: res.booking.serviceNameEn });
       go(3);
     } catch (err) {
@@ -573,7 +577,7 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
         </span>
         <h2 className="display text-3xl text-ink sm:text-4xl">{c.doneTitle}</h2>
       </div>
-      <p className="mt-3 text-lg text-ink-2">{done.whatsappUrl ? c.doneSub : c.doneSubNoWa}</p>
+      <p className="mt-3 text-lg text-ink-2">{done.auto ? c.doneSubAuto : done.whatsappUrl ? c.doneSub : c.doneSubNoWa}</p>
 
       {/* Ticket with a perforated edge, like the paper token at reception. */}
       <div className="relative mt-8 overflow-hidden rounded-[1.75rem] bg-ink text-paper">
@@ -602,7 +606,12 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
         </div>
       </div>
 
-      {done.whatsappUrl && (
+      {done.whatsappUrl && done.auto && (
+        <a href={done.whatsappUrl} target="_blank" rel="noopener" className="link-underline mt-5 inline-block text-sm font-semibold text-muted">
+          {c.noMsg}
+        </a>
+      )}
+      {done.whatsappUrl && !done.auto && (
         <div className="mt-6">
           <a href={done.whatsappUrl} target="_blank" rel="noopener" className="btn btn-ember h-14 w-full text-base">
             <svg width="22" height="22" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
