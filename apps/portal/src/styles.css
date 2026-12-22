@@ -202,3 +202,12 @@
     color: var(--color-faint);
   }
 }
+
+/* Front desk lanes: one screen on desktop, natural height on phones. */
+@media (min-width: 1280px) {
+  .desk-grid { grid-template-columns: var(--desk-cols); }
+  .desk-lane { max-height: calc(100dvh - 12.5rem); }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .desk-lane { max-height: calc((100dvh - 15rem) / 2); }
+}

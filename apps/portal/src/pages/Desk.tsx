@@ -1,5 +1,5 @@
 import { DEPARTMENTS, ORDERABLE, STAGE_LABELS, addDays, formatDateLong, formatTime12, istNow, type Department, type Stage } from "@dsp/shared";
-import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Pill, Plus, Stethoscope, UserCirclePlus, Warning } from "@phosphor-icons/react";
+import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Plus, Stethoscope, Warning } from "@phosphor-icons/react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -21,15 +21,13 @@ const stageOf = (v: Visit): Stage | "expected" | null => {
   return null;
 };
 
+// Six lanes so the whole clinic fits on one screen; the card shows the exact step.
 const COLS: Col[] = [
-  { key: "expected", title: "Expected today", icon: ClipboardText, tone: "bg-paper-2", match: (v) => stageOf(v) === "expected" },
-  { key: "arrived", title: "Arrived", icon: UserCirclePlus, tone: "bg-amber-soft", match: (v) => stageOf(v) === "arrived" },
-  { key: "vitals", title: "Vitals", icon: Heartbeat, tone: "bg-sky-soft", match: (v) => stageOf(v) === "vitals" },
-  { key: "vitals_done", title: "Verify", icon: CheckCircle, tone: "bg-violet-soft", match: (v) => stageOf(v) === "vitals_done" },
+  { key: "expected", title: "Expected", icon: ClipboardText, tone: "bg-paper-2", match: (v) => stageOf(v) === "expected" },
+  { key: "arrived", title: "Arrived & vitals", icon: Heartbeat, tone: "bg-amber-soft", match: (v) => ["arrived", "vitals", "vitals_done"].includes(stageOf(v) as string) },
   { key: "ready", title: "Ready for doctor", icon: ArrowRight, tone: "bg-sage-soft", match: (v) => stageOf(v) === "ready" || stageOf(v) === "review" },
   { key: "with_doctor", title: "With doctor", icon: Stethoscope, tone: "bg-ink text-paper", match: (v) => stageOf(v) === "with_doctor" },
-  { key: "tests", title: "In tests", icon: Flask, tone: "bg-sky-soft", match: (v) => stageOf(v) === "tests" },
-  { key: "pharmacy", title: "Pharmacy", icon: Pill, tone: "bg-amber-soft", match: (v) => stageOf(v) === "pharmacy" },
+  { key: "tests", title: "Tests & pharmacy", icon: Flask, tone: "bg-sky-soft", match: (v) => stageOf(v) === "tests" || stageOf(v) === "pharmacy" },
   { key: "checkout", title: "Checkout", icon: CheckCircle, tone: "bg-sage-soft", match: (v) => stageOf(v) === "checkout" },
 ];
 
@@ -79,21 +77,24 @@ export default function Desk() {
     const bill = charged.length ? charged.reduce((sum, t) => sum + (t.amount ?? 0), 0) : null;
     const busy = busyId === v.id;
     return (
-      <motion.li layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3.5">
-        <div className="flex items-start gap-3">
-          <span className={`num grid h-11 w-14 shrink-0 place-items-center rounded-xl text-[0.8rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
-          <div className="min-w-0 flex-1">
-            <Link to={`/patients/${v.patient_id}`} className="block truncate font-semibold hover:underline">
-              {v.patient_name}
-            </Link>
-            <p className="truncate text-xs text-muted">
-              {[v.patient_age ? `${v.patient_age}y` : null, v.patient_gender?.[0]?.toUpperCase(), formatTime12(v.slot_start), v.service_code].filter(Boolean).join(" · ")}
-            </p>
-          </div>
-          <a href={`tel:+${v.patient_phone}`} className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Call ${v.patient_name}`}>
-            <Phone size={16} />
+      <motion.li layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className={`num rounded-lg px-2 py-1 text-[0.72rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
+          <a href={`tel:+${v.patient_phone}`} className="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Call ${v.patient_name}`}>
+            <Phone size={15} />
           </a>
         </div>
+        <Link to={`/patients/${v.patient_id}`} className="mt-1.5 block leading-snug font-semibold [overflow-wrap:anywhere] hover:underline">
+          {v.patient_name}
+        </Link>
+        <p className="text-xs text-muted">
+          {[v.patient_age ? `${v.patient_age}y` : null, v.patient_gender?.[0]?.toUpperCase(), formatTime12(v.slot_start), v.service_code].filter(Boolean).join(" · ")}
+        </p>
+        {(s === "vitals" || s === "vitals_done" || s === "pharmacy") && (
+          <p className={`chip mt-2 ${s === "vitals" ? "bg-sky-soft text-sky" : s === "vitals_done" ? "bg-violet-soft text-violet" : "bg-amber-soft text-amber"}`}>
+            {s === "vitals" ? "Vitals in progress" : s === "vitals_done" ? "Vitals done · verify" : "At pharmacy"}
+          </p>
+        )}
         {(v.complaint || v.is_followup === 1 || s === "review") && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {s === "review" && <span className="chip bg-ember-soft text-ember-deep">Show reports to doctor</span>}
@@ -180,39 +181,39 @@ export default function Desk() {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-sm text-muted">{formatDateLong(date, "en")}</p>
-          <h1 className="display text-[2.4rem]">Front desk</h1>
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-2 sm:gap-3">
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+          <div>
+            <p className="text-sm text-muted">{formatDateLong(date, "en")}</p>
+            <h1 className="display text-[2rem] leading-none sm:text-[2.4rem]">Front desk</h1>
+          </div>
+          <dl className="flex gap-1.5">
+            {[
+              ["In clinic", visits.filter((v) => !["expected", "done", null].includes(stageOf(v) as string)).length],
+              ["Expected", visits.filter((v) => stageOf(v) === "expected").length],
+              ["Done", doneCount],
+            ].map(([k, n]) => (
+              <div key={k} className="rounded-xl bg-card px-3 py-1.5 ring-1 ring-rule">
+                <dt className="text-[0.65rem] text-muted">{k}</dt>
+                <dd className="num text-lg leading-tight font-semibold">{n}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-xl bg-card p-1 ring-1 ring-rule">
             {[addDays(today, -1), today, addDays(today, 1)].map((d) => (
-              <button key={d} type="button" onClick={() => setDate(d)} className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${date === d ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}>
+              <button key={d} type="button" onClick={() => setDate(d)} className={`rounded-lg px-2.5 py-1.5 text-sm font-semibold sm:px-3 ${date === d ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}>
                 {d === today ? "Today" : d < today ? "Yesterday" : "Tomorrow"}
               </button>
             ))}
           </div>
           <button type="button" className="btn btn-ember" onClick={() => setBooking(true)}>
-            <Plus size={18} weight="bold" /> Walk-in / booking
+            <Plus size={18} weight="bold" /> <span className="sm:hidden">Walk-in</span><span className="hidden sm:inline">Walk-in / booking</span>
           </button>
         </div>
       </div>
 
-      <dl className="mb-6 grid grid-cols-3 gap-2 sm:grid-cols-5 sm:gap-3">
-        {[
-          ["In clinic", visits.filter((v) => !["expected", "done", null].includes(stageOf(v) as string)).length],
-          ["Waiting for doctor", visits.filter((v) => ["ready", "review"].includes(stageOf(v) as string)).length],
-          ["In tests", visits.filter((v) => stageOf(v) === "tests").length],
-          ["Expected", visits.filter((v) => stageOf(v) === "expected").length],
-          ["Done", doneCount],
-        ].map(([k, n]) => (
-          <div key={k} className={`card px-3 py-2.5 sm:px-4 sm:py-3 ${k === "Done" || k === "Expected" ? "hidden sm:block" : ""}`}>
-            <dt className="truncate text-[0.7rem] text-muted sm:text-xs">{k}</dt>
-            <dd className="num display mt-0.5 text-2xl sm:text-3xl">{n}</dd>
-          </div>
-        ))}
-      </dl>
 
       <AnimatePresence>
         {notes.length > 0 && (
@@ -263,29 +264,33 @@ export default function Desk() {
       </div>
 
       {!board.data ? (
-        <div className="flex gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-96 w-72 shrink-0" />
+        <div className="grid gap-3 lg:grid-cols-3 xl:grid-cols-6">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-80" />
           ))}
         </div>
       ) : (
         <LayoutGroup>
-          <div className="scroll-x -mx-4 flex gap-4 overflow-x-auto px-4 pb-6 md:-mx-8 md:px-8">
+          <div
+            className="desk-grid grid gap-3 lg:grid-cols-3"
+            style={{ ["--desk-cols" as string]: COLS.map((c) => (visits.some(c.match) ? "minmax(0,1fr)" : "minmax(7.5rem,0.55fr)")).join(" ") }}
+          >
             {COLS.map((c) => {
               const items = visits.filter(c.match);
               const Icon = c.icon;
               return (
-                <section key={c.key} className={`w-full shrink-0 lg:w-[19rem] ${mobileCol === c.key ? "block" : "hidden lg:block"}`}>
-                  <header className="mb-3 flex items-center justify-between gap-2 px-1">
-                    <span className="flex items-center gap-2 text-sm font-semibold">
+                <section key={c.key} className={`min-w-0 flex-col ${mobileCol === c.key ? "flex" : "hidden lg:flex"}`}>
+                  <header className="mb-2 flex items-center justify-between gap-2 px-1">
+                    <span className="flex min-w-0 items-center gap-2 text-sm font-semibold">
                       <span className={`grid size-7 place-items-center rounded-lg ${c.tone}`}>
                         <Icon size={15} weight="bold" />
                       </span>
-                      {c.title}
+                      <span className="truncate">{c.title}</span>
                     </span>
-                    <span className="num text-sm text-faint">{items.length}</span>
+                    <span className={`num grid h-6 min-w-6 place-items-center rounded-full px-1.5 text-xs font-semibold ${items.length ? "bg-ink text-paper" : "text-faint"}`}>{items.length}</span>
                   </header>
-                  <ul className="min-h-24 space-y-2.5 rounded-3xl bg-paper-2/60 p-2">
+                  {/* Each lane scrolls on its own so the board stays one screen tall. */}
+                  <ul className="desk-lane min-h-24 space-y-2 overflow-y-auto rounded-3xl bg-paper-2/60 p-1.5">
                     <AnimatePresence initial={false}>
                       {items.map((v) => (
                         <Card key={v.id} v={v} />
