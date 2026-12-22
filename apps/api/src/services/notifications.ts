@@ -10,6 +10,7 @@ import { newId } from "../lib/crypto";
 import { getSetting, getSettings, nowIso } from "../lib/db";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "./booking";
 import { activeWhatsApp, sendTemplate, TEMPLATES, type ActiveWhatsApp, type NotificationKind } from "./whatsapp";
+import { aheadOf, loadDay, queueForAppointment } from "./queue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -96,6 +97,35 @@ export async function notifyChange(env: Env, ctx: { waitUntil(p: Promise<unknown
   if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "notify_change_failed", kind, error: String(err) }))));
 }
 
+/**
+ * After a patient goes in to the doctor, tell patients who have not reached
+ * the clinic yet that their turn is near (once per booking).
+ */
+export async function notifyTurnSoon(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, date: string) {
+  const db = env.DB;
+  const { reminders } = await getSettings(db, ["reminders"]);
+  if (reminders.turnSoonEnabled === false || date !== istNow().date) return;
+  const limit = reminders.turnSoonAhead ?? 3;
+  const rows = await loadDay(db, date);
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (!["booked", "confirmed"].includes(r.status) || r.stage) continue;
+    if (aheadOf(rows, r) > limit) continue;
+    const ins = await db
+      .prepare(
+        `INSERT OR IGNORE INTO notifications (id, kind, appointment_id, visit_id, patient_id, phone, scheduled_at, status, created_at)
+         SELECT ?, 'turn_soon', ?, NULL, ?, ?, ?, 'pending', ? WHERE EXISTS (SELECT 1 FROM patients WHERE id = ? AND whatsapp_opt_in = 1)`,
+      )
+      .bind(newId("ntf"), r.id, r.patient_id, r.patient_phone, nowIso(), nowIso(), r.patient_id)
+      .run();
+    if (ins.meta.changes) {
+      const row = await db.prepare("SELECT id FROM notifications WHERE kind = 'turn_soon' AND appointment_id = ?").bind(r.id).first<{ id: string }>();
+      if (row) ids.push(row.id);
+    }
+  }
+  if (ids.length) ctx.waitUntil(Promise.allSettled(ids.map((id) => sendNotificationNow(env, id))));
+}
+
 /** Queue an immediate confirmation (used for bookings made by staff). */
 export async function queueConfirmation(db: D1Database, appt: AppointmentView) {
   await insertStmt(db, { kind: "booking_confirmation", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
@@ -141,6 +171,12 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
         .first();
       if (booked) return { skip: "patient already booked again" };
       return { params: [firstName, formatDateLong(until, "hi"), bookUrl] };
+    }
+    if (n.kind === "turn_soon") {
+      if (!["booked", "confirmed"].includes(a.status)) return { skip: "patient already at the clinic" };
+      const q = await queueForAppointment(db, a.id);
+      if (!q || !q.today || q.state !== "waiting") return { skip: "no longer waiting" };
+      return { params: [tokenLabel(a), q.ahead === 0 ? "कोई नहीं, आप अगले हैं" : String(q.ahead)] };
     }
     if (n.kind === "booking_cancelled") {
       if (a.status !== "cancelled") return { skip: "booking is active again" };

@@ -16,6 +16,8 @@ import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 import Staff from "./pages/Staff";
 import Tasks from "./pages/Tasks";
+import Receipt from "./pages/Receipt";
+import Tv from "./pages/Tv";
 
 function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
   const { user, loading, can } = useAuth();
@@ -54,6 +56,8 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/change-password" element={<ChangePassword />} />
+      <Route path="/tv" element={<Tv />} />
+      <Route path="/receipt/:id" element={<Receipt />} />
       <Route path="/" element={<Home />} />
       <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />
       <Route path="/desk" element={<Guard perm="frontdesk.manage"><Desk /></Guard>} />

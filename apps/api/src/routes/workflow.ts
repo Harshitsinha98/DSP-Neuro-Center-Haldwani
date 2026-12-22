@@ -22,7 +22,7 @@ import { newId } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
-import { scheduleVisitFollowups } from "../services/notifications";
+import { notifyTurnSoon, scheduleVisitFollowups } from "../services/notifications";
 
 export const workflowRoutes = new Hono<AppEnv>();
 
@@ -230,6 +230,7 @@ workflowRoutes.post("/visits/:id/send-to-doctor", desk, async (c) => {
     setStage(db, a.id, "with_doctor"),
     auditStmt(db, me.id, "send_to_doctor", "appointment", a.id),
   ]);
+  await notifyTurnSoon(c.env, c.executionCtx, a.date);
   return c.json({ ok: true });
 });
 

@@ -3,6 +3,7 @@ import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, P
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
+import BillSheet from "../components/BillSheet";
 import BookingSheet from "../components/BookingSheet";
 import { Lightbox, Thumbs, VitalsForm, istDateOf, type Attachment, type Vitals } from "../components/records";
 import { Sheet, Skeleton, useAsync, useToast } from "../components/ui";
@@ -42,6 +43,7 @@ export default function Desk() {
   const [allocate, setAllocate] = useState<Visit | null>(null);
   const [verify, setVerify] = useState<Visit | null>(null);
   const [route, setRoute] = useState<Visit | null>(null);
+  const [billing, setBilling] = useState<Visit | null>(null);
   const [booking, setBooking] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [, tick] = useState(0);
@@ -69,7 +71,9 @@ export default function Desk() {
     }
   }
 
-  const Card = ({ v }: { v: Visit }) => {
+  // A plain render function (not a component defined inside Desk) so cards are not
+  // remounted on every live refresh, which swallowed clicks and replayed animations.
+  const renderCard = (v: Visit) => {
     const s = stageOf(v);
     const vit = v.tasks.find((t) => t.kind === "vitals" && t.status !== "cancelled");
     const work = v.tasks.filter((t) => t.kind === "test" || t.kind === "pharmacy");
@@ -77,7 +81,7 @@ export default function Desk() {
     const bill = charged.length ? charged.reduce((sum, t) => sum + (t.amount ?? 0), 0) : null;
     const busy = busyId === v.id;
     return (
-      <motion.li layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3">
+      <motion.li key={v.id} layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3">
         <div className="flex items-center justify-between gap-2">
           <span className={`num rounded-lg px-2 py-1 text-[0.72rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
           <a href={`tel:+${v.patient_phone}`} className="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Call ${v.patient_name}`}>
@@ -164,14 +168,14 @@ export default function Desk() {
                 </p>
               ))}
               <p className="num mt-1 flex justify-between border-t border-rule pt-1 font-semibold">
-                <span>Total to collect</span>
+                <span>Department charges</span>
                 <span>₹{bill}</span>
               </p>
             </div>
           )}
           {s === "checkout" && (
-            <button type="button" disabled={busy} className="btn btn-primary btn-sm flex-1" onClick={() => act(v, "complete", {}, `${v.patient_name}: visit complete`)}>
-              Complete visit{bill != null ? ` · ₹${bill.toLocaleString("en-IN")}` : ""}
+            <button type="button" disabled={busy} className="btn btn-ember btn-sm flex-1" onClick={() => setBilling(v)}>
+              Bill & complete
             </button>
           )}
         </div>
@@ -292,9 +296,7 @@ export default function Desk() {
                   {/* Each lane scrolls on its own so the board stays one screen tall. */}
                   <ul className="desk-lane min-h-24 space-y-2 overflow-y-auto rounded-3xl bg-paper-2/60 p-1.5">
                     <AnimatePresence initial={false}>
-                      {items.map((v) => (
-                        <Card key={v.id} v={v} />
-                      ))}
+                      {items.map((v) => renderCard(v))}
                     </AnimatePresence>
                     {items.length === 0 && <li className="px-3 py-6 text-center text-xs text-faint">Nobody here</li>}
                   </ul>
@@ -324,6 +326,16 @@ export default function Desk() {
           onClose={() => setVerify(null)}
           onDone={() => {
             setVerify(null);
+            board.reload();
+          }}
+        />
+      )}
+      {billing && (
+        <BillSheet
+          visit={billing}
+          onClose={() => setBilling(null)}
+          onDone={() => {
+            setBilling(null);
             board.reload();
           }}
         />

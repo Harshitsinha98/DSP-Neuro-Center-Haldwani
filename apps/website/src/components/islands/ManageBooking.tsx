@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { api, type Booking, type DayInfo, type SessionSlots } from "../../lib/api";
 import { clearSavedBookings } from "../../lib/saved";
+import LiveQueue from "./LiveQueue";
 
 type Lang = "hi" | "en";
 
@@ -116,6 +117,8 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
           {c.status}: {label}
         </p>
       </div>
+
+      {["booked", "confirmed", "arrived", "in_consultation"].includes(booking.status) && <LiveQueue lang={lang} code={params.code} t={params.t} />}
 
       {booking.status === "booked" && verifyUrl && (
         <div className="mt-5 flex flex-col gap-3 rounded-2xl bg-ember-soft p-5 sm:flex-row sm:items-center sm:justify-between">

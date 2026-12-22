@@ -62,6 +62,7 @@ const REJECT_HELP: Record<string, string> = {
 const KIND_LABEL: Record<string, string> = {
   booking_confirmation: "Booking confirmation",
   booking_cancelled: "Booking cancelled",
+  turn_soon: "Your turn is coming",
   booking_rescheduled: "Booking date changed",
   reminder_day_before: "Day-before reminder",
   reminder_same_day: "Same-day reminder",

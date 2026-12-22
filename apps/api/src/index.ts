@@ -4,6 +4,7 @@ import type { AppEnv, Env } from "./env";
 import { requireAuth } from "./lib/auth";
 import { ApiError } from "./lib/http";
 import { appointmentRoutes } from "./routes/appointments";
+import { billingRoutes } from "./routes/billing";
 import { authRoutes } from "./routes/auth";
 import { patientRoutes } from "./routes/patients";
 import { patientAccessRoutes } from "./routes/patientAccess";
@@ -40,6 +41,7 @@ staff.route("/staff", staffRoutes);
 staff.route("/reports", reportRoutes);
 staff.route("/whatsapp", whatsappAdminRoutes);
 staff.route("/", workflowRoutes);
+staff.route("/", billingRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

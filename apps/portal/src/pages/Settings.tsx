@@ -23,6 +23,7 @@ const TABS = [
   ["holidays", "Holidays"],
   ["reminders", "Reminders"],
   ["whatsapp", "WhatsApp"],
+  ["tv", "TV screen"],
   ["clinic", "Clinic info"],
 ] as const;
 
@@ -49,6 +50,7 @@ export default function Settings() {
           {tab === "holidays" && <Holidays data={s.data} onSaved={s.reload} />}
           {tab === "reminders" && <Reminders data={s.data} onSaved={s.reload} />}
           {tab === "whatsapp" && <WhatsAppSettings />}
+          {tab === "tv" && <TvSettings />}
           {tab === "clinic" && <Clinic data={s.data} onSaved={s.reload} />}
         </>
       )}
@@ -425,6 +427,14 @@ function Reminders({ data, onSaved }: { data: AllSettings; onSaved: () => void }
           )}
         </div>
         <div className="py-3">
+          <Toggle checked={r.turnSoonEnabled !== false} onChange={(v) => set("turnSoonEnabled", v)} label="“Your turn is coming” message" hint="When patients go in to the doctor, patients who have not reached the clinic yet get a WhatsApp once only a few people are ahead of them." />
+          {r.turnSoonEnabled !== false && (
+            <Field label="Send when this many patients are ahead" className="mt-2 max-w-40">
+              <input type="number" min={1} max={10} className="input num" value={r.turnSoonAhead ?? 3} onChange={(e) => set("turnSoonAhead", Number(e.target.value))} />
+            </Field>
+          )}
+        </div>
+        <div className="py-3">
           <Field label="Free follow-up validity (days)" hint="OPD visits within this many days of a consultation are marked as follow-ups." className="max-w-xs">
             <input type="number" min={0} max={60} className="input num" value={r.validityDays} onChange={(e) => set("validityDays", Number(e.target.value))} />
           </Field>
@@ -490,5 +500,52 @@ function Clinic({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
         </button>
       </fieldset>
     </form>
+  );
+}
+
+function TvSettings() {
+  const toast = useToast();
+  const tv = useAsync(() => get<{ key: string | null }>("/settings/tv"), []);
+  const link = tv.data?.key ? `${location.origin}/tv?k=${tv.data.key}` : null;
+  const make = async () => {
+    if (link && !confirm("Create a new link? Any TV using the old link will stop showing tokens.")) return;
+    await post("/settings/tv");
+    tv.reload();
+  };
+  return (
+    <section className="card max-w-2xl p-5">
+      <h2 className="font-semibold">Waiting-room TV</h2>
+      <p className="mt-1 text-sm text-muted">Shows the token in the doctor's cabin, the next patients and who is in tests. Only token numbers are shown, never names. When reception presses “Send to doctor”, the TV rings a bell and announces the token in Hindi and English.</p>
+      {!tv.data ? (
+        <Skeleton className="mt-4 h-20" />
+      ) : link ? (
+        <>
+          <div className="mt-4 rounded-2xl bg-paper-2 p-4">
+            <p className="label">TV link</p>
+            <p className="font-mono text-sm break-all">{link}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => navigator.clipboard.writeText(link).then(() => toast("Link copied"))}>
+                Copy link
+              </button>
+              <a href={link} target="_blank" rel="noopener" className="btn btn-ghost btn-sm">
+                Open preview
+              </a>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={make}>
+                New link
+              </button>
+            </div>
+          </div>
+          <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-ink-2">
+            <li>On the TV (smart TV browser, Fire Stick or a laptop with HDMI) open this link once.</li>
+            <li>Tap “Start display”. This turns on sound and full screen.</li>
+            <li>Keep the TV volume on. The screen updates by itself every few seconds.</li>
+          </ol>
+        </>
+      ) : (
+        <button type="button" className="btn btn-ember mt-4" onClick={make}>
+          Create TV link
+        </button>
+      )}
+    </section>
   );
 }

@@ -2,7 +2,7 @@ import { DEPARTMENTS, addDays, displayMobile, formatDateLong, istNow } from "@ds
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Empty, PageHead, Skeleton, useAsync } from "../components/ui";
-import { get } from "../lib/api";
+import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type Summary = {
@@ -20,7 +20,7 @@ export default function Reports() {
   const [range, setRange] = useState(30);
   const from = addDays(today, -(range - 1));
   const s = useAsync(() => get<Summary>(`/reports/summary?from=${from}&to=${today}`), [from, today]);
-  const [tab, setTab] = useState<"summary" | "audit">("summary");
+  const [tab, setTab] = useState<"summary" | "audit" | "collections">("collections");
 
   const days = useMemo(() => {
     const m = new Map<string, { total: number; done: number; noShow: number }>();
@@ -43,7 +43,10 @@ export default function Reports() {
       <PageHead
         title="Reports"
         actions={
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className={`btn btn-sm ${tab === "collections" ? "btn-primary" : "btn-ghost"}`} onClick={() => setTab("collections")}>
+              Day collections
+            </button>
             {can("audit.view") && (
               <button type="button" className={`btn btn-sm ${tab === "audit" ? "btn-primary" : "btn-ghost"}`} onClick={() => setTab(tab === "audit" ? "summary" : "audit")}>
                 Audit log
@@ -57,7 +60,9 @@ export default function Reports() {
           </div>
         }
       />
-      {tab === "audit" ? (
+      {tab === "collections" ? (
+        <Collections />
+      ) : tab === "audit" ? (
         <Audit />
       ) : !s.data ? (
         <Skeleton className="h-80" />
@@ -174,5 +179,107 @@ function Audit() {
         </li>
       ))}
     </ul>
+  );
+}
+
+type Coll = {
+  date: string;
+  totals: { bills: number; total: number; cash: number; upi: number; card: number; discount: number };
+  bills: { id: string; number: string; total: number; cash: number; upi: number; card: number; discount: number; cancelled: boolean; cancelled_reason: string | null; created_at: string; patient_name: string; patient_uid: string; created_name: string | null }[];
+};
+
+function Collections() {
+  const { can } = useAuth();
+  const [date, setDate] = useState(istNow().date);
+  const r = useAsync(() => get<Coll>(`/reports/collections?date=${date}`), [date]);
+  const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+  return (
+    <div className="print:text-black">
+      <div className="mb-4 flex flex-wrap items-center gap-2 print:hidden">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDate(addDays(date, -1))}>
+          Previous day
+        </button>
+        <input type="date" className="input num !min-h-9 !w-auto" value={date} max={istNow().date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+        <button type="button" className="btn btn-ghost btn-sm" disabled={date >= istNow().date} onClick={() => setDate(addDays(date, 1))}>
+          Next day
+        </button>
+        <button type="button" className="btn btn-primary btn-sm ml-auto" onClick={() => print()}>
+          Print day report
+        </button>
+      </div>
+      {!r.data ? (
+        <Skeleton className="h-64" />
+      ) : (
+        <>
+          <p className="display mb-3 text-2xl">Collections · {formatDateLong(date, "en")}</p>
+          <dl className="num grid grid-cols-2 gap-3 md:grid-cols-5">
+            {[
+              ["Total collected", rupee(r.data.totals.total)],
+              ["Cash", rupee(r.data.totals.cash)],
+              ["UPI", rupee(r.data.totals.upi)],
+              ["Card", rupee(r.data.totals.card)],
+              ["Bills", String(r.data.totals.bills)],
+            ].map(([k, v], i) => (
+              <div key={k} className={`card px-4 py-3 ${i === 0 ? "bg-ink text-paper" : ""}`}>
+                <dt className={`text-xs ${i === 0 ? "text-paper/60" : "text-muted"}`}>{k}</dt>
+                <dd className="display mt-0.5 text-3xl">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {r.data.totals.discount > 0 && <p className="mt-2 text-sm text-muted">Discounts given: {rupee(r.data.totals.discount)}</p>}
+          {r.data.bills.length === 0 ? (
+            <div className="mt-5">
+              <Empty title="No bills on this day" />
+            </div>
+          ) : (
+            <table className="num card mt-5 w-full overflow-hidden text-sm">
+              <thead className="bg-paper-2 text-left text-xs text-muted">
+                <tr>
+                  <th className="px-4 py-2 font-semibold">Time</th>
+                  <th className="px-4 py-2 font-semibold">Bill</th>
+                  <th className="px-4 py-2 font-semibold">Patient</th>
+                  <th className="px-4 py-2 font-semibold">Paid by</th>
+                  <th className="px-4 py-2 text-right font-semibold">Amount</th>
+                  <th className="px-4 py-2 print:hidden" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rule">
+                {r.data.bills.map((b) => (
+                  <tr key={b.id} className={b.cancelled ? "text-faint line-through" : ""}>
+                    <td className="px-4 py-2.5">{new Date(b.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" })}</td>
+                    <td className="px-4 py-2.5">
+                      <a href={`/receipt/${b.id}`} target="_blank" rel="noopener" className="font-semibold hover:underline">
+                        {b.number}
+                      </a>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {b.patient_name} <span className="text-faint">{b.patient_uid}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-muted">{[b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ") || "—"}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold">{rupee(b.total)}</td>
+                    <td className="px-4 py-2.5 text-right print:hidden">
+                      {can("settings.manage") && !b.cancelled && (
+                        <button
+                          type="button"
+                          className="text-xs font-semibold text-ember-deep hover:underline"
+                          onClick={async () => {
+                            const reason = prompt("Reason for cancelling this bill");
+                            if (!reason || reason.trim().length < 3) return;
+                            await post(`/bills/${b.id}/cancel`, { reason });
+                            r.reload();
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </div>
   );
 }

@@ -8,6 +8,8 @@ import { ApiError, clientIp, readJson } from "../lib/http";
 import { createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
 import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
+import { loadDay, queueForAppointment } from "../services/queue";
+import { DEPARTMENTS, type Department } from "@dsp/shared";
 
 export const publicRoutes = new Hono<AppEnv>();
 
@@ -265,4 +267,48 @@ publicRoutes.post("/bookings/:code/reschedule", async (c) => {
   await scheduleAppointmentReminders(db, moved);
   await notifyChange(c.env, c.executionCtx, "booking_rescheduled", moved);
   return c.json({ booking: bookingView(moved) });
+});
+
+/** Live position in today's queue for the patient's own booking. */
+publicRoutes.get("/bookings/:code/queue", async (c) => {
+  const appt = await loadManaged(c, c.req.param("code"), c.req.query("t") ?? "");
+  c.header("Cache-Control", "no-store");
+  return c.json({ queue: await queueForAppointment(c.env.DB, appt.id) });
+});
+
+/**
+ * Waiting-room TV. Shows token numbers only (no names). Protected by a key
+ * the admin copies from Settings, so the screen needs no staff login.
+ */
+publicRoutes.get("/tv", async (c) => {
+  const db = c.env.DB;
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'tv'").first<{ value: string }>();
+  const key = row ? (JSON.parse(row.value).key as string) : "";
+  const given = c.req.query("k") ?? "";
+  const enc = new TextEncoder();
+  if (!key || !timingSafeEqual(enc.encode(given), enc.encode(key))) throw new ApiError(403, "This display link is not valid. Copy a new one from Settings.");
+  const today = istNow().date;
+  const rows = await loadDay(db, today);
+  const label = (r: { service_code: string; token_no: number }) => tokenLabel(r);
+  const withDoctor = rows.filter((r) => r.stage === "with_doctor" || (!r.stage && r.status === "in_consultation"));
+  const ready = rows.filter((r) => r.stage === "review" || r.stage === "ready");
+  const preparing = rows.filter((r) => ["arrived", "vitals", "vitals_done"].includes(r.stage ?? "") || (!r.stage && r.status === "arrived"));
+  const { results: depts } = await db
+    .prepare(
+      `SELECT t.department, s.code AS service_code, a.token_no FROM tasks t JOIN appointments a ON a.id = t.appointment_id JOIN services s ON s.id = a.service_id
+       WHERE a.date = ? AND t.status = 'in_progress' AND t.kind = 'test' ORDER BY t.started_at`,
+    )
+    .bind(today)
+    .all<{ department: Department; service_code: string; token_no: number }>();
+  const byDept: Record<string, string[]> = {};
+  for (const d of depts) (byDept[d.department] ??= []).push(label(d));
+  const { clinic } = await getSettings(db, ["clinic"]);
+  c.header("Cache-Control", "no-store");
+  return c.json({
+    clinic: { nameEn: clinic.nameEn, nameHi: clinic.nameHi },
+    now: withDoctor.map((r) => ({ token: label(r), since: r.sent_to_doctor_at })),
+    next: [...ready, ...preparing].slice(0, 8).map((r) => ({ token: label(r), ready: r.stage === "ready" || r.stage === "review" })),
+    waiting: ready.length + preparing.length,
+    departments: Object.entries(byDept).map(([d, tokens]) => ({ en: DEPARTMENTS[d as Department]?.en ?? d, hi: DEPARTMENTS[d as Department]?.hi ?? d, tokens })),
+  });
 });

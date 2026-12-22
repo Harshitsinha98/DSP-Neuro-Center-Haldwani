@@ -79,7 +79,7 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
   const id = c.req.param("id");
   const patient = await db.prepare("SELECT * FROM patients WHERE id = ? OR uid = upper(?)").bind(id, id).first<any>();
   if (!patient) throw new ApiError(404, "Patient not found");
-  const [visits, vitals, attachments, appts, tasks] = await Promise.all([
+  const [visits, vitals, attachments, appts, tasks, bills] = await Promise.all([
     db.prepare("SELECT * FROM visits WHERE patient_id = ? ORDER BY date DESC, created_at DESC LIMIT 100").bind(patient.id).all(),
     db.prepare("SELECT * FROM vitals WHERE patient_id = ? ORDER BY recorded_at DESC LIMIT 100").bind(patient.id).all(),
     db
@@ -94,6 +94,7 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
       )
       .bind(patient.id)
       .all(),
+    db.prepare("SELECT id, number, appointment_id, date, total, cash, upi, card, discount, cancelled, created_at FROM bills WHERE patient_id = ? ORDER BY created_at DESC LIMIT 100").bind(patient.id).all(),
   ]);
   return c.json({
     patient,
@@ -102,6 +103,7 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
     attachments: attachments.results,
     appointments: appts.results.map(({ manage_token: _s, ...a }) => ({ ...a, token: tokenLabel(a) })),
     tasks: tasks.results,
+    bills: bills.results,
     canEditClinical: can(c, "records.clinical"),
   });
 });

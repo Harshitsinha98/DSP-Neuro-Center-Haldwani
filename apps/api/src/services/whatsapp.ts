@@ -121,6 +121,12 @@ export const TEMPLATES = {
       "आज DSP Neuro Center, हल्द्वानी में आपकी बुकिंग है।\n\nसमय: {{1}}\nटोकन नंबर: {{2}}\n\nकृपया समय पर क्लिनिक पहुँचें। धन्यवाद।",
     example: ["शाम 4:15", "OPD-02"],
   },
+  turn_soon: {
+    name: "dsp_turn_soon",
+    body:
+      "DSP Neuro Center, हल्द्वानी में आपकी बारी जल्द आने वाली है।\n\nआपका टोकन नंबर: {{1}}\nआपसे पहले बाकी मरीज़: {{2}}\n\nकृपया क्लिनिक पहुँचकर रिसेप्शन पर अपना टोकन बताएँ। धन्यवाद।",
+    example: ["OPD-07", "2"],
+  },
   booking_cancelled: {
     name: "dsp_booking_cancelled",
     body:

@@ -1,5 +1,5 @@
 import { DEPARTMENTS, STATUS_LABELS, formatDateLong, formatTime12, istNow, type AppointmentStatus } from "@dsp/shared";
-import { CalendarCheck, CurrencyInr, FileText, Flask, Heartbeat, Note, Pill, Stethoscope } from "@phosphor-icons/react";
+import { CalendarCheck, CurrencyInr, FileText, Flask, Heartbeat, Note, Pill, Receipt, Stethoscope } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { Fragment, useMemo, type ReactNode } from "react";
 import type { Appointment } from "../lib/api";
@@ -13,6 +13,7 @@ export type TimelineProfile = {
   attachments: Attachment[];
   appointments: Appointment[];
   tasks?: (Task & { done_name?: string | null })[];
+  bills?: { id: string; number: string; date: string; total: number; cash: number; upi: number; card: number; discount: number; cancelled: number; created_at: string }[];
 };
 
 type Entry = { at: string; key: string; node: ReactNode };
@@ -143,6 +144,27 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
                 <Thumbs patientId={pid} files={files} onOpen={onOpenFile} />
               </div>
             )}
+          </Row>
+        ),
+      });
+    }
+    for (const b of profile.bills ?? []) {
+      day(b.date).entries.push({
+        at: b.created_at,
+        key: `bl-${b.id}`,
+        node: (
+          <Row
+            icon={<Receipt size={18} />}
+            tone="bg-sage-soft text-sage"
+            title={
+              <a href={`/receipt/${b.id}`} target="_blank" rel="noopener" className="hover:underline">
+                Bill {b.number} · ₹{b.total.toLocaleString("en-IN")}
+                {b.cancelled ? " (cancelled)" : ""}
+              </a>
+            }
+            time={timeOf(b.created_at)}
+          >
+            <p className="num text-muted">{[b.cash && `Cash ₹${b.cash}`, b.upi && `UPI ₹${b.upi}`, b.card && `Card ₹${b.card}`, b.discount && `Discount ₹${b.discount}`].filter(Boolean).join(" · ")}</p>
           </Row>
         ),
       });

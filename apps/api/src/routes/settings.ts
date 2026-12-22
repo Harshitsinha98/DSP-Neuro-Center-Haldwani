@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { requirePermission } from "../lib/auth";
-import { newId } from "../lib/crypto";
+import { newId, randomToken } from "../lib/crypto";
 import { auditStmt, getSettings, nowIso, putSettingStmt } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 
@@ -58,6 +58,8 @@ const settingSchemas = {
     followupMissedAfterDays: z.number().int().min(1).max(30),
     validityDays: z.number().int().min(0).max(60),
     validityReminderEnabled: z.boolean(),
+    turnSoonEnabled: z.boolean().default(true),
+    turnSoonAhead: z.number().int().min(1).max(10).default(3),
   }),
 } as const;
 
@@ -169,4 +171,23 @@ settingsRoutes.delete("/closures/:date", requirePermission("settings.manage"), a
     auditStmt(c.env.DB, me.id, "delete", "closure", c.req.param("date")),
   ]);
   return c.json({ ok: true });
+});
+
+// ─── Waiting-room TV link ──────────────────────────────────────────────────
+
+settingsRoutes.get("/tv", requirePermission("settings.manage"), async (c) => {
+  const row = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'tv'").first<{ value: string }>();
+  return c.json({ key: row ? JSON.parse(row.value).key : null });
+});
+
+/** Create or replace the TV key. Replacing it turns off any screen using the old link. */
+settingsRoutes.post("/tv", requirePermission("settings.manage"), async (c) => {
+  const me = c.get("user");
+  const key = randomToken(18);
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO settings (key, value, updated_by, updated_at) VALUES ('tv', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at")
+      .bind(JSON.stringify({ key }), me.id, nowIso()),
+    auditStmt(c.env.DB, me.id, "rotate_tv_key", "setting", "tv"),
+  ]);
+  return c.json({ key });
 });

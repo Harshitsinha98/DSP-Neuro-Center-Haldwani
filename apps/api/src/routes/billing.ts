@@ -1,0 +1,166 @@
+/**
+ * One bill per visit: consultation fee + every department charge + pharmacy,
+ * collected at checkout in cash / UPI / card. Day-end collections report.
+ */
+import { DEPARTMENTS, isDate, istNow, type Department } from "@dsp/shared";
+import { Hono } from "hono";
+import { z } from "zod";
+import type { AppEnv } from "../env";
+import { requirePermission } from "../lib/auth";
+import { newId } from "../lib/crypto";
+import { auditStmt, getSettings, nowIso, type ServiceRow } from "../lib/db";
+import { ApiError, readJson } from "../lib/http";
+import { getAppointment, tokenLabel } from "../services/booking";
+
+export const billingRoutes = new Hono<AppEnv>();
+
+type Item = { label: string; amount: number; source?: string };
+type BillRow = {
+  id: string;
+  number: string;
+  appointment_id: string;
+  patient_id: string;
+  date: string;
+  items: string;
+  subtotal: number;
+  discount: number;
+  total: number;
+  cash: number;
+  upi: number;
+  card: number;
+  note: string | null;
+  cancelled: number;
+  cancelled_reason: string | null;
+  created_by: string | null;
+  created_at: string;
+};
+
+function view(b: BillRow & Record<string, unknown>) {
+  return { ...b, items: JSON.parse(b.items) as Item[], cancelled: b.cancelled === 1 };
+}
+
+/** Financial year label for India (April–March), e.g. 26-27. */
+function fy(date: string) {
+  const y = Number(date.slice(0, 4));
+  const start = Number(date.slice(5, 7)) >= 4 ? y : y - 1;
+  return `${String(start).slice(2)}-${String(start + 1).slice(2)}`;
+}
+
+async function nextBillNumber(db: D1Database, date: string) {
+  const name = `bill_${fy(date)}`;
+  await db.prepare("INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)").bind(name).run();
+  const row = await db.prepare("UPDATE counters SET value = value + 1 WHERE name = ? RETURNING value").bind(name).first<{ value: number }>();
+  return `DSP/${fy(date)}/${String(row!.value).padStart(4, "0")}`;
+}
+
+/** Suggested bill lines for a visit, which reception can edit before collecting. */
+async function draftItems(db: D1Database, apptId: string): Promise<Item[]> {
+  const a = await getAppointment(db, apptId);
+  const svc = await db.prepare("SELECT * FROM services WHERE id = ?").bind(a.service_id).first<ServiceRow>();
+  const items: Item[] = [];
+  if (a.is_followup) items.push({ label: `${a.service_name_en} (follow-up, no fee)`, amount: 0, source: "service" });
+  else items.push({ label: a.service_name_en, amount: svc?.fee ?? 0, source: "service" });
+  const { results: tasks } = await db
+    .prepare("SELECT department, kind, instructions, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy') ORDER BY done_at")
+    .bind(apptId)
+    .all<{ department: Department; kind: string; instructions: string | null; amount: number }>();
+  for (const t of tasks) {
+    const name = t.kind === "pharmacy" ? "Medicines (pharmacy)" : DEPARTMENTS[t.department]?.en ?? t.department;
+    items.push({ label: t.instructions ? `${name} · ${t.instructions}`.slice(0, 120) : name, amount: t.amount, source: t.kind });
+  }
+  return items;
+}
+
+billingRoutes.get("/visits/:id/bill-draft", requirePermission("frontdesk.manage"), async (c) => {
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT * FROM bills WHERE appointment_id = ? AND cancelled = 0").bind(c.req.param("id")).first<BillRow>();
+  if (existing) return c.json({ existing: view(existing) });
+  return c.json({ items: await draftItems(db, c.req.param("id")) });
+});
+
+const billSchema = z.object({
+  items: z.array(z.object({ label: z.string().trim().min(1).max(120), amount: z.number().int().min(0).max(1_000_000) })).min(1).max(30),
+  discount: z.number().int().min(0).max(1_000_000).default(0),
+  cash: z.number().int().min(0).max(1_000_000).default(0),
+  upi: z.number().int().min(0).max(1_000_000).default(0),
+  card: z.number().int().min(0).max(1_000_000).default(0),
+  note: z.string().max(300).optional(),
+});
+
+/** Create the bill and complete the visit in one step. */
+billingRoutes.post("/visits/:id/bill", requirePermission("frontdesk.manage"), async (c) => {
+  const me = c.get("user");
+  const db = c.env.DB;
+  const body = await readJson(c, billSchema);
+  const a = await getAppointment(db, c.req.param("id"));
+  if (await db.prepare("SELECT 1 FROM bills WHERE appointment_id = ? AND cancelled = 0").bind(a.id).first()) throw new ApiError(409, "This visit already has a bill");
+  const subtotal = body.items.reduce((s, i) => s + i.amount, 0);
+  if (body.discount > subtotal) throw new ApiError(422, "Discount is more than the bill");
+  const total = subtotal - body.discount;
+  const paid = body.cash + body.upi + body.card;
+  if (paid !== total) throw new ApiError(422, `Payments add up to ₹${paid}, bill total is ₹${total}`);
+  const today = istNow().date;
+  const id = newId("bil");
+  const number = await nextBillNumber(db, today);
+  const ts = nowIso();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO bills (id, number, appointment_id, patient_id, date, items, subtotal, discount, total, cash, upi, card, note, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, number, a.id, a.patient_id, today, JSON.stringify(body.items), subtotal, body.discount, total, body.cash, body.upi, body.card, body.note ?? null, me.id, ts),
+    db.prepare("UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE appointment_id = ? AND status IN ('waiting','pending','in_progress')").bind(ts, a.id),
+    db.prepare("UPDATE appointments SET status = 'completed', stage = 'done', stage_at = ?, status_changed_at = ?, updated_at = ? WHERE id = ?").bind(ts, ts, ts, a.id),
+    auditStmt(db, me.id, "bill", "appointment", a.id, { number, total, cash: body.cash, upi: body.upi, card: body.card }),
+  ]);
+  return c.json({ id, number }, 201);
+});
+
+billingRoutes.get("/bills/:id", requirePermission("patients.view"), async (c) => {
+  const db = c.env.DB;
+  const b = await db
+    .prepare(
+      `SELECT b.*, p.name AS patient_name, p.uid AS patient_uid, p.phone AS patient_phone, p.age AS patient_age, p.gender AS patient_gender,
+              u.name AS created_name, s.code AS service_code, a.token_no, a.date AS visit_date
+       FROM bills b JOIN patients p ON p.id = b.patient_id JOIN appointments a ON a.id = b.appointment_id JOIN services s ON s.id = a.service_id
+       LEFT JOIN users u ON u.id = b.created_by WHERE b.id = ?`,
+    )
+    .bind(c.req.param("id"))
+    .first<BillRow & { service_code: string; token_no: number }>();
+  if (!b) throw new ApiError(404, "Bill not found");
+  const { clinic } = await getSettings(db, ["clinic"]);
+  return c.json({ bill: { ...view(b), token: tokenLabel(b) }, clinic });
+});
+
+billingRoutes.post("/bills/:id/cancel", requirePermission("settings.manage"), async (c) => {
+  const me = c.get("user");
+  const body = await readJson(c, z.object({ reason: z.string().trim().min(3).max(200) }));
+  const db = c.env.DB;
+  const res = await db.batch([
+    db.prepare("UPDATE bills SET cancelled = 1, cancelled_reason = ?, cancelled_by = ? WHERE id = ? AND cancelled = 0").bind(body.reason, me.id, c.req.param("id")),
+    auditStmt(db, me.id, "cancel_bill", "bill", c.req.param("id"), body),
+  ]);
+  if (!res[0]!.meta.changes) throw new ApiError(404, "Bill not found or already cancelled");
+  return c.json({ ok: true });
+});
+
+/** Day-end cash report. */
+billingRoutes.get("/reports/collections", requirePermission("reports.view"), async (c) => {
+  const date = c.req.query("date") ?? istNow().date;
+  if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
+  const { results } = await c.env.DB.prepare(
+    `SELECT b.id, b.number, b.total, b.discount, b.cash, b.upi, b.card, b.cancelled, b.cancelled_reason, b.created_at, b.items,
+            p.name AS patient_name, p.uid AS patient_uid, u.name AS created_name
+     FROM bills b JOIN patients p ON p.id = b.patient_id LEFT JOIN users u ON u.id = b.created_by WHERE b.date = ? ORDER BY b.created_at`,
+  )
+    .bind(date)
+    .all<BillRow & { patient_name: string; patient_uid: string; created_name: string | null }>();
+  const live = results.filter((b) => !b.cancelled);
+  const sum = (k: "total" | "cash" | "upi" | "card" | "discount") => live.reduce((s, b) => s + b[k], 0);
+  return c.json({
+    date,
+    totals: { bills: live.length, total: sum("total"), cash: sum("cash"), upi: sum("upi"), card: sum("card"), discount: sum("discount") },
+    bills: results.map((b) => view(b)),
+  });
+});

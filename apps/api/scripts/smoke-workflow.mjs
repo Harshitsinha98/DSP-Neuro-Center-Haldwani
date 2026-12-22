@@ -94,6 +94,24 @@ check("reception verifies", r.status === 200, r.data);
 r = await desk.call("POST", `/visits/${apptId}/send-to-doctor`);
 check("send to doctor unlocked after verify", r.status === 200, r.data);
 
+// Live queue for a second patient booked later today, and the TV screen.
+const q2 = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "Queue Two", phone: "9811122244" }, source: "phone", overbook: true })).data.appointment;
+const pub = (await (await fetch(`${B}/public/bookings/${q2.code}/queue?t=bad-token-12345`)).json());
+check("queue needs the private link", pub.error !== undefined, pub);
+{
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT manage_token FROM appointments WHERE id = '${q2.id}'`], { encoding: "utf8" });
+  const tok = JSON.parse(out)[0].results[0].manage_token;
+  const qq = (await (await fetch(`${B}/public/bookings/${q2.code}/queue?t=${tok}`)).json()).queue;
+  if (qq?.today) check("patient sees queue position and time", qq.state === "waiting" && qq.ahead >= 0 && /^\d\d:\d\d$/.test(qq.expectedAt) && qq.nowServing.length === 1, qq);
+  else check("queue says not today for future bookings", qq?.today === false, qq);
+}
+const tvNo = await fetch(`${B}/public/tv?k=nope`);
+check("TV needs a key", tvNo.status === 403);
+const tvKey = (await admin.call("POST", "/settings/tv")).data.key;
+const tv = await (await fetch(`${B}/public/tv?k=${tvKey}`)).json();
+check("TV shows token with doctor, no names", tv.now?.length === 1 && /^OPD-/.test(tv.now[0].token) && !JSON.stringify(tv).includes("Flow Patient"), tv);
+
 // Doctor calls the assistant.
 r = await admin.call("POST", "/buzz", { preset: "come", appointmentId: apptId });
 check("doctor buzzes reception", r.status === 200, r.data);
@@ -145,8 +163,20 @@ check("pharmacy done with amount", r.status === 200, r.data);
 
 board = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((v) => v.id === apptId);
 check("patient at checkout", board?.stage === "checkout", board?.stage);
-r = await desk.call("POST", `/visits/${apptId}/complete`, {});
-check("visit complete", r.status === 200, r.data);
+const draft = (await desk.call("GET", `/visits/${apptId}/bill-draft`)).data;
+check("bill draft has consultation, X-ray and pharmacy", draft.items?.length === 3 && draft.items.some((i) => i.amount === 450) && draft.items.some((i) => i.amount === 640), draft);
+const items = draft.items.map((i, n) => (n === 0 ? { ...i, amount: 700 } : i));
+r = await desk.call("POST", `/visits/${apptId}/bill`, { items, discount: 90, cash: 1000, upi: 600 });
+check("payments must add up to the total", r.status === 422, r.data);
+r = await desk.call("POST", `/visits/${apptId}/bill`, { items, discount: 90, cash: 1000, upi: 700 });
+check("bill created and visit completed", r.status === 201 && /^DSP\/\d\d-\d\d\/0001$/.test(r.data.number), r.data);
+const billId = r.data.id;
+r = await desk.call("POST", `/visits/${apptId}/bill`, { items, cash: 1790 });
+check("second bill for the same visit rejected", r.status === 409);
+const coll = (await admin.call("GET", `/reports/collections?date=${new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10)}`)).data;
+check("collections report totals", coll.totals?.total === 1700 && coll.totals.cash === 1000 && coll.totals.upi === 700 && coll.totals.discount === 90, coll.totals);
+const bill = (await desk.call("GET", `/bills/${billId}`)).data.bill;
+check("receipt loads", bill?.total === 1700 && bill.items.length === 3, bill);
 const prof = (await admin.call("GET", `/patients/${patientId}`)).data;
 check("record has vitals, report, tasks and bill", prof.vitals.length === 1 && prof.attachments.length === 1 && prof.tasks.some((t) => t.amount === 640) && prof.appointments[0].status === "completed", { v: prof.vitals.length, a: prof.attachments.length, t: prof.tasks });
 

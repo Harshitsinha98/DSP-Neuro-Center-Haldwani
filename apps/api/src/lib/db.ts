@@ -34,6 +34,8 @@ export type ReminderSettings = {
   followupMissedAfterDays: number;
   validityDays: number;
   validityReminderEnabled: boolean;
+  turnSoonEnabled?: boolean;
+  turnSoonAhead?: number;
 };
 
 export type WhatsAppSettings = {
