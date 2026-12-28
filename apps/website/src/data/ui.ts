@@ -1,7 +1,7 @@
 import type { Lang } from "./content";
 
 const hi = {
-  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", doctor: "डॉक्टर", visit: "पता और समय" },
+  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", doctor: "डॉक्टर", gallery: "गैलरी", visit: "पता और समय" },
   book: "टोकन बुक करें",
   bookShort: "बुक करें",
   myBookings: "मेरी बुकिंग",
@@ -78,7 +78,7 @@ const hi = {
 type Dict = typeof hi;
 
 const en: Dict = {
-  nav: { services: "Services", conditions: "Conditions", doctor: "Doctor", visit: "Visit" },
+  nav: { services: "Services", conditions: "Conditions", doctor: "Doctor", gallery: "Gallery", visit: "Visit" },
   book: "Book a token",
   bookShort: "Book",
   myBookings: "My booking",
