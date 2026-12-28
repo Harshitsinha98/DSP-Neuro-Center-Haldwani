@@ -33,6 +33,7 @@ export type PublicConfig = {
   bookingWindowDays: number;
   closures: { date: string; reason: string }[];
   whatsappVerification: { phone: string } | null;
+  onlinePayment: { keyId: string } | null;
   services: PublicService[];
 };
 
@@ -55,7 +56,11 @@ export type Booking = {
   token: string;
   patientName: string;
   phoneLast4: string;
+  /** Online OPD fee: `due` is the amount payable now (null when not offered). */
+  payment: { paid: number; due: number | null; refundDue?: number } | null;
 };
+
+export type PayOrder = { keyId: string; orderId: string; amount: number; description: string; prefill: { name: string; contact: string } };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) {
@@ -92,6 +97,9 @@ export const api = {
   booking: (code: string, t: string) =>
     request<{ booking: Booking; verify: { whatsappUrl: string } | null }>(`/bookings/${encodeURIComponent(code)}?t=${encodeURIComponent(t)}`),
   cancel: (code: string, t: string) => request<{ booking: Booking }>(`/bookings/${encodeURIComponent(code)}/cancel`, { method: "POST", body: JSON.stringify({ t }) }),
+  payOrder: (code: string, t: string) => request<PayOrder>(`/bookings/${encodeURIComponent(code)}/pay`, { method: "POST", body: JSON.stringify({ t }) }),
+  payVerify: (code: string, t: string, r: { orderId: string; paymentId: string; signature: string }) =>
+    request<{ booking: Booking }>(`/bookings/${encodeURIComponent(code)}/pay/verify`, { method: "POST", body: JSON.stringify({ t, ...r }) }),
   reschedule: (code: string, t: string, date: string, slot: string) =>
     request<{ booking: Booking }>(`/bookings/${encodeURIComponent(code)}/reschedule`, { method: "POST", body: JSON.stringify({ t, date, slot }) }),
 };

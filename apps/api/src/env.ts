@@ -11,6 +11,11 @@ export type Env = {
   META_APP_SECRET?: string;
   META_ES_CONFIG_ID?: string;
   WHATSAPP_VERIFY_TOKEN?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
+  /** Local tests only: create orders without calling Razorpay. */
+  RAZORPAY_MOCK?: string;
   /** Set to "1" in .dev.vars to allow non-HTTPS cookies on localhost. */
   DEV_INSECURE_COOKIES?: string;
 };

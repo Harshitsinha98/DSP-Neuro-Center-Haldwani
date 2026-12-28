@@ -17,6 +17,7 @@ type Bill = {
   cash: number;
   upi: number;
   card: number;
+  online?: number;
   cancelled: boolean;
   cancelled_reason: string | null;
   created_at: string;
@@ -43,7 +44,7 @@ export default function Receipt() {
   if (!r.data) return <Skeleton className="m-6 h-96" />;
   const { bill: b, clinic } = r.data;
   const time = new Date(b.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
-  const paidBy = [b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ");
+  const paidBy = [b.online && `Paid online ${rupee(b.online)}`, b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ");
 
   return (
     <div className="min-h-dvh bg-paper-2 py-8 print:bg-white print:py-0">

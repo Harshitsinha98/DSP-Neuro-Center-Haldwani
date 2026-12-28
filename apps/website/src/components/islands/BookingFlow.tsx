@@ -3,6 +3,7 @@ import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/r
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearSavedBookings, icsFor, localManageHref } from "../../lib/saved";
 import { ApiError, api, getConfig, type Booking, type DayInfo, type PublicConfig, type PublicService, type SessionSlots } from "../../lib/api";
+import PayOnline from "./PayOnline";
 
 type Lang = "hi" | "en";
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -566,7 +567,8 @@ function Field({ id, label, hint, error, className, children }: { id: string; la
 
 function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["hi"] }) {
   const [copied, setCopied] = useState(false);
-  const b = done.booking;
+  const [b, setB] = useState(done.booking);
+  const manage = new URL(done.manageUrl, "https://x");
   return (
     <div className="mx-auto max-w-2xl">
       <div className="flex items-center gap-3 text-sage">
@@ -605,6 +607,8 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
           {c.arrive}
         </div>
       </div>
+
+      <PayOnline lang={lang} code={b.code} t={manage.searchParams.get("t") ?? ""} booking={b} onPaid={setB} />
 
       {done.whatsappUrl && done.auto && (
         <a href={done.whatsappUrl} target="_blank" rel="noopener" className="link-underline mt-5 inline-block text-sm font-semibold text-muted">

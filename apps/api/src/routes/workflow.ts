@@ -29,7 +29,9 @@ export const workflowRoutes = new Hono<AppEnv>();
 type Row = AppointmentView & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null };
 const BOARD_SELECT = APPOINTMENT_SELECT.replace(
   "a.verified_at, a.created_at, a.updated_at",
-  "a.verified_at, a.created_at, a.updated_at, a.stage, a.stage_at, a.return_to_doctor, a.sent_to_doctor_at",
+  `a.verified_at, a.created_at, a.updated_at, a.stage, a.stage_at, a.return_to_doctor, a.sent_to_doctor_at,
+   (SELECT COALESCE(SUM(amount), 0) FROM payments y WHERE y.appointment_id = a.id AND y.status = 'paid') AS paid_online,
+   (SELECT id FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'final') AS rx_id`,
 );
 
 type Task = {
@@ -109,7 +111,8 @@ workflowRoutes.get("/live", async (c) => {
   const user = c.get("user");
   // Doctors make the calls; they don't receive the reception buzzer.
   const buzzDeps = user.role === "doctor" ? [] : deps;
-  const [appt, task, buzz, open] = await Promise.all([
+  const desk = can(c, "frontdesk.manage") && user.role !== "doctor";
+  const [appt, task, buzz, open, prints] = await Promise.all([
     db.prepare("SELECT MAX(updated_at) AS m FROM appointments WHERE date = ?").bind(today).first<{ m: string | null }>(),
     db.prepare("SELECT MAX(updated_at) AS m FROM tasks WHERE created_at >= ?").bind(`${today.slice(0, 8)}01`).first<{ m: string | null }>(),
     db
@@ -125,9 +128,19 @@ workflowRoutes.get("/live", async (c) => {
       )
       .bind(user.id, ...deps)
       .first<{ n: number }>(),
+    desk
+      ? db
+          .prepare(
+            `SELECT j.id, j.prescription_id, j.created_at, p.name AS patient_name, r.number FROM print_jobs j JOIN prescriptions r ON r.id = j.prescription_id JOIN patients p ON p.id = r.patient_id
+             WHERE j.printed_at IS NULL AND j.created_at > ? ORDER BY j.created_at`,
+          )
+          .bind(new Date(Date.now() - 4 * 3600_000).toISOString())
+          .all()
+      : Promise.resolve({ results: [] as unknown[] }),
   ]);
   return c.json({
-    rev: `${appt?.m ?? ""}|${task?.m ?? ""}|${buzz.results.length}`,
+    prints: prints.results,
+    rev: `${appt?.m ?? ""}|${task?.m ?? ""}|${buzz.results.length}|${prints.results.length}`,
     buzzes: buzz.results,
     myOpenTasks: open?.n ?? 0,
     departments: deps,
@@ -390,7 +403,8 @@ workflowRoutes.get("/tasks/mine", async (c) => {
   const since = new Date(Date.now() - 18 * 3600_000).toISOString();
   const { results } = await db
     .prepare(
-      `SELECT t.*, p.name AS patient_name, p.uid AS patient_uid, p.age AS patient_age, p.gender AS patient_gender, a.token_no, s.code AS service_code, a.complaint, a.stage
+      `SELECT t.*, p.name AS patient_name, p.uid AS patient_uid, p.age AS patient_age, p.gender AS patient_gender, a.token_no, s.code AS service_code, a.complaint, a.stage,
+              (SELECT id FROM prescriptions r WHERE r.appointment_id = t.appointment_id AND r.status = 'final') AS rx_id
        FROM tasks t JOIN patients p ON p.id = t.patient_id JOIN appointments a ON a.id = t.appointment_id JOIN services s ON s.id = a.service_id
        WHERE (t.assigned_to = ? OR (t.assigned_to IS NULL AND t.department IN (${ph})))
          AND (t.status IN ('pending','in_progress') OR (t.status IN ('done','verified') AND t.done_at > ?))

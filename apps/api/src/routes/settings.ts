@@ -11,10 +11,11 @@ export const settingsRoutes = new Hono<AppEnv>();
 
 settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const s = await getSettings(c.env.DB, ["clinic", "schedule", "slot_rules", "display", "reminders", "whatsapp"]);
+  const pad = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'rx_pad'").first<{ value: string }>();
   const { results: services } = await c.env.DB.prepare("SELECT * FROM services ORDER BY sort_order").all();
   const { results: closures } = await c.env.DB.prepare("SELECT date, reason FROM closures WHERE date >= ? ORDER BY date").bind(istNow().date).all();
   const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
-  return c.json({ ...s, whatsapp, services, closures });
+  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: Boolean(c.env.RAZORPAY_KEY_ID && c.env.RAZORPAY_KEY_SECRET) });
 });
 
 const sessionSchema = z.object({
@@ -46,7 +47,21 @@ const settingSchemas = {
     bookingWindowDays: z.number().int(),
     minLeadMinutes: z.number().int(),
   }),
-  display: z.object({ showFees: z.boolean() }),
+  rx_pad: z.object({
+    doctorNameEn: z.string().max(80),
+    doctorNameHi: z.string().max(80),
+    degreesEn: z.string().max(120),
+    degreesHi: z.string().max(120),
+    titleEn: z.string().max(120),
+    titleHi: z.string().max(120),
+    regNo: z.string().max(60),
+    linesEn: z.array(z.string().max(120)).max(4),
+    linesHi: z.array(z.string().max(120)).max(4),
+    timingEn: z.string().max(120),
+    closedHi: z.string().max(60),
+    footerNote: z.string().max(80),
+  }),
+  display: z.object({ showFees: z.boolean(), onlinePayment: z.boolean().default(false) }),
   reminders: z.object({
     dayBeforeEnabled: z.boolean(),
     dayBeforeAt: z.string().refine(isTime),

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, type Booking, type DayInfo, type SessionSlots } from "../../lib/api";
 import { clearSavedBookings } from "../../lib/saved";
 import LiveQueue from "./LiveQueue";
+import PayOnline from "./PayOnline";
 
 type Lang = "hi" | "en";
 
@@ -117,6 +118,8 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
           {c.status}: {label}
         </p>
       </div>
+
+      <PayOnline lang={lang} code={params.code} t={params.t} booking={booking} onPaid={setBooking} />
 
       {["booked", "confirmed", "arrived", "in_consultation"].includes(booking.status) && <LiveQueue lang={lang} code={params.code} t={params.t} />}
 

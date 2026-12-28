@@ -99,8 +99,14 @@ export default function Desk() {
             {s === "vitals" ? "Vitals in progress" : s === "vitals_done" ? "Vitals done · verify" : "At pharmacy"}
           </p>
         )}
-        {(v.complaint || v.is_followup === 1 || s === "review") && (
+        {(v.complaint || v.is_followup === 1 || s === "review" || (v.paid_online ?? 0) > 0 || v.rx_id) && (
           <div className="mt-2 flex flex-wrap gap-1.5">
+            {(v.paid_online ?? 0) > 0 && <span className="chip num bg-sage text-white">Paid online ₹{v.paid_online}</span>}
+            {v.rx_id && (
+              <a href={`/rx/${v.rx_id}?print=1`} target="_blank" rel="noreferrer" className="chip bg-[#2b3f6c] text-white hover:opacity-90" title="Print prescription">
+                ℞ Print
+              </a>
+            )}
             {s === "review" && <span className="chip bg-ember-soft text-ember-deep">Show reports to doctor</span>}
             {v.is_followup === 1 && <span className="chip bg-sage-soft text-sage">Follow-up</span>}
             {v.complaint && <span className="truncate text-xs text-ink-2">{v.complaint}</span>}

@@ -1,5 +1,6 @@
 import { DEPARTMENTS, STATUS_LABELS, formatDateLong, formatTime12, istNow, type AppointmentStatus } from "@dsp/shared";
-import { CalendarCheck, CurrencyInr, FileText, Flask, Heartbeat, Note, Pill, Receipt, Stethoscope } from "@phosphor-icons/react";
+import { CalendarCheck, CurrencyInr, FileText, Flask, Heartbeat, Note, Pill, Prescription, Receipt, Stethoscope } from "@phosphor-icons/react";
+import type { RxData } from "@dsp/ui";
 import { motion } from "motion/react";
 import { Fragment, useMemo, type ReactNode } from "react";
 import type { Appointment } from "../lib/api";
@@ -13,7 +14,8 @@ export type TimelineProfile = {
   attachments: Attachment[];
   appointments: Appointment[];
   tasks?: (Task & { done_name?: string | null })[];
-  bills?: { id: string; number: string; date: string; total: number; cash: number; upi: number; card: number; discount: number; cancelled: number; created_at: string }[];
+  bills?: { id: string; number: string; date: string; total: number; cash: number; upi: number; card: number; online?: number; discount: number; cancelled: number; created_at: string }[];
+  prescriptions?: { id: string; number: string | null; appointment_id: string; signed_at: string | null; updated_at: string; data: RxData }[];
 };
 
 type Entry = { at: string; key: string; node: ReactNode };
@@ -85,6 +87,37 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
         ),
       });
     }
+    const rxByAppt = new Set((profile.prescriptions ?? []).map((r) => r.appointment_id));
+    for (const r of profile.prescriptions ?? []) {
+      const at = r.signed_at ?? r.updated_at;
+      day(istDateOf(at)).entries.push({
+        at,
+        key: `rx-${r.id}`,
+        node: (
+          <Row
+            icon={<Prescription size={18} weight="fill" />}
+            tone="bg-[#2b3f6c] text-white"
+            title={
+              <a href={`/rx/${r.id}`} target="_blank" rel="noopener" className="hover:underline">
+                Prescription {r.number}
+              </a>
+            }
+            time={timeOf(at)}
+          >
+            {r.data.diagnosis && (
+              <p>
+                <b>Diagnosis:</b> {r.data.diagnosis}
+              </p>
+            )}
+            {r.data.medicines.length > 0 && <p>{r.data.medicines.map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ""}`).join(" · ")}</p>}
+            {r.data.investigations.length > 0 && <p className="text-muted">Tests: {r.data.investigations.map((t) => t.name).join(", ")}</p>}
+            <a href={`/rx/${r.id}`} target="_blank" rel="noopener" className="mt-1 inline-block text-xs font-semibold text-ember hover:underline">
+              View / print
+            </a>
+          </Row>
+        ),
+      });
+    }
     for (const v of profile.visits) {
       if (!v.complaints && !v.diagnosis && !v.prescription && !v.advice && !v.followup_date) continue;
       day(v.date).entries.push({
@@ -98,7 +131,7 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
                 <b>Diagnosis:</b> {v.diagnosis}
               </p>
             )}
-            {v.prescription && <p className="whitespace-pre-wrap">{v.prescription}</p>}
+            {v.prescription && !(v.appointment_id && rxByAppt.has(v.appointment_id)) && <p className="whitespace-pre-wrap">{v.prescription}</p>}
             {v.advice && <p className="text-muted">{v.advice}</p>}
             {v.followup_date && <p className="chip mt-1 bg-sage-soft text-sage">Follow-up {formatDateLong(v.followup_date, "en")}</p>}
           </Row>
@@ -164,7 +197,7 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
             }
             time={timeOf(b.created_at)}
           >
-            <p className="num text-muted">{[b.cash && `Cash ₹${b.cash}`, b.upi && `UPI ₹${b.upi}`, b.card && `Card ₹${b.card}`, b.discount && `Discount ₹${b.discount}`].filter(Boolean).join(" · ")}</p>
+            <p className="num text-muted">{[b.online && `Paid online ₹${b.online}`, b.cash && `Cash ₹${b.cash}`, b.upi && `UPI ₹${b.upi}`, b.card && `Card ₹${b.card}`, b.discount && `Discount ₹${b.discount}`].filter(Boolean).join(" · ")}</p>
           </Row>
         ),
       });

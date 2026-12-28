@@ -1,0 +1,47 @@
+/** Patient's copy of a signed prescription, opened from the WhatsApp link. */
+import { RX_PRINT_CSS, RxPaper, type RxDoc } from "@dsp/ui";
+import { useEffect, useState } from "react";
+
+type Lang = "hi" | "en";
+const COPY = {
+  hi: { loading: "पर्चा खुल रहा है…", notFound: "यह पर्चा नहीं मिला। WhatsApp वाला पूरा लिंक खोलें या क्लिनिक पर कॉल करें।", print: "प्रिंट / PDF सेव करें", tip: "फ़ोन पर: प्रिंट दबाएँ, फिर “Save as PDF” चुनें।", note: "यह डॉक्टर द्वारा डिजिटल रूप से साइन किया गया पर्चा है। दवा केमिस्ट को यही दिखा सकते हैं।" },
+  en: { loading: "Opening your prescription…", notFound: "We couldn't find this prescription. Open the full link from WhatsApp, or call the clinic.", print: "Print / save as PDF", tip: "On a phone: tap Print, then choose “Save as PDF”.", note: "This prescription is digitally signed by the doctor. You can show it at any chemist." },
+} as const;
+
+export default function RxPatient({ lang }: { lang: Lang }) {
+  const c = COPY[lang];
+  const [rx, setRx] = useState<RxDoc | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const p = new URLSearchParams(location.search);
+    const id = p.get("id") ?? "";
+    const t = p.get("t") ?? "";
+    if (!id || !t) return setError(true);
+    fetch(`/api/public/prescriptions/${encodeURIComponent(id)}?t=${encodeURIComponent(t)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d: { rx: RxDoc }) => {
+        setRx(d.rx);
+        document.title = `${d.rx.number ?? "Prescription"} · ${d.rx.patient.name}`;
+      })
+      .catch(() => setError(true));
+  }, []);
+  if (error) return <p className="rounded-2xl bg-card p-6 text-ink-2 ring-1 ring-rule">{c.notFound}</p>;
+  if (!rx) return <p className="text-muted">{c.loading}</p>;
+  return (
+    <div>
+      <style>{RX_PRINT_CSS}</style>
+      <div className="no-print mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="max-w-xl text-sm text-ink-2">{c.note}</p>
+        <div className="text-right">
+          <button type="button" className="btn btn-primary !min-h-11" onClick={() => print()}>
+            {c.print}
+          </button>
+          <p className="mt-1 text-xs text-faint">{c.tip}</p>
+        </div>
+      </div>
+      <div className="rx-print -mx-2 sm:mx-0">
+        <RxPaper doc={rx} />
+      </div>
+    </div>
+  );
+}

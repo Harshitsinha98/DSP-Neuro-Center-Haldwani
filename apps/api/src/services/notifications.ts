@@ -126,6 +126,18 @@ export async function notifyTurnSoon(env: Env, ctx: { waitUntil(p: Promise<unkno
   if (ids.length) ctx.waitUntil(Promise.allSettled(ids.map((id) => sendNotificationNow(env, id))));
 }
 
+/** Send the patient a link to the signed prescription. Returns why it was not sent, if so. */
+export async function notifyPrescription(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, appt: Pick<AppointmentView, "id" | "patient_id" | "patient_phone">) {
+  const db = env.DB;
+  const ok = await db.prepare("SELECT whatsapp_opt_in FROM patients WHERE id = ?").bind(appt.patient_id).first<{ whatsapp_opt_in: number }>();
+  if (!ok?.whatsapp_opt_in) return "patient has not agreed to WhatsApp messages";
+  if (!(await activeWhatsApp(env).catch(() => null))) return "WhatsApp is not connected";
+  await insertStmt(db, { kind: "prescription_ready", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
+  const row = await db.prepare("SELECT id FROM notifications WHERE kind = 'prescription_ready' AND appointment_id = ?").bind(appt.id).first<{ id: string }>();
+  if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "rx_send_failed", error: String(err) }))));
+  return "sending";
+}
+
 /** Queue an immediate confirmation (used for bookings made by staff). */
 export async function queueConfirmation(db: D1Database, appt: AppointmentView) {
   await insertStmt(db, { kind: "booking_confirmation", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
@@ -171,6 +183,11 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
         .first();
       if (booked) return { skip: "patient already booked again" };
       return { params: [firstName, formatDateLong(until, "hi"), bookUrl] };
+    }
+    if (n.kind === "prescription_ready") {
+      const rx = await db.prepare("SELECT id, share_token, status FROM prescriptions WHERE appointment_id = ?").bind(a.id).first<{ id: string; share_token: string; status: string }>();
+      if (!rx || rx.status !== "final") return { skip: "prescription not signed" };
+      return { params: [formatDateLong(a.date, "hi"), `${env.PUBLIC_SITE_URL}/rx?id=${rx.id}&t=${rx.share_token}`] };
     }
     if (n.kind === "turn_soon") {
       if (!["booked", "confirmed"].includes(a.status)) return { skip: "patient already at the clinic" };

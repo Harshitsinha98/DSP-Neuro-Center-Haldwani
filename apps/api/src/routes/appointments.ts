@@ -133,6 +133,7 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   ]);
   const updated = await getAppointment(db, appt.id);
   if (body.status === "cancelled" || body.status === "no_show") await cancelAppointmentNotifications(db, appt.id);
+  if (body.status === "cancelled") await db.prepare("UPDATE payments SET status = 'refund_due', updated_at = ? WHERE appointment_id = ? AND status = 'paid'").bind(ts, appt.id).run();
   if (body.status === "cancelled") await notifyChange(c.env, c.executionCtx, "booking_cancelled", updated);
   if (body.status === "booked") await scheduleAppointmentReminders(db, updated);
   if (body.status === "completed") await scheduleValidityReminder(db, updated);

@@ -21,7 +21,7 @@ export type Task = {
   verified_at: string | null;
 };
 
-export type Visit = Appointment & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null; tasks: Task[] };
+export type Visit = Appointment & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null; paid_online?: number; rx_id?: string | null; tasks: Task[] };
 export type TeamMember = { id: string; name: string; role: string; staffType: string | null; departments: Department[] };
 
 export const OPEN = ["waiting", "pending", "in_progress"];

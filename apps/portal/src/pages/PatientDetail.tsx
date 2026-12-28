@@ -1,10 +1,12 @@
 import { displayMobile, formatDateLong, formatTime12, istNow } from "@dsp/shared";
-import { Camera, CalendarPlus, FilePdf, Heartbeat, NotePencil, Phone, UploadSimple, WhatsappLogo } from "@phosphor-icons/react";
+import { Camera, CalendarPlus, FilePdf, Prescription, Printer, Heartbeat, NotePencil, Phone, UploadSimple, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 import BookingSheet from "../components/BookingSheet";
+import { RxSheet } from "../components/RxAttached";
 import Timeline from "../components/Timeline";
+import type { RxData } from "@dsp/ui";
 import { Lightbox as FileLightbox } from "../components/records";
 import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, useAsync, useToast } from "../components/ui";
 import { api, get, patch, post, type Appointment, type Service } from "../lib/api";
@@ -22,6 +24,7 @@ type Profile = {
   attachments: Attachment[];
   appointments: Appointment[];
   canEditClinical: boolean;
+  prescriptions?: { id: string; number: string | null; appointment_id: string; signed_at: string | null; updated_at: string; data: RxData }[];
 };
 
 const CATEGORIES: Record<string, string> = {
@@ -46,7 +49,8 @@ export default function PatientDetail() {
   const toast = useToast();
   const prof = useAsync(() => get<Profile>(`/patients/${id}`), [id]);
   const settings = useAsync(() => get<{ services: Service[] }>("/settings"), []);
-  const [tab, setTab] = useState<"timeline" | "files" | "bookings" | "details">("timeline");
+  const [tab, setTab] = useState<"timeline" | "rx" | "files" | "bookings" | "details">("timeline");
+  const [rxOpen, setRxOpen] = useState<string | null>(null);
   const [sheet, setSheet] = useState<null | "vitals" | "visit" | "upload" | "book">(null);
   const [editVisit, setEditVisit] = useState<Visit | null>(null);
   const [viewer, setViewer] = useState<Attachment | null>(null);
@@ -120,6 +124,7 @@ export default function PatientDetail() {
         {(
           [
             ["timeline", "Timeline"],
+            ["rx", `Prescriptions (${prof.data.prescriptions?.length ?? 0})`],
             ["files", `Files (${prof.data.attachments.length})`],
             ["bookings", `Bookings (${prof.data.appointments.length})`],
             ["details", "Details"],
@@ -136,6 +141,41 @@ export default function PatientDetail() {
         <div>
           <Timeline profile={prof.data as any} onOpenFile={(a) => setTimelineFile(a as any)} />
           <FileLightbox patientId={patient.id} files={prof.data.attachments as any} open={timelineFile as any} onClose={() => setTimelineFile(null)} />
+        </div>
+      )}
+
+      {tab === "rx" && (
+        <div>
+          {!prof.data.prescriptions?.length ? (
+            <Empty title="No digital prescriptions yet">Prescriptions the doctor signs on the portal appear here.</Empty>
+          ) : (
+            <ul className="grid gap-3 md:grid-cols-2">
+              {prof.data.prescriptions.map((r) => (
+                <li key={r.id} className="card flex items-start gap-4 p-4">
+                  <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#2b3f6c] text-white">
+                    <Prescription size={22} weight="fill" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-baseline justify-between gap-2">
+                      <b className="num">{r.number}</b>
+                      <span className="text-xs text-faint">{r.signed_at ? formatDateLong(istNow(new Date(r.signed_at)).date, "en") : ""}</span>
+                    </p>
+                    {r.data.diagnosis && <p className="mt-0.5 text-sm">{r.data.diagnosis}</p>}
+                    <p className="mt-0.5 truncate text-sm text-muted">{r.data.medicines.map((m) => m.name).join(" · ") || "No medicines"}</p>
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRxOpen(r.id)}>
+                        View
+                      </button>
+                      <a className="btn btn-ghost btn-sm" href={`/rx/${r.id}?print=1`} target="_blank" rel="noreferrer">
+                        <Printer size={15} /> Print
+                      </a>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {rxOpen && <RxSheet rxId={rxOpen} open onClose={() => setRxOpen(null)} />}
         </div>
       )}
 

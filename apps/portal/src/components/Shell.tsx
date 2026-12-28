@@ -1,11 +1,12 @@
 import type { Permission } from "@dsp/shared";
 import { formatTime12, istNow } from "@dsp/shared";
-import { Bell, CalendarCheck, ChartBar, ChecksIcon, ClipboardText, Gear, SignOut, SpeakerHigh, SpeakerSlash, Stethoscope, UserList, UsersThree } from "@phosphor-icons/react";
+import { Bell, CalendarCheck, ChartBar, ChecksIcon, ClipboardText, Gear, SignOut, Printer, SpeakerHigh, SpeakerSlash, Stethoscope, UserList, UsersThree, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
 import { useAuth } from "../lib/auth";
-import { useLive } from "../lib/live";
+import { post } from "../lib/api";
+import { chime, useLive } from "../lib/live";
 
 type Item = { to: string; label: string; icon: typeof CalendarCheck; perm?: Permission; badge?: "tasks"; staffOnlyHide?: boolean };
 
@@ -86,6 +87,50 @@ function BuzzBanner() {
   );
 }
 
+/** Prescriptions the doctor signed with "print at reception". One click prints. */
+function PrintBanner() {
+  const { prints } = useLive();
+  const [gone, setGone] = useState<string[]>([]);
+  const list = prints.filter((p) => !gone.includes(p.id));
+  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = list.filter((p) => !seen.current.has(p.id));
+    fresh.forEach((p) => seen.current.add(p.id));
+    if (fresh.length) chime();
+  }, [list.map((p) => p.id).join()]);
+  const done = (id: string) => {
+    setGone((g) => [...g, id]);
+    post(`/print-jobs/${id}/done`).catch(() => {});
+  };
+  return (
+    <div className="no-print fixed right-3 bottom-24 z-[85] flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2 md:right-6 md:bottom-6">
+      <AnimatePresence>
+        {list.slice(0, 3).map((p) => (
+          <motion.div key={p.id} layout initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} className="flex items-center gap-3 rounded-2xl bg-ink p-3 pl-4 text-paper shadow-[0_24px_48px_-20px_rgba(0,0,0,0.7)]" role="status">
+            <Printer size={24} weight="fill" className="shrink-0 text-ember" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold">{p.patient_name}</p>
+              <p className="num text-xs text-paper/55">Prescription {p.number} · {formatTime12(new Date(new Date(p.created_at).getTime() + 5.5 * 3600_000).toISOString().slice(11, 16))}</p>
+            </div>
+            <a
+              href={`/rx/${p.prescription_id}?print=1&job=${p.id}`}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => done(p.id)}
+              className="btn h-10 bg-paper px-4 text-ink hover:bg-white"
+            >
+              Print
+            </a>
+            <button type="button" onClick={() => done(p.id)} className="grid size-8 place-items-center rounded-full text-paper/50 hover:bg-white/10 hover:text-paper" aria-label="Dismiss">
+              <X size={15} />
+            </button>
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 export default function Shell({ children }: { children: ReactNode }) {
   const { user, can, logout } = useAuth();
   const { myOpenTasks, soundOn, enableSound } = useLive();
@@ -101,6 +146,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[16.5rem_1fr]">
       <BuzzBanner />
+      <PrintBanner />
       <aside className="sticky top-0 hidden h-dvh flex-col bg-ink px-4 py-6 text-paper md:flex">
         <div className="flex items-center gap-3 px-2">
           <img src="/icon.svg" alt="" className="size-9 rounded-xl ring-1 ring-white/10" />

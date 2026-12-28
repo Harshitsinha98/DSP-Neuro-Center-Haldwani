@@ -54,6 +54,43 @@ const team = (await desk.call("GET", "/team")).data.team;
 const techUser = team.find((u) => u.name === "Tech One");
 check("team list shows departments", techUser?.departments.includes("triage") && techUser.departments.includes("xray"), techUser);
 
+// ─── Online OPD fee via Razorpay (mock mode) ─────────────────────────────
+{
+  const { createHmac } = await import("node:crypto");
+  const settings = (await admin.call("GET", "/settings")).data;
+  const opd = settings.services.find((x) => x.slug === "consultation");
+  await admin.call("PUT", `/settings/services/${opd.id}`, { slug: opd.slug, code: opd.code, category: opd.category, nameEn: opd.name_en, nameHi: opd.name_hi, summaryEn: opd.summary_en, summaryHi: opd.summary_hi, prepEn: opd.prep_en, prepHi: opd.prep_hi, durationMin: opd.duration_min, fee: 700, showFee: false, bookableOnline: true, slotMinutes: null, patientsPerSlot: null, active: true, sortOrder: opd.sort_order });
+  await admin.call("PUT", "/settings/display", { showFees: false, onlinePayment: true });
+  const cfg = await (await fetch(`${B}/public/config`)).json();
+  check("config exposes Razorpay key when enabled", cfg.onlinePayment?.keyId === "rzp_test_mock", cfg.onlinePayment);
+  const d = (await (await fetch(`${B}/public/services/consultation/days`)).json()).days.find((x) => x.open && x.free > 0);
+  const sl = (await (await fetch(`${B}/public/services/consultation/slots?date=${d.date}`)).json()).sessions.flatMap((x) => x.slots).find((x) => x.available > 0);
+  const bk = await (await fetch(`${B}/public/bookings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ service: "consultation", date: d.date, slot: sl.start, name: "Pay Patient", phone: "9822233344", consent: true }) })).json();
+  check("booking shows OPD fee due online", bk.booking?.payment?.due === 700, bk.booking?.payment);
+  const t = new URL(bk.manageUrl).searchParams.get("t");
+  const post = (path, body, headers = {}) => fetch(`${B}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const order = await (await post(`/public/bookings/${bk.booking.code}/pay`, { t })).json();
+  check("Razorpay order created", /^order_mock_/.test(order.orderId) && order.amount === 70000, order);
+  let v = await post(`/public/bookings/${bk.booking.code}/pay/verify`, { t, orderId: order.orderId, paymentId: "pay_mock_1", signature: "0".repeat(64) });
+  check("bad payment signature rejected", v.status === 400);
+  const sig = createHmac("sha256", "mock_key_secret").update(`${order.orderId}|pay_mock_1`).digest("hex");
+  v = await (await post(`/public/bookings/${bk.booking.code}/pay/verify`, { t, orderId: order.orderId, paymentId: "pay_mock_1", signature: sig })).json();
+  check("payment verified, booking confirmed", v.booking?.payment?.paid === 700 && v.booking.status === "confirmed", v.booking);
+  const again = await post(`/public/bookings/${bk.booking.code}/pay`, { t });
+  check("cannot pay twice", again.status === 409);
+  const hook = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: "pay_mock_1", order_id: order.orderId, method: "upi" } } } });
+  const bad = await fetch(`${B}/razorpay/webhook`, { method: "POST", body: hook, headers: { "X-Razorpay-Signature": "x" } });
+  check("Razorpay webhook checks signature", bad.status === 401);
+  const good = await fetch(`${B}/razorpay/webhook`, { method: "POST", body: hook, headers: { "X-Razorpay-Signature": createHmac("sha256", "mock_webhook_secret").update(hook).digest("hex") } });
+  check("Razorpay webhook accepted (idempotent)", good.status === 200);
+  await post(`/public/bookings/${bk.booking.code}/cancel`, { t });
+  const coll = (await admin.call("GET", `/reports/collections?date=${d.date}`)).data;
+  const pay = coll.payments?.find((x) => x.payment_id === "pay_mock_1");
+  check("cancelled paid booking is marked refund due", pay?.status === "refund_due", coll.payments);
+  const rf = await admin.call("POST", `/payments/${pay.id}/refund`, {});
+  check("admin can refund", rf.status === 200 && /^rfnd_mock_/.test(rf.data.refundId), rf.data);
+}
+
 // Walk-in patient today.
 const svc = (await admin.call("GET", "/settings")).data.services.find((s) => s.slug === "consultation");
 const openDay = (await (await fetch(`${B}/public/services/consultation/days`)).json()).days.find((d) => d.open).date;
@@ -127,6 +164,50 @@ check("doctor sees who answered", st?.acked_name === "Desk One", st);
 r = await desk.call("POST", `/buzz`, { preset: "come" });
 check("staff cannot buzz", r.status === 403);
 
+// ─── Digital prescription ─────────────────────────────────────────────────
+let rxDraft = (await admin.call("GET", `/visits/${apptId}/prescription`)).data;
+check("prescription pad pre-fills vitals and letterhead", rxDraft.rx?.status === "new" && rxDraft.rx.data.vitals?.BP === "128/84" && rxDraft.rx.pad?.regNo, rxDraft.rx);
+r = await desk.call("PUT", `/visits/${apptId}/prescription`, { medicines: [] });
+check("staff cannot write prescriptions", r.status === 403);
+const rxBody = {
+  complaints: "Low back pain radiating to left leg, 3 weeks",
+  diagnosis: "Lumbar radiculopathy L5",
+  vitals: rxDraft.rx.data.vitals,
+  medicines: [
+    { name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", instructions: "" },
+    { name: "Tab. Methylcobalamin 1500 mcg", dose: "1-0-0", timing: "After food", duration: "1 month", instructions: "" },
+  ],
+  investigations: [{ name: "X-ray LS spine AP/Lat", department: "xray" }, { name: "MRI LS spine (outside)", department: null }],
+  advice: "Avoid forward bending. Hot fomentation.",
+  followupDate: null,
+  pharmacy: true,
+};
+r = await admin.call("PUT", `/visits/${apptId}/prescription`, rxBody);
+check("doctor saves prescription draft", r.status === 200 && r.data.status === "draft", r.data);
+r = await admin.call("POST", `/visits/${apptId}/prescription/sign`, { sendWhatsApp: true, printAtReception: true });
+check("doctor signs prescription", r.status === 200 && /^RX\/\d\d-\d\d\/0001$/.test(r.data.number), r.data);
+const rxId = r.data.id;
+check("WhatsApp send reports why it was skipped", typeof r.data.whatsapp === "string", r.data);
+live = (await desk.call("GET", "/live")).data;
+check("reception gets a print job", live.prints?.some((p) => p.prescription_id === rxId), live.prints);
+await desk.call("POST", `/print-jobs/${live.prints[0].id}/done`);
+check("print job cleared", ((await desk.call("GET", "/live")).data.prints ?? []).length === 0);
+const rxView = (await desk.call("GET", `/prescriptions/${rxId}`)).data.rx;
+check("staff can view signed prescription", rxView?.data.medicines.length === 2 && rxView.number, rxView);
+const sugg = (await admin.call("GET", "/prescriptions/medicines?q=prega")).data.medicines;
+check("medicine suggestions from past prescriptions", sugg?.[0]?.name === "Tab. Pregabalin 75 mg" && sugg[0].dose === "0-0-1", sugg);
+{
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT share_token FROM prescriptions WHERE id = '${rxId}'`], { encoding: "utf8" });
+  const tok = JSON.parse(out)[0].results[0].share_token;
+  const pub = await (await fetch(`${B}/public/prescriptions/${rxId}?t=${tok}`)).json();
+  check("patient link shows prescription without phone", pub.rx?.number && pub.rx.patient.phone === undefined && pub.rx.data.medicines.length === 2, pub);
+  const pubBad = await fetch(`${B}/public/prescriptions/${rxId}?t=wrong-token-123456`);
+  check("wrong prescription link rejected", pubBad.status === 404);
+}
+const prof0 = (await admin.call("GET", `/patients/${patientId}`)).data;
+check("visit record carries prescription text", prof0.visits.some((v) => v.prescription?.includes("Pregabalin")) && prof0.prescriptions?.length === 1, prof0.visits);
+
 r = await admin.call("POST", `/visits/${apptId}/finish`, {
   orders: [{ department: "xray", instructions: "LS spine AP/Lat" }, { department: "pharmacy" }],
   noteForReception: "Follow-up after 2 weeks with X-ray",
@@ -156,6 +237,7 @@ check("doctor finishes review", r.status === 200 && r.data.next === "pharmacy", 
 mine = (await pharm.call("GET", "/tasks/mine")).data;
 const pharmTask = mine.tasks.find((t) => t.appointment_id === apptId && t.kind === "pharmacy");
 check("pharmacy task opens", pharmTask?.status === "pending", mine.tasks);
+check("pharmacy task links the digital prescription", pharmTask?.rx_id === rxId, pharmTask);
 r = await pharm.call("POST", `/tasks/${pharmTask.id}/done`, {});
 check("pharmacy needs bill amount", r.status === 422, r.data);
 r = await pharm.call("POST", `/tasks/${pharmTask.id}/done`, { amount: 640 });

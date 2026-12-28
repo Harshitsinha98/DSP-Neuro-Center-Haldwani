@@ -6,12 +6,15 @@ import { Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "..
 import { del, get, post, put, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import WhatsAppSettings from "./WhatsAppSettings";
+import { RxPaper, type RxPad } from "@dsp/ui";
 
 type AllSettings = {
   clinic: Record<string, any>;
   schedule: WeeklySchedule;
   slot_rules: SlotRules;
-  display: { showFees: boolean };
+  display: { showFees: boolean; onlinePayment?: boolean };
+  rx_pad: RxPad | null;
+  razorpayReady: boolean;
   reminders: Record<string, any>;
   services: Service[];
   closures: { date: string; reason: string }[];
@@ -24,6 +27,7 @@ const TABS = [
   ["reminders", "Reminders"],
   ["whatsapp", "WhatsApp"],
   ["tv", "TV screen"],
+  ["rxpad", "Prescription pad"],
   ["clinic", "Clinic info"],
 ] as const;
 
@@ -51,6 +55,7 @@ export default function Settings() {
           {tab === "reminders" && <Reminders data={s.data} onSaved={s.reload} />}
           {tab === "whatsapp" && <WhatsAppSettings />}
           {tab === "tv" && <TvSettings />}
+          {tab === "rxpad" && <RxPadSettings data={s.data} onSaved={s.reload} />}
           {tab === "clinic" && <Clinic data={s.data} onSaved={s.reload} />}
         </>
       )}
@@ -188,21 +193,33 @@ function Timings({ data, onSaved }: { data: AllSettings; onSaved: () => void }) 
 }
 
 function Services({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
-  const [showFees, setShowFees] = useState(data.display.showFees);
+  const [display, setDisplay] = useState({ showFees: data.display.showFees, onlinePayment: Boolean(data.display.onlinePayment) });
   const [editing, setEditing] = useState<Service | "new" | null>(null);
   const { save } = useSave();
+  const setD = async (next: typeof display, msg: string) => {
+    const prev = display;
+    setDisplay(next);
+    if (!(await save(() => put("/settings/display", next), msg))) setDisplay(prev);
+    else onSaved();
+  };
+  const opd = data.services.find((x) => x.category === "consultation" && x.active && x.fee);
   return (
     <div className="space-y-5">
-      <div className="card px-5 py-3">
-        <Toggle
-          checked={showFees}
-          onChange={async (v) => {
-            setShowFees(v);
-            if (!(await save(() => put("/settings/display", { showFees: v }), v ? "Fees are now visible on the website" : "Fees hidden from the website"))) setShowFees(!v);
-          }}
-          label="Show fees on the website"
-          hint="Master switch. When on, only services with “Show fee” ticked display their fee."
-        />
+      <div className="card divide-y divide-rule px-5">
+        <div className="py-1">
+          <Toggle checked={display.showFees} onChange={(v) => setD({ ...display, showFees: v }, v ? "Fees are now visible on the website" : "Fees hidden from the website")} label="Show fees on the website" hint="Master switch. When on, only services with “Show fee” ticked display their fee." />
+        </div>
+        <div className="py-1">
+          <Toggle
+            checked={display.onlinePayment}
+            onChange={(v) => setD({ ...display, onlinePayment: v }, v ? "Patients can now pay the OPD fee online" : "Online payment turned off")}
+            label="Online OPD fee payment (Razorpay)"
+            hint={`After booking, patients see “Pay ${opd?.fee ? `₹${opd.fee}` : "fee"} online” (UPI, card, net banking). Paying is optional; they can still pay at the clinic. Follow-ups and tests are not charged online.`}
+          />
+          <p className={`mb-3 rounded-xl px-3 py-2 text-sm ${data.razorpayReady ? "bg-sage-soft text-sage" : "bg-amber-soft text-amber"}`}>
+            {data.razorpayReady ? "Razorpay keys are set. Payments go straight to the clinic's Razorpay account." : "Razorpay keys are not set yet, so the pay button stays hidden even when this is on. Add the Key ID, Key Secret and webhook secret (see docs/SETUP.md)."}
+          </p>
+        </div>
       </div>
       <ul className="card divide-y divide-rule">
         {data.services.map((s) => (
@@ -547,5 +564,71 @@ function TvSettings() {
         </button>
       )}
     </section>
+  );
+}
+
+const PAD_FIELDS: [keyof RxPad, string][] = [
+  ["doctorNameEn", "Doctor name (English)"],
+  ["doctorNameHi", "Doctor name (Hindi)"],
+  ["degreesEn", "Degrees (English)"],
+  ["degreesHi", "Degrees (Hindi)"],
+  ["titleEn", "Title (English)"],
+  ["titleHi", "Title (Hindi)"],
+  ["regNo", "Registration no."],
+  ["footerNote", "Footer note"],
+  ["timingEn", "Timing (use · between sessions)"],
+  ["closedHi", "Closed day (Hindi)"],
+];
+
+/** Letterhead printed on every digital prescription, with a live preview. */
+function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const [pad, setPad] = useState<RxPad>(data.rx_pad ?? ({ linesEn: [], linesHi: [] } as unknown as RxPad));
+  const { busy, save } = useSave();
+  const c = data.clinic;
+  const sample = {
+    id: "",
+    number: "RX/26-27/0001",
+    status: "final",
+    version: 1,
+    signedAt: new Date().toISOString(),
+    pad,
+    clinic: { nameEn: c.nameEn, nameHi: c.nameHi, addressEn: c.addressEn, appointmentPhone: c.appointmentPhone, doctorPhone: c.doctorPhone },
+    doctorName: pad.doctorNameEn,
+    patient: { name: "Sample Patient", uid: "DSP-00001", age: 45, gender: "male" },
+    visit: { date: istNow().date, token: "C-01", service: "Consultation" },
+    data: { complaints: "Low back pain radiating to left leg × 3 months", history: "", examination: "SLR +ve at 40° (L)", vitals: { BP: "130/84", Pulse: "78" }, diagnosis: "PIVD L4-L5", medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", instructions: "" }], investigations: [{ name: "MRI LS spine", department: null }], advice: "Avoid forward bending. Physiotherapy for 10 days.", followupDate: null, pharmacy: true },
+  };
+  const lines = (k: "linesEn" | "linesHi") => (
+    <Field label={k === "linesEn" ? "Extra lines (English), one per line" : "Extra lines (Hindi), one per line"} className="sm:col-span-2">
+      <textarea className="input min-h-20" value={pad[k].join("\n")} onChange={(e) => setPad({ ...pad, [k]: e.target.value.split("\n").slice(0, 4) })} />
+    </Field>
+  );
+  return (
+    <div className="grid gap-6 xl:grid-cols-[1fr_1.1fr]">
+      <form
+        className="card grid content-start gap-4 p-5 sm:grid-cols-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const clean = { ...pad, linesEn: pad.linesEn.map((l) => l.trim()).filter(Boolean), linesHi: pad.linesHi.map((l) => l.trim()).filter(Boolean) };
+          if (await save(() => put("/settings/rx_pad", clean), "Prescription pad saved")) onSaved();
+        }}
+      >
+        {PAD_FIELDS.map(([k, label]) => (
+          <Field key={k} label={label}>
+            <input className="input" value={(pad[k] as string) ?? ""} onChange={(e) => setPad({ ...pad, [k]: e.target.value })} />
+          </Field>
+        ))}
+        {lines("linesEn")}
+        {lines("linesHi")}
+        <p className="text-sm text-muted sm:col-span-2">Clinic name, address and phone numbers come from Clinic info. Every prescription, old ones included, is drawn with the current pad.</p>
+        <button type="submit" className="btn btn-primary sm:col-span-2" disabled={busy}>
+          Save prescription pad
+        </button>
+      </form>
+      <div>
+        <p className="label">Preview</p>
+        <RxPaper doc={sample} />
+      </div>
+    </div>
   );
 }

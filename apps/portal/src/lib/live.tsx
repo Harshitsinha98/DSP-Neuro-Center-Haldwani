@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { get, post } from "./api";
 
+export type PrintJob = { id: string; prescription_id: string; created_at: string; patient_name: string; number: string | null };
 export type Buzz = { id: string; message: string; created_at: string; from_name: string; appointment_id: string | null };
-type Live = { rev: string; buzzes: Buzz[]; myOpenTasks: number; departments: string[]; ack: (id: string) => Promise<void>; soundOn: boolean; enableSound: () => void };
+type Live = { rev: string; buzzes: Buzz[]; prints: PrintJob[]; myOpenTasks: number; departments: string[]; ack: (id: string) => Promise<void>; soundOn: boolean; enableSound: () => void };
 
-const Ctx = createContext<Live>({ rev: "", buzzes: [], myOpenTasks: 0, departments: [], ack: async () => {}, soundOn: false, enableSound: () => {} });
+const Ctx = createContext<Live>({ rev: "", buzzes: [], prints: [], myOpenTasks: 0, departments: [], ack: async () => {}, soundOn: false, enableSound: () => {} });
 export const useLive = () => useContext(Ctx);
 
 let audio: AudioContext | null = null;
@@ -57,7 +58,7 @@ export function chime() {
  * Pages watch `rev` and refetch only when something changed.
  */
 export function LiveProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState({ rev: "", buzzes: [] as Buzz[], myOpenTasks: 0, departments: [] as string[] });
+  const [state, setState] = useState({ rev: "", buzzes: [] as Buzz[], prints: [] as PrintJob[], myOpenTasks: 0, departments: [] as string[] });
   const [soundOn, setSoundOn] = useState(false);
   const seen = useRef(new Set<string>());
   const prevTasks = useRef<number | null>(null);
@@ -83,7 +84,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       try {
         const r = await get<typeof state>("/live");
         if (!alive) return;
-        setState(r);
+        setState({ ...r, prints: r.prints ?? [] });
         const fresh = r.buzzes.filter((b) => !seen.current.has(b.id));
         fresh.forEach((b) => seen.current.add(b.id));
         if (fresh.length && document.hidden && "Notification" in window && Notification.permission === "granted") {

@@ -11,6 +11,8 @@ import { newId } from "../lib/crypto";
 import { auditStmt, getSettings, nowIso, type ServiceRow } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { getAppointment, tokenLabel } from "../services/booking";
+import { paidOnline } from "../services/payments";
+import { refundPayment } from "../services/razorpay";
 
 export const billingRoutes = new Hono<AppEnv>();
 
@@ -28,6 +30,7 @@ type BillRow = {
   cash: number;
   upi: number;
   card: number;
+  online: number;
   note: string | null;
   cancelled: number;
   cancelled_reason: string | null;
@@ -75,7 +78,7 @@ billingRoutes.get("/visits/:id/bill-draft", requirePermission("frontdesk.manage"
   const db = c.env.DB;
   const existing = await db.prepare("SELECT * FROM bills WHERE appointment_id = ? AND cancelled = 0").bind(c.req.param("id")).first<BillRow>();
   if (existing) return c.json({ existing: view(existing) });
-  return c.json({ items: await draftItems(db, c.req.param("id")) });
+  return c.json({ items: await draftItems(db, c.req.param("id")), prepaid: await paidOnline(db, c.req.param("id")) });
 });
 
 const billSchema = z.object({
@@ -84,6 +87,7 @@ const billSchema = z.object({
   cash: z.number().int().min(0).max(1_000_000).default(0),
   upi: z.number().int().min(0).max(1_000_000).default(0),
   card: z.number().int().min(0).max(1_000_000).default(0),
+  online: z.number().int().min(0).max(1_000_000).default(0),
   note: z.string().max(300).optional(),
 });
 
@@ -97,7 +101,9 @@ billingRoutes.post("/visits/:id/bill", requirePermission("frontdesk.manage"), as
   const subtotal = body.items.reduce((s, i) => s + i.amount, 0);
   if (body.discount > subtotal) throw new ApiError(422, "Discount is more than the bill");
   const total = subtotal - body.discount;
-  const paid = body.cash + body.upi + body.card;
+  const prepaid = await paidOnline(db, a.id);
+  if (body.online > prepaid) throw new ApiError(422, `Only ₹${prepaid} was paid online for this visit`);
+  const paid = body.cash + body.upi + body.card + body.online;
   if (paid !== total) throw new ApiError(422, `Payments add up to ₹${paid}, bill total is ₹${total}`);
   const today = istNow().date;
   const id = newId("bil");
@@ -106,10 +112,10 @@ billingRoutes.post("/visits/:id/bill", requirePermission("frontdesk.manage"), as
   await db.batch([
     db
       .prepare(
-        `INSERT INTO bills (id, number, appointment_id, patient_id, date, items, subtotal, discount, total, cash, upi, card, note, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bills (id, number, appointment_id, patient_id, date, items, subtotal, discount, total, cash, upi, card, online, note, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id, number, a.id, a.patient_id, today, JSON.stringify(body.items), subtotal, body.discount, total, body.cash, body.upi, body.card, body.note ?? null, me.id, ts),
+      .bind(id, number, a.id, a.patient_id, today, JSON.stringify(body.items), subtotal, body.discount, total, body.cash, body.upi, body.card, body.online, body.note ?? null, me.id, ts),
     db.prepare("UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE appointment_id = ? AND status IN ('waiting','pending','in_progress')").bind(ts, a.id),
     db.prepare("UPDATE appointments SET status = 'completed', stage = 'done', stage_at = ?, status_changed_at = ?, updated_at = ? WHERE id = ?").bind(ts, ts, ts, a.id),
     auditStmt(db, me.id, "bill", "appointment", a.id, { number, total, cash: body.cash, upi: body.upi, card: body.card }),
@@ -150,17 +156,41 @@ billingRoutes.get("/reports/collections", requirePermission("reports.view"), asy
   const date = c.req.query("date") ?? istNow().date;
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const { results } = await c.env.DB.prepare(
-    `SELECT b.id, b.number, b.total, b.discount, b.cash, b.upi, b.card, b.cancelled, b.cancelled_reason, b.created_at, b.items,
+    `SELECT b.id, b.number, b.total, b.discount, b.cash, b.upi, b.card, b.online, b.cancelled, b.cancelled_reason, b.created_at, b.items,
             p.name AS patient_name, p.uid AS patient_uid, u.name AS created_name
      FROM bills b JOIN patients p ON p.id = b.patient_id LEFT JOIN users u ON u.id = b.created_by WHERE b.date = ? ORDER BY b.created_at`,
   )
     .bind(date)
     .all<BillRow & { patient_name: string; patient_uid: string; created_name: string | null }>();
   const live = results.filter((b) => !b.cancelled);
-  const sum = (k: "total" | "cash" | "upi" | "card" | "discount") => live.reduce((s, b) => s + b[k], 0);
+  const sum = (k: "total" | "cash" | "upi" | "card" | "online" | "discount") => live.reduce((s, b) => s + b[k], 0);
+  const { results: payments } = await c.env.DB.prepare(
+    `SELECT y.id, y.amount, y.status, y.method, y.payment_id, y.paid_at, y.refund_id, p.name AS patient_name, s.code AS service_code, a.token_no, a.date AS visit_date, a.status AS visit_status
+     FROM payments y JOIN appointments a ON a.id = y.appointment_id JOIN patients p ON p.id = y.patient_id JOIN services s ON s.id = a.service_id
+     WHERE y.status IN ('paid','refund_due','refunded') AND (substr(y.paid_at, 1, 10) = ? OR a.date = ? OR y.status = 'refund_due') ORDER BY y.paid_at`,
+  )
+    .bind(date, date)
+    .all<{ service_code: string; token_no: number }>();
   return c.json({
     date,
-    totals: { bills: live.length, total: sum("total"), cash: sum("cash"), upi: sum("upi"), card: sum("card"), discount: sum("discount") },
+    totals: { bills: live.length, total: sum("total"), cash: sum("cash"), upi: sum("upi"), card: sum("card"), online: sum("online"), discount: sum("discount") },
     bills: results.map((b) => view(b)),
+    payments: payments.map((p) => ({ ...p, token: tokenLabel(p) })),
   });
+});
+
+/** Refund an online payment through Razorpay (admin only). */
+billingRoutes.post("/payments/:id/refund", requirePermission("settings.manage"), async (c) => {
+  const me = c.get("user");
+  const db = c.env.DB;
+  const p = await db.prepare("SELECT * FROM payments WHERE id = ?").bind(c.req.param("id")).first<{ id: string; payment_id: string | null; amount: number; status: string; appointment_id: string }>();
+  if (!p || !p.payment_id || !["paid", "refund_due"].includes(p.status)) throw new ApiError(409, "Nothing to refund");
+  const used = await db.prepare("SELECT 1 FROM bills WHERE appointment_id = ? AND cancelled = 0 AND online > 0").bind(p.appointment_id).first();
+  if (used) throw new ApiError(409, "This payment is part of a bill. Cancel the bill first.");
+  const r = await refundPayment(c.env, p.payment_id, p.amount);
+  await db.batch([
+    db.prepare("UPDATE payments SET status = 'refunded', refund_id = ?, updated_at = ? WHERE id = ?").bind(r.id, nowIso(), p.id),
+    auditStmt(db, me.id, "refund", "payment", p.id, { amount: p.amount, refundId: r.id }),
+  ]);
+  return c.json({ ok: true, refundId: r.id });
 });

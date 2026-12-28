@@ -20,5 +20,5 @@ jobs:
       - run: npm run build
       - name: API smoke test
         run: |
-          printf 'DEV_INSECURE_COOKIES=1\nTOKEN_ENCRYPTION_KEY=%s\nWHATSAPP_VERIFY_TOKEN=local-verify-token\nMETA_APP_SECRET=local-app-secret\nPUBLIC_SITE_URL=http://localhost:4321\n' "$(openssl rand -base64 32)" > apps/api/.dev.vars
+          printf 'DEV_INSECURE_COOKIES=1\nTOKEN_ENCRYPTION_KEY=%s\nWHATSAPP_VERIFY_TOKEN=local-verify-token\nMETA_APP_SECRET=local-app-secret\nPUBLIC_SITE_URL=http://localhost:4321\nRAZORPAY_KEY_ID=rzp_test_mock\nRAZORPAY_KEY_SECRET=mock_key_secret\nRAZORPAY_WEBHOOK_SECRET=mock_webhook_secret\nRAZORPAY_MOCK=1\n' "$(openssl rand -base64 32)" > apps/api/.dev.vars
           apps/api/scripts/smoke.sh

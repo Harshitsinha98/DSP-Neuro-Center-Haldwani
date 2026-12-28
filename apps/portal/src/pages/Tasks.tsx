@@ -4,13 +4,14 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { Lightbox, Thumbs, Uploader, VitalsForm, istDateOf, type Attachment } from "../components/records";
+import { RxAttached } from "../components/RxAttached";
 import { Empty, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
 import { since, type Task } from "../lib/workflow";
 
-type MyTask = Task & { patient_name: string; patient_uid: string; patient_age: number | null; patient_gender: string | null; token: string; complaint: string | null };
+type MyTask = Task & { patient_name: string; patient_uid: string; patient_age: number | null; patient_gender: string | null; token: string; complaint: string | null; rx_id: string | null };
 
 const ICON = { vitals: Heartbeat, test: Flask, pharmacy: Pill, note: CheckCircle } as const;
 
@@ -144,6 +145,8 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                 </>
               )}
 
+              {t.kind === "test" && t.rx_id && <RxAttached rxId={t.rx_id} department={t.department} />}
+
               {t.kind === "test" && t.status === "in_progress" && (
                 <div>
                   <p className="label">Upload the digital report (give the printout to the patient)</p>
@@ -160,10 +163,14 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
 
               {t.kind === "pharmacy" && (
                 <>
-                  <div>
-                    <p className="label">Prescription</p>
-                    {prescriptions.length ? <Thumbs patientId={t.patient_id} files={prescriptions} onOpen={setViewer} size="lg" /> : <p className="text-sm text-faint">No photo of today's prescription. Ask the patient for the paper prescription.</p>}
-                  </div>
+                  {t.rx_id ? (
+                    <RxAttached rxId={t.rx_id} department="pharmacy" />
+                  ) : (
+                    <div>
+                      <p className="label">Prescription</p>
+                      {prescriptions.length ? <Thumbs patientId={t.patient_id} files={prescriptions} onOpen={setViewer} size="lg" /> : <p className="text-sm text-faint">No photo of today's prescription. Ask the patient for the paper prescription.</p>}
+                    </div>
+                  )}
                   {t.status === "in_progress" && (
                     <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
                       <label className="block">

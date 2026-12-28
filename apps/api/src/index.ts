@@ -5,10 +5,11 @@ import { requireAuth } from "./lib/auth";
 import { ApiError } from "./lib/http";
 import { appointmentRoutes } from "./routes/appointments";
 import { billingRoutes } from "./routes/billing";
+import { prescriptionRoutes } from "./routes/prescriptions";
 import { authRoutes } from "./routes/auth";
 import { patientRoutes } from "./routes/patients";
 import { patientAccessRoutes } from "./routes/patientAccess";
-import { publicRoutes } from "./routes/public";
+import { publicRoutes, razorpayWebhook } from "./routes/public";
 import { reportRoutes } from "./routes/reports";
 import { settingsRoutes } from "./routes/settings";
 import { staffRoutes } from "./routes/staff";
@@ -30,6 +31,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 app.route("/api/public", patientAccessRoutes);
 app.route("/api/public", publicRoutes);
 app.route("/api/whatsapp/webhook", whatsappWebhook);
+app.route("/api/razorpay/webhook", razorpayWebhook);
 app.route("/api/auth", authRoutes);
 
 const staff = new Hono<AppEnv>();
@@ -42,6 +44,7 @@ staff.route("/reports", reportRoutes);
 staff.route("/whatsapp", whatsappAdminRoutes);
 staff.route("/", workflowRoutes);
 staff.route("/", billingRoutes);
+staff.route("/", prescriptionRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

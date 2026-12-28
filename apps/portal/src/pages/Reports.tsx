@@ -1,7 +1,7 @@
 import { DEPARTMENTS, addDays, displayMobile, formatDateLong, istNow } from "@dsp/shared";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { Empty, PageHead, Skeleton, useAsync } from "../components/ui";
+import { Empty, PageHead, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -184,8 +184,9 @@ function Audit() {
 
 type Coll = {
   date: string;
-  totals: { bills: number; total: number; cash: number; upi: number; card: number; discount: number };
-  bills: { id: string; number: string; total: number; cash: number; upi: number; card: number; discount: number; cancelled: boolean; cancelled_reason: string | null; created_at: string; patient_name: string; patient_uid: string; created_name: string | null }[];
+  totals: { bills: number; total: number; cash: number; upi: number; card: number; online: number; discount: number };
+  payments: { id: string; amount: number; status: "paid" | "refund_due" | "refunded"; method: string | null; payment_id: string | null; paid_at: string | null; patient_name: string; token: string; visit_date: string; visit_status: string }[];
+  bills: { id: string; number: string; total: number; cash: number; upi: number; card: number; online: number; discount: number; cancelled: boolean; cancelled_reason: string | null; created_at: string; patient_name: string; patient_uid: string; created_name: string | null }[];
 };
 
 function Collections() {
@@ -212,12 +213,13 @@ function Collections() {
       ) : (
         <>
           <p className="display mb-3 text-2xl">Collections · {formatDateLong(date, "en")}</p>
-          <dl className="num grid grid-cols-2 gap-3 md:grid-cols-5">
+          <dl className="num grid grid-cols-2 gap-3 md:grid-cols-6">
             {[
               ["Total collected", rupee(r.data.totals.total)],
               ["Cash", rupee(r.data.totals.cash)],
               ["UPI", rupee(r.data.totals.upi)],
               ["Card", rupee(r.data.totals.card)],
+              ["Online", rupee(r.data.totals.online ?? 0)],
               ["Bills", String(r.data.totals.bills)],
             ].map(([k, v], i) => (
               <div key={k} className={`card px-4 py-3 ${i === 0 ? "bg-ink text-paper" : ""}`}>
@@ -255,7 +257,7 @@ function Collections() {
                     <td className="px-4 py-2.5">
                       {b.patient_name} <span className="text-faint">{b.patient_uid}</span>
                     </td>
-                    <td className="px-4 py-2.5 text-muted">{[b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ") || "—"}</td>
+                    <td className="px-4 py-2.5 text-muted">{[b.online && `Online ${rupee(b.online)}`, b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="px-4 py-2.5 text-right font-semibold">{rupee(b.total)}</td>
                     <td className="px-4 py-2.5 text-right print:hidden">
                       {can("settings.manage") && !b.cancelled && (
@@ -278,8 +280,55 @@ function Collections() {
               </tbody>
             </table>
           )}
+          {(r.data.payments?.length ?? 0) > 0 && <OnlinePayments list={r.data.payments} canRefund={can("settings.manage")} onChanged={r.reload} />}
         </>
       )}
     </div>
+  );
+}
+
+const PAY_STATUS = { paid: ["Paid", "bg-sage-soft text-sage"], refund_due: ["Refund due", "bg-ember-soft text-ember-deep"], refunded: ["Refunded", "bg-paper-2 text-muted"] } as const;
+
+/** Razorpay payments for OPD fees: paid in advance, refunds owed after cancellations. */
+function OnlinePayments({ list, canRefund, onChanged }: { list: Coll["payments"]; canRefund: boolean; onChanged: () => void }) {
+  const toast = useToast();
+  const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+  return (
+    <section className="mt-8">
+      <p className="display mb-3 text-xl">Online OPD payments</p>
+      <ul className="card divide-y divide-rule text-sm">
+        {list.map((p) => (
+          <li key={p.id} className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+            <span className="min-w-0 flex-1">
+              <b>{p.patient_name}</b> <span className="text-muted">· {p.token} · visit {formatDateLong(p.visit_date, "en")}</span>
+              <span className="block text-xs text-faint">
+                {p.method ?? "online"} · {p.payment_id}
+                {p.paid_at ? ` · ${new Date(p.paid_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "numeric", minute: "2-digit" })}` : ""}
+              </span>
+            </span>
+            <span className={`chip ${PAY_STATUS[p.status][1]}`}>{PAY_STATUS[p.status][0]}</span>
+            <span className="w-20 text-right font-semibold">{rupee(p.amount)}</span>
+            {canRefund && p.status !== "refunded" && (
+              <button
+                type="button"
+                className="text-xs font-semibold text-ember-deep hover:underline print:hidden"
+                onClick={async () => {
+                  if (!confirm(`Refund ${rupee(p.amount)} to ${p.patient_name} through Razorpay?`)) return;
+                  try {
+                    await post(`/payments/${p.id}/refund`);
+                    toast("Refund started. It reaches the patient in 5–7 days.");
+                    onChanged();
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : String(e), "error");
+                  }
+                }}
+              >
+                Refund
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

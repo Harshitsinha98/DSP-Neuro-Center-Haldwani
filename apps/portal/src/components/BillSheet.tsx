@@ -18,21 +18,29 @@ export default function BillSheet({ visit, onClose, onDone }: { visit: Visit; on
   const [split, setSplit] = useState({ cash: "", upi: "" });
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<{ id: string; number: string; total: number } | null>(null);
+  const [prepaid, setPrepaid] = useState(0);
 
   useEffect(() => {
-    get<{ items?: Item[]; existing?: { id: string; number: string; total: number } }>(`/visits/${visit.id}/bill-draft`)
-      .then((r) => (r.existing ? setCreated(r.existing) : setItems(r.items ?? [])))
+    get<{ items?: Item[]; prepaid?: number; existing?: { id: string; number: string; total: number } }>(`/visits/${visit.id}/bill-draft`)
+      .then((r) => {
+        setPrepaid(r.prepaid ?? 0);
+        if (r.existing) setCreated(r.existing);
+        else setItems(r.items ?? []);
+      })
       .catch((e) => toast(e.message, "error"));
   }, [visit.id]);
 
   const subtotal = (items ?? []).reduce((s, i) => s + (i.amount || 0), 0);
   const disc = Math.min(Number(discount) || 0, subtotal);
   const total = subtotal - disc;
+  // Money already paid online (Razorpay) counts first; the rest is collected at the desk.
+  const online = Math.min(prepaid, total);
+  const due = total - online;
   const pay =
     mode === "split"
-      ? { cash: Number(split.cash) || 0, upi: Number(split.upi) || 0, card: 0 }
-      : { cash: mode === "cash" ? total : 0, upi: mode === "upi" ? total : 0, card: mode === "card" ? total : 0 };
-  const paid = pay.cash + pay.upi + pay.card;
+      ? { cash: Number(split.cash) || 0, upi: Number(split.upi) || 0, card: 0, online }
+      : { cash: mode === "cash" ? due : 0, upi: mode === "upi" ? due : 0, card: mode === "card" ? due : 0, online };
+  const paid = pay.cash + pay.upi + pay.card + pay.online;
 
   async function collect() {
     if (!items) return;
@@ -41,7 +49,7 @@ export default function BillSheet({ visit, onClose, onDone }: { visit: Visit; on
       const clean = items.filter((i) => i.label.trim()).map((i) => ({ label: i.label.trim(), amount: Math.round(i.amount || 0) }));
       const r = await post<{ id: string; number: string }>(`/visits/${visit.id}/bill`, { items: clean, discount: disc, ...pay });
       setCreated({ ...r, total });
-      toast(`Bill ${r.number} · ${rupee(total)} collected`);
+      toast(`Bill ${r.number} · ${rupee(due)} collected${online ? ` (+ ${rupee(online)} paid online)` : ""}`);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
@@ -126,9 +134,22 @@ export default function BillSheet({ visit, onClose, onDone }: { visit: Visit; on
               <span>Total</span>
               <span>{rupee(total)}</span>
             </p>
+            {prepaid > 0 && (
+              <>
+                <p className="flex justify-between text-sage">
+                  <span>Paid online (Razorpay)</span>
+                  <span>− {rupee(online)}</span>
+                </p>
+                <p className="flex justify-between border-t border-rule pt-2 text-lg font-semibold">
+                  <span>To collect now</span>
+                  <span>{rupee(due)}</span>
+                </p>
+                {prepaid > total && <p className="text-xs text-ember-deep">Patient paid {rupee(prepaid)} online, more than this bill. Refund the difference from Reports.</p>}
+              </>
+            )}
           </div>
 
-          <div>
+          {due > 0 && <div>
             <p className="label">Paid by</p>
             <div className="grid grid-cols-4 gap-2">
               {(["cash", "upi", "card", "split"] as Mode[]).map((m) => (
@@ -145,17 +166,17 @@ export default function BillSheet({ visit, onClose, onDone }: { visit: Visit; on
                     <input className="input num" inputMode="numeric" value={split[k]} onChange={(e) => setSplit({ ...split, [k]: e.target.value.replace(/\D/g, "") })} />
                   </label>
                 ))}
-                {paid !== total && <p className="col-span-2 text-sm text-ember-deep">Cash + UPI = {rupee(paid)}, needs to be {rupee(total)}</p>}
+                {paid !== total && <p className="col-span-2 text-sm text-ember-deep">Cash + UPI = {rupee(paid - online)}, needs to be {rupee(due)}</p>}
               </div>
             )}
-          </div>
+          </div>}
 
           <div className="flex flex-wrap justify-between gap-2 border-t border-rule pt-4">
             <button type="button" className="btn btn-ghost btn-sm" onClick={completeWithoutBill}>
               Complete without bill
             </button>
             <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || paid !== total || items.length === 0} onClick={collect}>
-              {busy ? "Saving…" : `Collect ${rupee(total)} & complete`}
+              {busy ? "Saving…" : due > 0 ? `Collect ${rupee(due)} & complete` : "Save bill & complete"}
             </button>
           </div>
         </div>

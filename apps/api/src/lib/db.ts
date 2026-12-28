@@ -21,7 +21,7 @@ export type ClinicSettings = {
   googleReviewCount: number | null;
 };
 
-export type DisplaySettings = { showFees: boolean };
+export type DisplaySettings = { showFees: boolean; onlinePayment?: boolean };
 
 export type ReminderSettings = {
   dayBeforeEnabled: boolean;
@@ -58,6 +58,7 @@ type SettingsMap = {
   display: DisplaySettings;
   reminders: ReminderSettings;
   whatsapp: WhatsAppSettings;
+  rx_pad: Record<string, unknown>;
 };
 
 const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {

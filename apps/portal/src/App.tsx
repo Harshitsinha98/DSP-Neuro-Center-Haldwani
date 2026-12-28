@@ -17,6 +17,7 @@ import Settings from "./pages/Settings";
 import Staff from "./pages/Staff";
 import Tasks from "./pages/Tasks";
 import Receipt from "./pages/Receipt";
+import RxView from "./pages/RxView";
 import Tv from "./pages/Tv";
 
 function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
@@ -58,6 +59,7 @@ export default function App() {
       <Route path="/change-password" element={<ChangePassword />} />
       <Route path="/tv" element={<Tv />} />
       <Route path="/receipt/:id" element={<Receipt />} />
+      <Route path="/rx/:id" element={<RxView />} />
       <Route path="/" element={<Home />} />
       <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />
       <Route path="/desk" element={<Guard perm="frontdesk.manage"><Desk /></Guard>} />

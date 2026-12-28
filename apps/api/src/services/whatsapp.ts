@@ -121,6 +121,12 @@ export const TEMPLATES = {
       "आज DSP Neuro Center, हल्द्वानी में आपकी बुकिंग है।\n\nसमय: {{1}}\nटोकन नंबर: {{2}}\n\nकृपया समय पर क्लिनिक पहुँचें। धन्यवाद।",
     example: ["शाम 4:15", "OPD-02"],
   },
+  prescription_ready: {
+    name: "dsp_prescription_ready",
+    body:
+      "DSP Neuro Center, हल्द्वानी से आपका पर्चा (प्रिस्क्रिप्शन) तैयार है।\n\nतारीख: {{1}}\nपर्चा देखने और डाउनलोड करने के लिए: {{2}}\n\nदवा डॉक्टर के बताए अनुसार ही लें। कोई सवाल हो तो क्लिनिक पर कॉल करें।",
+    example: ["सोमवार, 12 जनवरी", "https://dspneurocenter.in/rx?id=rx_abc&t=xyz"],
+  },
   turn_soon: {
     name: "dsp_turn_soon",
     body:

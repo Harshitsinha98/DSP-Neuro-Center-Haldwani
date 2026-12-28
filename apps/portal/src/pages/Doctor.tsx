@@ -1,9 +1,10 @@
-import { BUZZ_PRESETS, DEPARTMENTS, ORDERABLE, STAGE_LABELS, addDays, formatDateLong, formatTime12, istNow, type Department } from "@dsp/shared";
-import { ArrowUp, ArrowDown, BellRinging, CaretDown, Check, Clock, FileText, Flask, Heartbeat, Note, Pill, Stethoscope, User } from "@phosphor-icons/react";
+import { BUZZ_PRESETS, DEPARTMENTS, ORDERABLE, STAGE_LABELS, formatDateLong, formatTime12, istNow, type Department } from "@dsp/shared";
+import { ArrowUp, ArrowDown, BellRinging, CaretDown, Check, Clock, FileText, Flask, Heartbeat, Note, Pill, Prescription, SealCheck, Stethoscope, User } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Lightbox, Thumbs, Uploader, istDateOf, type Attachment, type Vitals } from "../components/records";
+import { RxEditor, useRxEditor } from "../components/RxEditor";
 import Timeline from "../components/Timeline";
 import { Empty, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, post, type Appointment } from "../lib/api";
@@ -214,11 +215,31 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
   const [viewer, setViewer] = useState<Attachment | null>(null);
   const [orders, setOrders] = useState<Partial<Record<Department, string>>>({});
   const [note, setNote] = useState("");
-  const [diagnosis, setDiagnosis] = useState("");
-  const [followup, setFollowup] = useState<string | null>(null);
   const [returnToMe, setReturnToMe] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"rx" | "record">(preview ? "record" : "rx");
   const today = istNow().date;
+  const ed = useRxEditor(visit.id);
+  const rx = ed.data;
+
+  // Tests written on the pad for an in-house department go to that department;
+  // medicines go to the pharmacy. The doctor can still untick any of them.
+  const rxOrderKey = rx ? JSON.stringify([rx.investigations.map((t) => [t.department, t.name]), rx.medicines.length > 0, rx.pharmacy]) : "";
+  useEffect(() => {
+    if (!rx) return;
+    setOrders((o) => {
+      const next = { ...o };
+      const byDept = new Map<Department, string[]>();
+      for (const t of rx.investigations) {
+        const d = t.department as Department | null;
+        if (d) byDept.set(d, [...(byDept.get(d) ?? []), t.name]);
+      }
+      for (const [d, names] of byDept) next[d] = names.join(", ");
+      if (rx.medicines.length && rx.pharmacy && !("pharmacy" in next)) next.pharmacy = "As per prescription";
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rxOrderKey]);
 
   const p = prof.data;
   const past = useMemo(() => (p ? p.appointments.filter((a) => a.id !== visit.id && a.status === "completed") : []), [p, visit.id]);
@@ -236,11 +257,13 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
   async function finish() {
     setBusy(true);
     try {
+      if (ed.needsSign) await ed.sign();
+      else if (ed.save === "dirty") await ed.flush();
       const r = await post<{ next: string }>(`/visits/${visit.id}/finish`, {
         orders: Object.entries(orders).map(([department, instructions]) => ({ department, instructions: instructions || undefined })),
         noteForReception: note || undefined,
-        diagnosis: diagnosis || undefined,
-        followupDate: followup,
+        diagnosis: rx?.diagnosis || undefined,
+        followupDate: rx?.followupDate ?? null,
         returnToDoctor: returnToMe,
       });
       toast(r.next === "tests" ? "Sent to the departments" : r.next === "pharmacy" ? "Sent to the pharmacy" : "Consultation finished");
@@ -298,8 +321,27 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
         )}
       </motion.div>
 
-      <div className="grid gap-5 2xl:grid-cols-[1fr_24rem]">
+      <div className="no-print flex gap-1 rounded-2xl bg-paper-2 p-1" role="tablist">
+        {(
+          [
+            ["rx", "Prescription", Prescription],
+            ["record", "Vitals, reports & history", FileText],
+          ] as const
+        ).map(([k, label, Icon]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${tab === k ? "bg-card shadow-sm" : "text-muted hover:text-ink"}`}>
+            <Icon size={17} weight={tab === k ? "fill" : "regular"} className={tab === k ? "text-ember" : ""} />
+            {label}
+            {k === "rx" && ed.status === "final" && !ed.needsSign && <SealCheck size={15} weight="fill" className="text-sage" />}
+          </button>
+        ))}
+      </div>
+
+      <div className={`grid gap-5 ${tab === "rx" ? "2xl:grid-cols-[1fr_20rem]" : "2xl:grid-cols-[1fr_24rem]"}`}>
         <div className="min-w-0 space-y-5">
+          {tab === "rx" ? (
+            <RxEditor ed={ed} toast={toast} onSigned={() => prof.reload()} />
+          ) : (
+          <>
           {/* Vitals */}
           <section className="card p-5">
             <div className="flex items-center justify-between">
@@ -385,6 +427,8 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
               Open full record
             </Link>
           </section>
+          </>
+          )}
         </div>
 
         {/* Orders */}
@@ -406,7 +450,7 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
           ) : (
             <div className="card p-5">
               <h3 className="display text-2xl">Send patient to</h3>
-              <p className="mt-1 text-sm text-muted">Write the prescription on paper as usual. Choose where the file goes next.</p>
+              <p className="mt-1 text-sm text-muted">Tests and medicines on the prescription are picked here. The prescription goes with the patient to every department.</p>
               <div className="mt-4 grid grid-cols-2 gap-2">
                 {ORDERABLE.map((d) => {
                   const on = d in orders;
@@ -451,25 +495,11 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
                 </span>
                 <textarea className="input min-h-20" placeholder="e.g. Book follow-up after 2 weeks, give physio for 10 days" value={note} onChange={(e) => setNote(e.target.value)} />
               </label>
-              <label className="mt-3 block">
-                <span className="label">Diagnosis (optional, for the record)</span>
-                <input className="input" value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} />
-              </label>
-              <div className="mt-3">
-                <span className="label">Follow-up</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {[7, 15, 30].map((d) => {
-                    const date = addDays(today, d);
-                    return (
-                      <button key={d} type="button" className={`btn btn-sm ${followup === date ? "btn-primary" : "btn-ghost"}`} onClick={() => setFollowup(followup === date ? null : date)}>
-                        {d} days
-                      </button>
-                    );
-                  })}
-                  <input type="date" className="input num !min-h-9 !w-auto !py-1 text-sm" value={followup ?? ""} onChange={(e) => setFollowup(e.target.value || null)} />
-                </div>
-                {followup && <p className="mt-1 text-xs text-faint">WhatsApp reminder goes a day before {formatDateLong(followup, "en")}.</p>}
+              <div className={`mt-4 flex items-center gap-2 rounded-2xl px-3 py-2.5 text-sm ${ed.isEmpty ? "bg-paper-2 text-muted" : ed.needsSign ? "bg-amber-soft text-amber" : "bg-sage-soft text-sage"}`}>
+                <Prescription size={18} weight="fill" />
+                {ed.isEmpty ? "No prescription written" : ed.needsSign ? `Prescription will be signed${ed.sendWhatsApp ? ", sent on WhatsApp" : ""}${ed.printAtReception ? " and printed" : ""}` : `Prescription ${ed.number} signed`}
               </div>
+              {rx?.followupDate && <p className="mt-2 text-xs text-faint">Follow-up {formatDateLong(rx.followupDate, "en")}. WhatsApp reminder goes a day before.</p>}
 
               <button type="button" disabled={busy} onClick={finish} className="btn btn-ember mt-5 h-14 w-full text-base">
                 {busy ? "Saving…" : Object.keys(orders).length ? `Finish & send to ${Object.keys(orders).length} department${Object.keys(orders).length > 1 ? "s" : ""}` : "Finish consultation"}

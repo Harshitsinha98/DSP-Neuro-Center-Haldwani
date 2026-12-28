@@ -2,7 +2,9 @@
 @import "@fontsource-variable/instrument-sans/index.css";
 @import "@fontsource/mukta/devanagari-400.css";
 @import "@fontsource/mukta/devanagari-600.css";
+@import "@fontsource/tiro-devanagari-hindi/devanagari-400.css";
 @import "tailwindcss";
+@source "../../../packages/ui/src";
 
 @theme {
   --color-paper: #f7f4ee;
@@ -210,4 +212,27 @@
 }
 @media (min-width: 1024px) and (max-width: 1279px) {
   .desk-lane { max-height: calc((100dvh - 15rem) / 2); }
+}
+
+@layer components {
+/* Writing on the prescription pad: no boxes, just a faint rule under each line. */
+.rx-in {
+  display: block;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed transparent;
+  padding: 0.05em 0.15em;
+  border-radius: 0.2em;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  outline: none;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.rx-in:hover { border-bottom-color: #d5dae5; }
+.rx-in:focus { border-bottom-color: #2b3f6c; background: #f3f5fa; }
+.rx-in::placeholder { color: #b3bac8; }
+.rx-add { border-bottom-color: #d5dae5; }
 }

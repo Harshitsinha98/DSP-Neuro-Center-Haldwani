@@ -145,6 +145,29 @@ Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`).
    *My booking* also offers mobile number + WhatsApp code; the patient stays signed in for 30 days and sees all bookings on that number.
 5. **Calendar:** the ticket page has *Add to calendar* (.ics with a 2-hour alarm).
 
+## 4d. Online OPD fee (Razorpay)
+
+1. Create a Razorpay account for the clinic (razorpay.com → Sign up) and finish KYC (PAN, bank account, clinic address proof). Payments settle to that bank account.
+2. Dashboard → Account & Settings → API Keys → Generate **Live** key. Copy the Key ID (`rzp_live_…`) and Key Secret.
+3. Dashboard → Account & Settings → Webhooks → Add:
+   - URL: `https://<website domain>/api/razorpay/webhook` (now `https://dsp-website-ds4.pages.dev/api/razorpay/webhook`)
+   - Secret: any long random string
+   - Events: `payment.captured`, `order.paid`, `payment.failed`
+4. Set the worker secrets:
+   ```
+   cd apps/api
+   npx wrangler secret put RAZORPAY_KEY_ID
+   npx wrangler secret put RAZORPAY_KEY_SECRET
+   npx wrangler secret put RAZORPAY_WEBHOOK_SECRET
+   ```
+5. Portal → Settings → Services & fees: set the consultation fee, then turn on **Online OPD fee payment**.
+
+Only consultations with a fee are payable online; follow-ups and tests are not. A paid booking is confirmed automatically. If a paid booking is cancelled the payment shows as **Refund due** in Reports → Collections, where an admin can refund it. At checkout the bill subtracts the online amount.
+
+## 4e. Digital prescription
+
+The doctor writes on the pad in Doctor console → Prescription. **Sign prescription** numbers it (`RX/26-27/0001`), saves it to the patient's file, sends the WhatsApp template `dsp_prescription_ready` (submit it in Settings → WhatsApp) and, if chosen, pops a **Print** card at reception. Pharmacy and test departments see it on their task. The letterhead text is in Settings → Prescription pad.
+
 ## 5. Things still to confirm with the clinic
 
 - Which timing is correct: letterhead (10–2, 4–6) or the infographic (10–7)? The site uses the letterhead; staff can change it in *Settings → Timings*.

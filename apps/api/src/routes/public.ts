@@ -8,6 +8,10 @@ import { ApiError, clientIp, readJson } from "../lib/http";
 import { createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
 import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
+import { markPaid, paidOnline, payableOnline } from "../services/payments";
+import { checkoutSignatureOk, createOrder, fetchPaymentMethod, razorpayReady, webhookSignatureOk } from "../services/razorpay";
+import { newId } from "../lib/crypto";
+import { rxDocument } from "./prescriptions";
 import { loadDay, queueForAppointment } from "../services/queue";
 import { DEPARTMENTS, type Department } from "@dsp/shared";
 
@@ -50,6 +54,7 @@ publicRoutes.get("/config", async (c) => {
     schedule: s.schedule,
     bookingWindowDays: s.slot_rules.bookingWindowDays,
     closures,
+    onlinePayment: s.display.onlinePayment && razorpayReady(c.env) ? { keyId: c.env.RAZORPAY_KEY_ID } : null,
     whatsappVerification: s.whatsapp.connected ? { phone: (s.whatsapp.displayPhone ?? "").replace(/\D/g, "") } : null,
     services: services.map((svc) => publicService(svc, s.display.showFees)),
   });
@@ -126,8 +131,15 @@ function verificationLink(phone: string, code: string) {
   return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 }
 
-function bookingView(a: AppointmentView) {
+async function payInfo(env: AppEnv["Bindings"], a: AppointmentView) {
+  const paid = await paidOnline(env.DB, a.id);
+  const due = paid ? null : await payableOnline(env, a);
+  return { paid, due };
+}
+
+function bookingView(a: AppointmentView, pay?: { paid: number; due: number | null; refundDue?: number }) {
   return {
+    payment: pay ?? null,
     code: a.code,
     status: a.status,
     verified: Boolean(a.verified_at),
@@ -197,7 +209,7 @@ publicRoutes.post("/bookings", async (c) => {
   }
   return c.json(
     {
-      booking: bookingView(appt),
+      booking: bookingView(appt, await payInfo(c.env, appt)),
       manageUrl: `${c.env.PUBLIC_SITE_URL}/booking?code=${appt.code}&t=${appt.manage_token}`,
       verify: wa ? { whatsappUrl: verificationLink(wa.displayPhone.replace(/\D/g, ""), appt.code) } : null,
       autoConfirm,
@@ -217,7 +229,7 @@ publicRoutes.get("/bookings/:code", async (c) => {
   const appt = await loadManaged(c, c.req.param("code"), c.req.query("t") ?? "");
   const wa = appt.verified_at ? null : await activeWhatsApp(c.env).catch(() => null);
   c.header("Cache-Control", "no-store");
-  return c.json({ booking: bookingView(appt), verify: wa ? { whatsappUrl: verificationLink(wa.displayPhone.replace(/\D/g, ""), appt.code) } : null });
+  return c.json({ booking: bookingView(appt, await payInfo(c.env, appt)), verify: wa ? { whatsappUrl: verificationLink(wa.displayPhone.replace(/\D/g, ""), appt.code) } : null });
 });
 
 publicRoutes.post("/bookings/:code/cancel", async (c) => {
@@ -230,8 +242,10 @@ publicRoutes.post("/bookings/:code/cancel", async (c) => {
     auditStmt(c.env.DB, null, "cancel", "appointment", appt.id, { by: "patient" }),
   ]);
   await cancelAppointmentNotifications(c.env.DB, appt.id);
+  await c.env.DB.prepare("UPDATE payments SET status = 'refund_due', updated_at = ? WHERE appointment_id = ? AND status = 'paid'").bind(ts, appt.id).run();
   await notifyChange(c.env, c.executionCtx, "booking_cancelled", appt);
-  return c.json({ booking: bookingView(await getAppointment(c.env.DB, appt.id)) });
+  const refund = await c.env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM payments WHERE appointment_id = ? AND status = 'refund_due'").bind(appt.id).first<{ n: number }>();
+  return c.json({ booking: bookingView(await getAppointment(c.env.DB, appt.id), { paid: 0, due: null, refundDue: refund?.n ?? 0 }) });
 });
 
 publicRoutes.post("/bookings/:code/reschedule", async (c) => {
@@ -266,7 +280,7 @@ publicRoutes.post("/bookings/:code/reschedule", async (c) => {
   const moved = await getAppointment(db, appt.id);
   await scheduleAppointmentReminders(db, moved);
   await notifyChange(c.env, c.executionCtx, "booking_rescheduled", moved);
-  return c.json({ booking: bookingView(moved) });
+  return c.json({ booking: bookingView(moved, await payInfo(c.env, moved)) });
 });
 
 /** Live position in today's queue for the patient's own booking. */
@@ -311,4 +325,68 @@ publicRoutes.get("/tv", async (c) => {
     waiting: ready.length + preparing.length,
     departments: Object.entries(byDept).map(([d, tokens]) => ({ en: DEPARTMENTS[d as Department]?.en ?? d, hi: DEPARTMENTS[d as Department]?.hi ?? d, tokens })),
   });
+});
+
+// ─── Online OPD fee (Razorpay) ─────────────────────────────────────────────
+
+publicRoutes.post("/bookings/:code/pay", async (c) => {
+  const body = await readJson(c, z.object({ t: z.string().min(10) }));
+  const db = c.env.DB;
+  if (!(await hitRateLimit(db, `pay:ip:${clientIp(c)}`, 20, 60))) throw new ApiError(429, "Too many tries. Please wait.");
+  const appt = await loadManaged(c, c.req.param("code"), body.t);
+  if (await paidOnline(db, appt.id)) throw new ApiError(409, "Already paid");
+  const amount = await payableOnline(c.env, appt);
+  if (!amount) throw new ApiError(409, "Online payment is not available for this booking");
+  const order = await createOrder(c.env, amount, appt.code, { appointment_id: appt.id, token: tokenLabel(appt) });
+  const ts = nowIso();
+  await db
+    .prepare("INSERT INTO payments (id, appointment_id, patient_id, order_id, amount, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'created', ?, ?)")
+    .bind(newId("pay"), appt.id, appt.patient_id, order.id, amount, ts, ts)
+    .run();
+  return c.json({
+    keyId: c.env.RAZORPAY_KEY_ID,
+    orderId: order.id,
+    amount: amount * 100,
+    description: `${appt.service_name_en} · ${tokenLabel(appt)}`,
+    prefill: { name: appt.patient_name, contact: `+${appt.patient_phone}` },
+  });
+});
+
+publicRoutes.post("/bookings/:code/pay/verify", async (c) => {
+  const body = await readJson(c, z.object({ t: z.string().min(10), orderId: z.string().min(5), paymentId: z.string().min(5), signature: z.string().min(10) }));
+  const appt = await loadManaged(c, c.req.param("code"), body.t);
+  const row = await c.env.DB.prepare("SELECT appointment_id FROM payments WHERE order_id = ?").bind(body.orderId).first<{ appointment_id: string }>();
+  if (!row || row.appointment_id !== appt.id) throw new ApiError(404, "Payment not found");
+  if (!(await checkoutSignatureOk(c.env, body.orderId, body.paymentId, body.signature))) throw new ApiError(400, "Payment could not be verified");
+  await markPaid(c.env.DB, body.orderId, body.paymentId, await fetchPaymentMethod(c.env, body.paymentId));
+  await auditStmt(c.env.DB, null, "paid_online", "appointment", appt.id, { orderId: body.orderId, paymentId: body.paymentId }).run();
+  const fresh = await getAppointment(c.env.DB, appt.id);
+  return c.json({ booking: bookingView(fresh, await payInfo(c.env, fresh)) });
+});
+
+/** Razorpay → us. Confirms payments even if the patient closed the page before the callback. */
+export const razorpayWebhook = new Hono<AppEnv>();
+razorpayWebhook.post("/", async (c) => {
+  const raw = await c.req.arrayBuffer();
+  if (!(await webhookSignatureOk(c.env, raw, c.req.header("X-Razorpay-Signature") ?? ""))) return c.text("Bad signature", 401);
+  const evt = JSON.parse(new TextDecoder().decode(raw)) as any;
+  const p = evt?.payload?.payment?.entity;
+  if (p?.order_id && (evt.event === "payment.captured" || evt.event === "order.paid")) {
+    await markPaid(c.env.DB, String(p.order_id), String(p.id), p.method ?? null);
+  } else if (p?.order_id && evt.event === "payment.failed") {
+    await c.env.DB.prepare("UPDATE payments SET status = 'failed', updated_at = ? WHERE order_id = ? AND status = 'created'").bind(nowIso(), String(p.order_id)).run();
+  }
+  return c.text("ok");
+});
+
+/** Patient's own copy of a signed prescription (link sent on WhatsApp). */
+publicRoutes.get("/prescriptions/:id", async (c) => {
+  const db = c.env.DB;
+  const rx = await db.prepare("SELECT * FROM prescriptions WHERE id = ?").bind(c.req.param("id")).first<any>();
+  const enc = new TextEncoder();
+  const t = c.req.query("t") ?? "";
+  if (!rx || rx.status !== "final" || !timingSafeEqual(enc.encode(rx.share_token), enc.encode(t))) throw new ApiError(404, "Prescription not found");
+  const doc = await rxDocument(db, rx, await getAppointment(db, rx.appointment_id));
+  c.header("Cache-Control", "no-store");
+  return c.json({ rx: { ...doc, patient: { ...doc.patient, phone: undefined } } });
 });

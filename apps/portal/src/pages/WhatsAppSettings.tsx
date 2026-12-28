@@ -69,6 +69,7 @@ const KIND_LABEL: Record<string, string> = {
   followup_due: "Follow-up reminder",
   followup_missed: "Missed follow-up",
   validity_ending: "Validity ending",
+  prescription_ready: "Prescription sent",
 };
 
 /**
@@ -375,6 +376,7 @@ const KIND_TITLE: Record<string, string> = {
   followup_due: "Follow-up reminder",
   followup_missed: "Missed follow-up",
   validity_ending: "Validity ending",
+  prescription_ready: "Prescription sent",
   login_otp: "Patient login code",
 };
 
