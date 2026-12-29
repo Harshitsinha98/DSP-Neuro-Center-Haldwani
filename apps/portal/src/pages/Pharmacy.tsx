@@ -160,8 +160,15 @@ function Stock() {
                     {i.schedule && <span className="chip ml-1.5 bg-ember-soft text-ember-deep">Sch {i.schedule}</span>}
                   </td>
                   <td className="px-3 py-2.5 text-muted">{i.generic}</td>
-                  <td className={`px-3 py-2.5 font-semibold ${i.stock <= i.reorderLevel ? "text-ember-deep" : ""}`}>
-                    {i.stock} {i.unit}
+                  <td className="px-3 py-2.5">
+                    <button type="button" onClick={() => setDetail(i.id)} className={`font-semibold whitespace-nowrap hover:underline ${i.stock <= i.reorderLevel ? "text-ember-deep" : ""}`} title="Batches and add stock">
+                      {i.stock} {i.unit}
+                    </button>
+                    {i.stock === 0 && (
+                      <button type="button" onClick={() => setDetail(i.id)} className="block text-xs font-semibold text-sky hover:underline">
+                        + Add stock
+                      </button>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-muted">{i.reorderLevel || "—"}</td>
                   <td className={`px-3 py-2.5 ${i.nextExpiry && monthsLeft(i.nextExpiry) <= 3 ? "font-semibold text-amber" : ""}`}>{fmtExp(i.nextExpiry)}</td>
@@ -279,6 +286,7 @@ function ItemSheet({ item, onClose, onSaved }: { item: PhItem | null; onClose: (
         <div className="sm:col-span-2 sm:pt-6">
           <Toggle checked={f.active} onChange={(v) => set("active", v)} label="In use" />
         </div>
+        <p className="text-xs text-faint sm:col-span-6">Stock is not entered here. After saving, click the stock number to add stock, or use Purchase entry for a distributor bill.</p>
         <button type="submit" className="btn btn-primary sm:col-span-6">
           Save medicine
         </button>
@@ -291,6 +299,7 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
   const d = useAsync(() => get<{ item: PhItem; batches: { id: string; batch: string; expiry: string; qty: number; mrp_unit: number; cost_unit: number }[]; moves: { id: number; at: string; qty: number; kind: string; note: string | null; user_name: string | null }[] }>(`/pharmacy/items/${id}`), [id]);
   const [adj, setAdj] = useState<{ batchId: string; qty: string; kind: "adjust" | "expired"; note: string } | null>(null);
+  const [add, setAdd] = useState({ batch: "", expiry: "", qty: "", mrpPack: "", costPack: "" });
   return (
     <Sheet open onClose={onClose} title={d.data ? `${d.data.item.name} ${d.data.item.strength}` : "Medicine"} wide>
       {!d.data ? (
@@ -315,6 +324,44 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
               ))}
               {d.data.batches.length === 0 && <li className="px-4 py-3 text-sm text-faint">Out of stock</li>}
             </ul>
+          </div>
+          <div className="rounded-2xl bg-sky-soft/60 p-4">
+            <p className="font-semibold">Add stock</p>
+            <p className="mb-3 text-xs text-muted">Opening stock or stock found on counting. For a distributor bill use Purchase entry.</p>
+            <div className="grid gap-2 sm:grid-cols-5">
+              <Field label="Batch">
+                <input className="input" value={add.batch} onChange={(e) => setAdd({ ...add, batch: e.target.value.toUpperCase() })} />
+              </Field>
+              <Field label="Expiry">
+                <input type="month" className="input num" value={add.expiry} onChange={(e) => setAdd({ ...add, expiry: e.target.value })} />
+              </Field>
+              <Field label={`Qty (${d.data.item.unit})`}>
+                <input className="input num" inputMode="numeric" value={add.qty} onChange={(e) => setAdd({ ...add, qty: e.target.value.replace(/\D/g, "") })} />
+              </Field>
+              <Field label="MRP / pack ₹">
+                <input className="input num" inputMode="decimal" placeholder={d.data.item.mrp ? String(d.data.item.mrp) : ""} value={add.mrpPack} onChange={(e) => setAdd({ ...add, mrpPack: e.target.value.replace(/[^\d.]/g, "") })} />
+              </Field>
+              <Field label="Cost / pack ₹">
+                <input className="input num" inputMode="decimal" value={add.costPack} onChange={(e) => setAdd({ ...add, costPack: e.target.value.replace(/[^\d.]/g, "") })} />
+              </Field>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary mt-3 w-full"
+              disabled={!add.batch || !add.expiry || !Number(add.qty) || !(Number(add.mrpPack) || d.data.item.mrp)}
+              onClick={async () => {
+                try {
+                  await post(`/pharmacy/items/${id}/stock`, { batch: add.batch, expiry: add.expiry, qty: Number(add.qty), mrpPack: Number(add.mrpPack) || d.data!.item.mrp, costPack: Number(add.costPack) || 0 });
+                  toast(`${add.qty} ${d.data!.item.unit} added`);
+                  setAdd({ batch: "", expiry: "", qty: "", mrpPack: "", costPack: "" });
+                  d.reload();
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                }
+              }}
+            >
+              Add to stock
+            </button>
           </div>
           {adj && (
             <div className="grid gap-2 rounded-2xl bg-paper-2 p-4 sm:grid-cols-4">

@@ -189,6 +189,43 @@ pharmacyRoutes.get("/items/:id", manage, async (c) => {
   return c.json({ item: itemView(item), batches, moves });
 });
 
+/** Add stock to one medicine without a supplier bill (opening stock, stock found on counting). */
+pharmacyRoutes.post("/items/:id/stock", manage, async (c) => {
+  const body = await readJson(
+    c,
+    z.object({
+      batch: z.string().trim().min(1).max(30),
+      expiry: month,
+      qty: z.number().int().min(1).max(1_000_000), // units
+      mrpPack: z.number().min(0.01).max(1_000_000),
+      costPack: z.number().min(0).max(1_000_000).default(0),
+      note: z.string().trim().max(200).optional(),
+    }),
+  );
+  const db = c.env.DB;
+  const me = c.get("user");
+  const item = await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(c.req.param("id")).first<ItemRow>();
+  if (!item) throw new ApiError(404, "Medicine not found");
+  const ts = nowIso();
+  const mrpUnit = r2(body.mrpPack / item.pack_size);
+  const existing = await db
+    .prepare("SELECT id FROM pharmacy_batches WHERE item_id = ? AND batch = ? AND expiry = ? AND abs(mrp_unit - ?) < 0.005")
+    .bind(item.id, body.batch, body.expiry, mrpUnit)
+    .first<{ id: string }>();
+  const bid = existing?.id ?? newId("bat");
+  await db.batch([
+    existing
+      ? db.prepare("UPDATE pharmacy_batches SET qty = qty + ? WHERE id = ?").bind(body.qty, bid)
+      : db
+          .prepare("INSERT INTO pharmacy_batches (id, item_id, batch, expiry, mrp_unit, cost_unit, gst_rate, qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(bid, item.id, body.batch, body.expiry, mrpUnit, r2(body.costPack / item.pack_size), item.gst_rate, body.qty, ts),
+    db.prepare("INSERT INTO pharmacy_moves (at, item_id, batch_id, qty, kind, note, user_id) VALUES (?, ?, ?, ?, 'opening', ?, ?)").bind(ts, item.id, bid, body.qty, body.note || "Opening stock", me.id),
+    db.prepare("UPDATE pharmacy_items SET mrp = ?, updated_at = ? WHERE id = ?").bind(body.mrpPack, ts, item.id),
+    auditStmt(db, me.id, "stock_add", "pharmacy", bid, { item: item.name, qty: body.qty }),
+  ]);
+  return c.json({ ok: true, batchId: bid }, 201);
+});
+
 /**
  * Bulk import from a spreadsheet (CSV parsed in the browser). Creates missing
  * medicines and, when batch/expiry/qty are given, opening stock.
@@ -218,6 +255,10 @@ pharmacyRoutes.post("/import", manage, async (c) => {
   const ts = nowIso();
   for (const r of body.rows) {
     let item = await db.prepare("SELECT * FROM pharmacy_items WHERE lower(name) = lower(?) AND lower(strength) = lower(?)").bind(r.name, r.strength).first<ItemRow>();
+    if (item && (r.mrp != null || r.unit !== item.unit)) {
+      // Importing the same list again fills in MRP and the counting unit.
+      await db.prepare("UPDATE pharmacy_items SET mrp = COALESCE(?, mrp), unit = ?, updated_at = ? WHERE id = ?").bind(r.mrp, r.unit || item.unit, ts, item.id).run();
+    }
     if (!item) {
       const id = newId("itm");
       await db

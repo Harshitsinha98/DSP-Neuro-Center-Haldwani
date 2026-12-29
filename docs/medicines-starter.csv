@@ -1,62 +1,62 @@
 Name,Salt,Strength,Form,Pack,HSN,GST,MRP,Company,Schedule,Reorder,Batch,Expiry,Qty,Rate
-Pregabid 75,Pregabalin,75 mg,capsule,10,30049099,12,,Cipla,H,30,,,,
-Pregabid 150,Pregabalin,150 mg,capsule,10,30049099,12,,Cipla,H,20,,,,
-Pregabid NT,Pregabalin + Nortriptyline,75 mg + 10 mg,tablet,10,30049099,12,,Cipla,H,20,,,,
-Pregalin M 75,Pregabalin + Methylcobalamin,75 mg + 750 mcg,capsule,10,30049099,12,,Torrent,H,30,,,,
-Maxgalin 75,Pregabalin,75 mg,capsule,10,30049099,12,,Sun Pharma,H,20,,,,
-Lyrica 75,Pregabalin,75 mg,capsule,14,30049099,12,,Viatris,H,14,,,,
-Gabapin 300,Gabapentin,300 mg,tablet,10,30049099,12,,Intas,H,20,,,,
-Gabapin NT,Gabapentin + Nortriptyline,100 mg + 10 mg,tablet,10,30049099,12,,Intas,H,30,,,,
-Duzela 20,Duloxetine,20 mg,capsule,10,30049099,12,,Sun Pharma,H,20,,,,
-Tryptomer 10,Amitriptyline,10 mg,tablet,10,30049099,12,,Merind,H,20,,,,
-Nurokind OD,Methylcobalamin,1500 mcg,capsule,10,30049099,12,,Mankind,,30,,,,
-Neurobion Forte,Vitamin B complex with B12,,tablet,30,30049099,12,,P&G Health,,30,,,,
-Etoshine 90,Etoricoxib,90 mg,tablet,10,30049099,12,,Sun Pharma,H,30,,,,
-Etoshine 60,Etoricoxib,60 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Nucoxia 90,Etoricoxib,90 mg,tablet,10,30049099,12,,Zydus,H,20,,,,
-Zerodol-P,Aceclofenac + Paracetamol,100 mg + 325 mg,tablet,10,30049099,12,,Ipca,H,30,,,,
-Zerodol-TH 4,Aceclofenac + Thiocolchicoside,100 mg + 4 mg,tablet,10,30049099,12,,Ipca,H,30,,,,
-Hifenac-P,Aceclofenac + Paracetamol,100 mg + 325 mg,tablet,10,30049099,12,,Intas,H,20,,,,
-Dolo 650,Paracetamol,650 mg,tablet,15,30049099,12,,Micro Labs,,45,,,,
-Ultracet,Tramadol + Paracetamol,37.5 mg + 325 mg,tablet,10,30049099,12,,Janssen,H1,20,,,,
-Voveran 50,Diclofenac,50 mg,tablet,10,30049099,12,,Novartis,H,20,,,,
-Mobizox,Chlorzoxazone + Diclofenac + Paracetamol,250 mg + 50 mg + 325 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Naprosyn 500,Naproxen,500 mg,tablet,15,30049099,12,,RPG Life Sciences,H,15,,,,
-Myoril 4,Thiocolchicoside,4 mg,capsule,10,30049099,12,,Sun Pharma,H,20,,,,
-Tizan 2,Tizanidine,2 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Liofen 10,Baclofen,10 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Pan 40,Pantoprazole,40 mg,tablet,15,30049099,12,,Alkem,H,45,,,,
-Pan-D,Pantoprazole + Domperidone,40 mg + 30 mg,capsule,15,30049099,12,,Alkem,H,30,,,,
-Razo 20,Rabeprazole,20 mg,tablet,15,30049099,12,,Dr. Reddy's,H,30,,,,
-Omez 20,Omeprazole,20 mg,capsule,20,30049099,12,,Dr. Reddy's,H,20,,,,
-Ondem 4,Ondansetron,4 mg,tablet,10,30049099,12,,Alkem,H,10,,,,
-Domstal 10,Domperidone,10 mg,tablet,10,30049099,12,,Torrent,H,10,,,,
-Shelcal 500,Calcium carbonate + Vitamin D3,500 mg + 250 IU,tablet,15,30049099,12,,Torrent,,30,,,,
-Uprise-D3 60K,Cholecalciferol,60000 IU,capsule,4,30049099,12,,Alkem,,8,,,,
-Calcirol,Cholecalciferol granules,60000 IU,powder,1,30049099,12,,Zydus,,5,,,,
-Levipil 500,Levetiracetam,500 mg,tablet,10,30049099,12,,Sun Pharma,H,40,,,,
-Levipil 250,Levetiracetam,250 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Encorate Chrono 500,Sodium valproate + Valproic acid (CR),500 mg,tablet,10,30049099,12,,Sun Pharma,H,30,,,,
-Valparin 200,Sodium valproate,200 mg,tablet,10,30049099,12,,Sanofi,H,20,,,,
-Tegretol 200,Carbamazepine,200 mg,tablet,10,30049099,12,,Novartis,H,20,,,,
-Oxetol 300,Oxcarbazepine,300 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Eptoin 100,Phenytoin,100 mg,tablet,10,30049099,12,,Abbott,H,20,,,,
-Lacosam 50,Lacosamide,50 mg,tablet,10,30049099,12,,Sun Pharma,H,10,,,,
-Frisium 10,Clobazam,10 mg,tablet,10,30049099,12,,Sanofi,H,10,,,,
-Topamac 25,Topiramate,25 mg,tablet,10,30049099,12,,Sun Pharma,H,10,,,,
-Sibelium 10,Flunarizine,10 mg,tablet,10,30049099,12,,Janssen,H,20,,,,
-Ciplar 40,Propranolol,40 mg,tablet,15,30049099,12,,Cipla,H,15,,,,
-Vertin 16,Betahistine,16 mg,tablet,15,30049099,12,,Abbott,H,15,,,,
-Stugeron 25,Cinnarizine,25 mg,tablet,10,30049099,12,,Janssen,H,10,,,,
-Stemetil MD 5,Prochlorperazine,5 mg,tablet,10,30049099,12,,Abbott,H,10,,,,
-Strocit 500,Citicoline,500 mg,tablet,10,30049099,12,,Sun Pharma,H,10,,,,
-Nootropil 800,Piracetam,800 mg,tablet,10,30049099,12,,UCB,H,10,,,,
-Ecosprin 75,Aspirin,75 mg,tablet,14,30049099,12,,USV,,28,,,,
-Clopilet 75,Clopidogrel,75 mg,tablet,10,30049099,12,,Sun Pharma,H,20,,,,
-Atorva 20,Atorvastatin,20 mg,tablet,15,30049099,12,,Zydus,H,15,,,,
-Wysolone 10,Prednisolone,10 mg,tablet,15,30049099,12,,Pfizer,H,15,,,,
-Nexito 10,Escitalopram,10 mg,tablet,10,30049099,12,,Sun Pharma,H,10,,,,
-Zolfresh 10,Zolpidem,10 mg,tablet,10,30049099,12,,Abbott,H1,10,,,,
-Meloset 3,Melatonin,3 mg,tablet,10,30049099,12,,Aristo,,10,,,,
-Duphalac,Lactulose solution,10 g/15 ml (200 ml),syrup,1,30049099,12,,Abbott,,3,,,,
-Volini Gel,Diclofenac + Methyl salicylate + Menthol (30 g),,gel,1,30049099,12,,Sun Pharma,,5,,,,
+Pregabid 75,Pregabalin,75 mg,capsule,10,30049099,12,180,Cipla,H,30,PRE1791,12/27,100,109.29
+Pregabid 150,Pregabalin,150 mg,capsule,10,30049099,12,290,Cipla,H,20,PRE6991,06/28,50,176.07
+Pregabid NT,Pregabalin + Nortriptyline,75 mg + 10 mg,tablet,10,30049099,12,210,Cipla,H,20,PRE4517,08/27,120,127.5
+Pregalin M 75,Pregabalin + Methylcobalamin,75 mg + 750 mcg,capsule,10,30049099,12,195,Torrent,H,30,PRE7851,06/27,100,118.39
+Maxgalin 75,Pregabalin,75 mg,capsule,10,30049099,12,170,Sun Pharma,H,20,MAX7955,06/27,50,103.21
+Lyrica 75,Pregabalin,75 mg,capsule,14,30049099,12,420,Viatris,H,14,LYR3028,06/28,14,255.0
+Gabapin 300,Gabapentin,300 mg,tablet,10,30049099,12,245,Intas,H,20,GAB2013,09/28,120,148.75
+Gabapin NT,Gabapentin + Nortriptyline,100 mg + 10 mg,tablet,10,30049099,12,230,Intas,H,30,GAB1812,08/28,100,139.64
+Duzela 20,Duloxetine,20 mg,capsule,10,30049099,12,160,Sun Pharma,H,20,DUZ3181,09/27,120,97.14
+Tryptomer 10,Amitriptyline,10 mg,tablet,10,30049099,12,38,Merind,H,20,TRY9858,12/28,60,23.07
+Nurokind OD,Methylcobalamin,1500 mcg,capsule,10,30049099,12,145,Mankind,,30,NUR3961,06/28,80,88.04
+Neurobion Forte,Vitamin B complex with B12,,tablet,30,30049099,12,42,P&G Health,,30,NEU4078,02/27,150,25.5
+Etoshine 90,Etoricoxib,90 mg,tablet,10,30049099,12,115,Sun Pharma,H,30,ETO2028,12/27,120,69.82
+Etoshine 60,Etoricoxib,60 mg,tablet,10,30049099,12,92,Sun Pharma,H,20,ETO1976,03/27,120,55.86
+Nucoxia 90,Etoricoxib,90 mg,tablet,10,30049099,12,120,Zydus,H,20,NUC9711,08/27,100,72.86
+Zerodol-P,Aceclofenac + Paracetamol,100 mg + 325 mg,tablet,10,30049099,12,65,Ipca,H,30,ZER8424,03/28,100,39.46
+Zerodol-TH 4,Aceclofenac + Thiocolchicoside,100 mg + 4 mg,tablet,10,30049099,12,180,Ipca,H,30,ZER3945,12/28,60,109.29
+Hifenac-P,Aceclofenac + Paracetamol,100 mg + 325 mg,tablet,10,30049099,12,60,Intas,H,20,HIF5919,11/27,50,36.43
+Dolo 650,Paracetamol,650 mg,tablet,15,30049099,12,33,Micro Labs,,45,DOL8353,08/28,120,20.04
+Ultracet,Tramadol + Paracetamol,37.5 mg + 325 mg,tablet,10,30049099,12,205,Janssen,H1,20,ULT2199,12/28,10,124.46
+Voveran 50,Diclofenac,50 mg,tablet,10,30049099,12,32,Novartis,H,20,VOV3702,06/28,100,19.43
+Mobizox,Chlorzoxazone + Diclofenac + Paracetamol,250 mg + 50 mg + 325 mg,tablet,10,30049099,12,48,Sun Pharma,H,20,MOB7909,12/27,100,29.14
+Naprosyn 500,Naproxen,500 mg,tablet,15,30049099,12,110,RPG Life Sciences,H,15,NAP6140,06/28,75,66.79
+Myoril 4,Thiocolchicoside,4 mg,capsule,10,30049099,12,175,Sun Pharma,H,20,MYO9137,12/28,80,106.25
+Tizan 2,Tizanidine,2 mg,tablet,10,30049099,12,65,Sun Pharma,H,20,TIZ2533,08/28,50,39.46
+Liofen 10,Baclofen,10 mg,tablet,10,30049099,12,120,Sun Pharma,H,20,LIO1994,12/28,50,72.86
+Pan 40,Pantoprazole,40 mg,tablet,15,30049099,12,160,Alkem,H,45,PAN8301,11/28,120,97.14
+Pan-D,Pantoprazole + Domperidone,40 mg + 30 mg,capsule,15,30049099,12,215,Alkem,H,30,PAN6685,12/28,150,130.54
+Razo 20,Rabeprazole,20 mg,tablet,15,30049099,12,180,Dr. Reddy's,H,30,RAZ3753,06/28,120,109.29
+Omez 20,Omeprazole,20 mg,capsule,20,30049099,12,75,Dr. Reddy's,H,20,OME1965,08/27,200,45.54
+Ondem 4,Ondansetron,4 mg,tablet,10,30049099,12,45,Alkem,H,10,OND5056,09/28,60,27.32
+Domstal 10,Domperidone,10 mg,tablet,10,30049099,12,38,Torrent,H,10,DOM2320,03/28,100,23.07
+Shelcal 500,Calcium carbonate + Vitamin D3,500 mg + 250 IU,tablet,15,30049099,12,125,Torrent,,30,SHE5552,09/28,150,75.89
+Uprise-D3 60K,Cholecalciferol,60000 IU,capsule,4,30049099,12,125,Alkem,,8,UPR5561,09/28,48,75.89
+Calcirol,Cholecalciferol granules,60000 IU,powder,1,30049099,12,60,Zydus,,5,CAL7233,11/28,8,36.43
+Levipil 500,Levetiracetam,500 mg,tablet,10,30049099,12,210,Sun Pharma,H,40,LEV3887,09/27,50,127.5
+Levipil 250,Levetiracetam,250 mg,tablet,10,30049099,12,115,Sun Pharma,H,20,LEV1197,09/27,60,69.82
+Encorate Chrono 500,Sodium valproate + Valproic acid (CR),500 mg,tablet,10,30049099,12,120,Sun Pharma,H,30,ENC5304,03/28,60,72.86
+Valparin 200,Sodium valproate,200 mg,tablet,10,30049099,12,55,Sanofi,H,20,VAL7864,12/27,60,33.39
+Tegretol 200,Carbamazepine,200 mg,tablet,10,30049099,12,42,Novartis,H,20,TEG6220,08/28,120,25.5
+Oxetol 300,Oxcarbazepine,300 mg,tablet,10,30049099,12,140,Sun Pharma,H,20,OXE1884,09/28,120,85.0
+Eptoin 100,Phenytoin,100 mg,tablet,10,30049099,12,20,Abbott,H,20,EPT7428,03/28,120,12.14
+Lacosam 50,Lacosamide,50 mg,tablet,10,30049099,12,185,Sun Pharma,H,10,LAC7457,03/28,10,112.32
+Frisium 10,Clobazam,10 mg,tablet,10,30049099,12,115,Sanofi,H,10,FRI2019,06/28,100,69.82
+Topamac 25,Topiramate,25 mg,tablet,10,30049099,12,70,Sun Pharma,H,10,TOP8219,09/27,60,42.5
+Sibelium 10,Flunarizine,10 mg,tablet,10,30049099,12,95,Janssen,H,20,SIB1861,09/27,80,57.68
+Ciplar 40,Propranolol,40 mg,tablet,15,30049099,12,55,Cipla,H,15,CIP3478,06/27,180,33.39
+Vertin 16,Betahistine,16 mg,tablet,15,30049099,12,225,Abbott,H,15,VER6957,08/27,15,136.61
+Stugeron 25,Cinnarizine,25 mg,tablet,10,30049099,12,40,Janssen,H,10,STU1417,03/27,120,24.29
+Stemetil MD 5,Prochlorperazine,5 mg,tablet,10,30049099,12,75,Abbott,H,10,STE7164,06/27,120,45.54
+Strocit 500,Citicoline,500 mg,tablet,10,30049099,12,330,Sun Pharma,H,10,STR5132,09/28,10,200.36
+Nootropil 800,Piracetam,800 mg,tablet,10,30049099,12,190,UCB,H,10,NOO8768,12/28,80,115.36
+Ecosprin 75,Aspirin,75 mg,tablet,14,30049099,12,5,USV,,28,ECO8634,06/27,140,3.04
+Clopilet 75,Clopidogrel,75 mg,tablet,10,30049099,12,95,Sun Pharma,H,20,CLO2407,03/28,80,57.68
+Atorva 20,Atorvastatin,20 mg,tablet,15,30049099,12,175,Zydus,H,15,ATO5337,09/27,120,106.25
+Wysolone 10,Prednisolone,10 mg,tablet,15,30049099,12,20,Pfizer,H,15,WYS3645,11/26,150,12.14
+Nexito 10,Escitalopram,10 mg,tablet,10,30049099,12,140,Sun Pharma,H,10,NEX9654,08/27,60,85.0
+Zolfresh 10,Zolpidem,10 mg,tablet,10,30049099,12,90,Abbott,H1,10,ZOL9899,12/27,10,54.64
+Meloset 3,Melatonin,3 mg,tablet,10,30049099,12,70,Aristo,,10,MEL2491,06/28,80,42.5
+Duphalac,Lactulose solution,10 g/15 ml (200 ml),syrup,1,30049099,12,245,Abbott,,3,DUP7008,11/28,10,148.75
+Volini Gel,Diclofenac + Methyl salicylate + Menthol (30 g),,gel,1,30049099,12,160,Sun Pharma,,5,VOL9725,09/28,6,97.14
