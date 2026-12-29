@@ -239,6 +239,8 @@ export type AppointmentView = {
   created_at: string;
   updated_at: string;
   doctor_id: string | null;
+  /** NULL = general OPD, not tied to one doctor: any doctor with full rights may take it. */
+  assigned_doctor_id: string | null;
   doctor_name: string | null;
 };
 
@@ -250,6 +252,7 @@ export const APPOINTMENT_SELECT = `
          a.date, a.slot_start, a.slot_end, a.token_no, a.status, a.source, a.complaint, a.referred, a.is_followup,
          a.verified_at, a.created_at, a.updated_at,
          COALESCE(a.doctor_id, s.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1)) AS doctor_id,
+         COALESCE(a.doctor_id, s.doctor_id) AS assigned_doctor_id,
          (SELECT name FROM users WHERE id = COALESCE(a.doctor_id, s.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1))) AS doctor_name
   FROM appointments a JOIN patients p ON p.id = a.patient_id JOIN services s ON s.id = a.service_id`;
 

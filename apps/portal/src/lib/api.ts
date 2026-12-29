@@ -39,6 +39,7 @@ export type Appointment = {
   created_at: string;
   updated_at: string;
   doctor_id?: string | null;
+  assigned_doctor_id?: string | null;
   doctor_name?: string | null;
 };
 

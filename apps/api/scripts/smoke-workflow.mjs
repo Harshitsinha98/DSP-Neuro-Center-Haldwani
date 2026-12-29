@@ -494,5 +494,30 @@ let physio;
   check("booking works even if the patient number counter was cleared", bk.status === 201, await bk.text());
 }
 
+// ─── General OPD reaches every doctor with full rights, not only the primary ──
+{
+  const presets = (await admin.call("GET", "/staff")).data.doctorPresets;
+  const mk = await admin.call("POST", "/staff", { name: "Dr Second Account", username: "dr.second", role: "doctor", permissions: presets.consultant });
+  const second = session();
+  await second.login("dr.second", mk.data.temporaryPassword);
+  const pv = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "Pool Patient", phone: "9811122277" }, source: "phone", overbook: true })).data.appointment;
+  await desk.call("POST", `/visits/${pv.id}/arrive`);
+  await admin.call("POST", `/patients/${pv.patient_id}/vitals`, { pulse: 70 });
+  await desk.call("POST", `/visits/${pv.id}/verify`);
+  await desk.call("POST", `/visits/${pv.id}/send-to-doctor`);
+  const mineB = (await second.call("GET", `/board?date=${today}&mine=1`)).data.visits;
+  const v = mineB.find((x) => x.id === pv.id);
+  check("a second full-rights doctor sees the general OPD patient sent in", v?.stage === "with_doctor" && v.assigned_doctor_id === null, mineB.map((x) => x.patient_name));
+  const visitingB = (await physio.call("GET", `/board?date=${today}`)).data.visits;
+  check("a visiting doctor does not get general OPD patients", !visitingB.some((x) => x.id === pv.id));
+  await second.call("PUT", `/visits/${pv.id}/prescription`, { diagnosis: "Test", medicines: [{ name: "Tab. Test 1 mg" }] });
+  r = await second.call("POST", `/visits/${pv.id}/prescription/sign`, { whatsapp: "off" });
+  check("second doctor signs", r.status === 200, r.data);
+  r = await second.call("POST", `/visits/${pv.id}/finish`, { orders: [] });
+  check("second doctor finishes; visit is now theirs", r.status === 200, r.data);
+  const after = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((x) => x.id === pv.id);
+  check("finished visit is recorded under the doctor who saw the patient", after.assigned_doctor_id === mk.data.id, after.assigned_doctor_id);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

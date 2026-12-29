@@ -204,7 +204,7 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   const visit = await db.prepare("SELECT id FROM visits WHERE appointment_id = ?").bind(appt.id).first<{ id: string }>();
   const text = rxText(data);
   // The visit note belongs to the visit's own doctor; a referred doctor's notes live in their prescription.
-  const ownsVisit = !appt.doctor_id || appt.doctor_id === me.id;
+  const ownsVisit = !appt.assigned_doctor_id || appt.assigned_doctor_id === me.id;
   const visitStmt = !ownsVisit
     ? db.prepare("SELECT 1")
     : visit

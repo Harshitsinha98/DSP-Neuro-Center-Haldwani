@@ -115,12 +115,15 @@ export default function Doctor() {
   const consultOf = (v: Visit) => v.tasks.find((t) => t.kind === "consult" && t.assigned_to === user?.id && ["pending", "in_progress"].includes(t.status));
   // Patients another doctor referred to me, and my own patients (or everyone's, when "All doctors" is on).
   const referred = all.filter((v) => consultOf(v));
-  const visits = all.filter((v) => allDoctors || v.doctor_id === user?.id || (!v.doctor_id && !consultOf(v)));
+  // General OPD (not tied to one doctor) belongs to every doctor with full rights.
+  const pool = user?.role === "admin" || can("frontdesk.manage");
+  const isMine = (v: Visit) => v.assigned_doctor_id === user?.id || (!v.assigned_doctor_id && pool);
+  const visits = all.filter((v) => allDoctors || (isMine(v) && !(consultOf(v) && v.assigned_doctor_id !== user?.id && !pool)));
   const withMe = referred.find((v) => consultOf(v)?.status === "in_progress");
-  const attending = visits.find((v) => v.stage === "with_doctor" && (v.doctor_id === user?.id || !v.doctor_id)) ?? withMe;
+  const attending = visits.find((v) => v.stage === "with_doctor" && isMine(v)) ?? withMe;
   // Nobody in the cabin: open the first patient referred to me so the file can be read before calling them in.
   const current = (previewId && all.find((v) => v.id === previewId)) || attending || referred[0] || null;
-  const unsigned = all.filter((v) => (v.rx_drafts ?? 0) > 0 && v.doctor_id === user?.id);
+  const unsigned = all.filter((v) => (v.rx_drafts ?? 0) > 0 && isMine(v));
   const queue = {
     ready: visits.filter((v) => v.stage === "ready" || v.stage === "review"),
     preparing: visits.filter((v) => ["arrived", "vitals", "vitals_done"].includes(v.stage ?? "") || (!v.stage && v.status === "arrived")),

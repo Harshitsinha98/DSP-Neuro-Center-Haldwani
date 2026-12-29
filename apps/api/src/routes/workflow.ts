@@ -164,8 +164,12 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const me = c.get("user");
   // Doctors who don't run the desk only ever get their own patients.
-  const mine = c.req.query("mine") === "1" || (me.role === "doctor" && !can(c, "frontdesk.manage"));
-  const filter = mine ? ` AND (${VISIT_DOCTOR_SQL} = ? OR EXISTS (SELECT 1 FROM tasks k WHERE k.appointment_id = a.id AND k.kind = 'consult' AND k.assigned_to = ?))` : "";
+  const pool = me.role === "admin" || can(c, "frontdesk.manage");
+  const mine = c.req.query("mine") === "1" || (me.role === "doctor" && !pool);
+  // Mine = assigned to me, referred to me, or (for the clinic's own doctors) general OPD not tied to anyone.
+  const filter = mine
+    ? ` AND (COALESCE(a.doctor_id, s.doctor_id) = ? OR EXISTS (SELECT 1 FROM tasks k WHERE k.appointment_id = a.id AND k.kind = 'consult' AND k.assigned_to = ?)${pool ? " OR COALESCE(a.doctor_id, s.doctor_id) IS NULL" : ""})`
+    : "";
   const [{ results: rows }, { results: tasks }] = await Promise.all([
     db.prepare(`${BOARD_SELECT} WHERE a.date = ? AND a.status != 'cancelled'${filter} ORDER BY a.slot_start, a.token_no`).bind(date, ...(mine ? [me.id, me.id] : [])).all<Row>(),
     db.prepare("SELECT t.* FROM tasks t JOIN appointments a ON a.id = t.appointment_id WHERE a.date = ? ORDER BY t.created_at").bind(date).all<Task>(),
@@ -336,7 +340,7 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   );
   const a = await loadVisit(db, c.req.param("id"));
   if (!["with_doctor", "review"].includes(a.stage ?? "")) throw new ApiError(409, "This patient is not with the doctor");
-  if (me.role === "doctor" && a.doctor_id && a.doctor_id !== me.id && !can(c, "frontdesk.manage")) throw new ApiError(403, "This patient is with another doctor");
+  if (me.role === "doctor" && (a.assigned_doctor_id ? a.assigned_doctor_id !== me.id : false) && !can(c, "frontdesk.manage")) throw new ApiError(403, "This patient is with another doctor");
   for (const k of body.consults) {
     const d = await db.prepare("SELECT u.name FROM users u JOIN doctor_profiles p ON p.user_id = u.id WHERE u.id = ? AND u.active = 1").bind(k.doctorId).first<{ name: string }>();
     if (!d || k.doctorId === me.id) throw new ApiError(422, "Choose another active doctor to refer to");
@@ -395,7 +399,7 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   stmts.push(
     db
       .prepare("UPDATE appointments SET stage = 'tests', stage_at = ?, return_to_doctor = ?, doctor_id = ?, updated_at = ? WHERE id = ?")
-      .bind(ts, body.returnToDoctor && (tests.length || body.consults.length) ? 1 : 0, a.doctor_id ?? me.id, ts, a.id),
+      .bind(ts, body.returnToDoctor && (tests.length || body.consults.length) ? 1 : 0, a.assigned_doctor_id ?? me.id, ts, a.id),
   );
   stmts.push(auditStmt(db, me.id, "finish_consultation", "appointment", a.id, { orders: body.orders.map((o) => o.department) }));
   await db.batch(stmts);
