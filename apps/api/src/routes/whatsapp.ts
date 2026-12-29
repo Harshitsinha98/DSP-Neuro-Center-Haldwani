@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AppEnv, Env } from "../env";
 import { requirePermission } from "../lib/auth";
 import { encryptSecret, hmacSha256Hex, timingSafeEqual } from "../lib/crypto";
-import { auditStmt, getSetting, nowIso, putSettingStmt } from "../lib/db";
+import { auditStmt, getSetting, hitRateLimit, nowIso, putSettingStmt } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
 import { activeWhatsApp, createTemplates, deleteTemplate, exchangeCode, graph, listTemplates, sendText, templateCatalog } from "../services/whatsapp";
@@ -148,14 +148,15 @@ async function handleVerification(env: Env, from: string, text: string) {
   const appt = await db.prepare(`${APPOINTMENT_SELECT} WHERE a.code = ?`).bind(code).first<AppointmentView>();
   const wa = await activeWhatsApp(env);
   if (!wa) return "not_connected";
-  if (!appt) {
-    await sendText(wa, env, from, `बुकिंग ID ${code} नहीं मिली। कृपया ID जाँच लें या क्लिनिक पर कॉल करें।`);
-    return "unknown_code";
-  }
+  // Unknown code and someone else's booking get the same reply, so the bot can't be used to
+  // find out which codes exist or whose number a booking is on.
   const sender = normalizeIndianMobile(from);
-  if (sender !== appt.patient_phone) {
-    await sendText(wa, env, from, `यह बुकिंग किसी दूसरे नंबर (…${appt.patient_phone.slice(-4)}) से की गई है। कृपया उसी नंबर से मैसेज भेजें।`);
-    return "phone_mismatch";
+  if (!appt || !sender || sender !== appt.patient_phone) {
+    // One reply per sender per hour is enough; don't let a stranger make the clinic's number chatty.
+    if (await hitRateLimit(db, `wa:reply:${from}`, 1, 60)) {
+      await sendText(wa, env, from, "इस नंबर से इस ID की कोई बुकिंग नहीं मिली। कृपया उसी नंबर से मैसेज भेजें जिससे बुकिंग की थी, या क्लिनिक पर कॉल करें।\nWe couldn't find a booking with this ID for this number. Please message from the number you booked with, or call the clinic.");
+    }
+    return appt ? "phone_mismatch" : "unknown_code";
   }
   const ts = nowIso();
   if (appt.status === "booked") {

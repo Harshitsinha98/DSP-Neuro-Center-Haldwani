@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { QrCollect, usePayOptions } from "./QrCollect";
-import { Field, Sheet, Skeleton, useAsync, useToast } from "./ui";
+import { Field, Hi, Sheet, Skeleton, useAsync, useToast } from "./ui";
 
 export type PhItem = { id: string; name: string; generic: string; strength: string; form: string; packSize: number; unit: string; hsn: string; gstRate: number; mrp: number | null; schedule: string; stock: number; nextExpiry: string | null; reorderLevel: number; manufacturer: string; rack: string; active: boolean };
 type Draft = {
@@ -99,7 +99,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   const capFor = user?.role === "admin" ? 100 : cap;
   const taxed = settings.data ? settings.data.taxMode === "regular" : true;
   const canCheckout = Boolean(appointmentId && draft?.checkout?.allowed);
-  const opts = usePayOptions();
+  const opts = usePayOptions("pharmacy"); // Daksh's own UPI ID when set
   // Exact bill total from the server while the QR is on screen; lines are locked meanwhile.
   const [qrAmount, setQrAmount] = useState<number | null>(null);
   const [paidQr, setPaidQr] = useState<string | null>(null);
@@ -232,12 +232,12 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
                   <label>
                     <span className="sr-only">Quantity</span>
                     <input className="input num !min-h-10 text-right" inputMode="numeric" value={l.qty || ""} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: Number(e.target.value.replace(/\D/g, "")) } : x)))} />
-                    <span className="block text-center text-[0.65rem] text-faint">{l.item.unit}</span>
+                    <span className="block text-center text-xs text-faint">{l.item.unit}</span>
                   </label>
                   <label>
                     <span className="sr-only">Discount %</span>
                     <input className="input num !min-h-10 text-right" inputMode="decimal" placeholder="0" value={l.discountPct || ""} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, discountPct: Math.min(capFor, Number(e.target.value.replace(/[^\d.]/g, "")) || 0) } : x)))} />
-                    <span className="block text-center text-[0.65rem] text-faint">{capFor < 100 ? `disc % (max ${capFor})` : "disc %"}</span>
+                    <span className="block text-center text-xs text-faint">{capFor < 100 ? `disc % (max ${capFor})` : "disc %"}</span>
                   </label>
                   <span className="num text-right font-semibold">{l.item.mrp ? rupee(Math.round(est(l) * 100) / 100) : "—"}</span>
                   <button type="button" className="grid size-10 place-items-center rounded-xl text-muted hover:bg-ember-soft hover:text-ember-deep" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label={`Remove ${l.item.name}`}>
@@ -311,16 +311,19 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
             {paidQr ? (
               <button type="button" className="btn btn-ember h-12 px-6" disabled={busy} onClick={() => save(paidQr)}>
                 {busy ? "Saving…" : "Payment received · save bill"}
+                {!busy && <Hi>बिल सेव</Hi>}
               </button>
             ) : isQr ? (
               qrAmount == null && (
                 <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={showQr}>
                   <QrCode size={18} /> {busy ? "Working…" : "Show QR"}
+                {!busy && <Hi>QR दिखाएँ</Hi>}
                 </button>
               )
             ) : (
               <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={() => save()}>
                 <Plus size={18} /> {busy ? "Saving…" : taxed ? "Save GST bill" : "Save bill"}
+                {!busy && <Hi>बिल सेव</Hi>}
               </button>
             )}
           </div>

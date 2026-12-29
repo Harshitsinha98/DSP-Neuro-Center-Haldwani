@@ -37,8 +37,11 @@ if (name.length < 2 || (phone && !/^91[6-9]\d{9}$/.test(phone)) || !/^[a-z][a-z0
 
 const b64 = (u8) => Buffer.from(u8).toString("base64");
 const salt = crypto.getRandomValues(new Uint8Array(16));
-const raw = crypto.getRandomValues(new Uint8Array(6));
-const password = `Neuro-${Buffer.from(raw).toString("hex").slice(0, 4)}-${(raw[4] % 90) + 10}`;
+// Same format as tempPassword() in src/routes/staff.ts: 12 characters from a 32-letter alphabet
+// without look-alikes (60 bits), e.g. Neuro-7kq2-m9xd-4hra.
+const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+const chars = [...crypto.getRandomValues(new Uint8Array(12))].map((x) => ALPHABET[x & 31]).join("");
+const password = `Neuro-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
 const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100000 }, key, 256);
 const hash = `pbkdf2$100000$${b64(salt)}$${b64(new Uint8Array(bits))}`;

@@ -31,7 +31,7 @@ function Spark({ values, label, unit }: { values: number[]; label: string; unit:
   const pts = v.map((x, i) => `${(i / (v.length - 1)) * 100},${max === min ? 50 : 90 - ((x - min) / (max - min)) * 80}`).join(" ");
   return (
     <div className="rounded-2xl bg-paper-2 px-3 py-2.5">
-      <p className="text-[0.7rem] text-muted">
+      <p className="text-xs text-muted">
         {label} trend · last {v.length}
       </p>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="mt-1 h-10 w-full" aria-hidden="true">
@@ -212,7 +212,7 @@ export default function Doctor() {
               ].map(([k, n]) => (
                 <div key={k} className="rounded-2xl bg-white/5 py-2.5">
                   <p className="num display text-3xl">{n}</p>
-                  <p className="text-[0.7rem] text-paper/55">{k}</p>
+                  <p className="text-xs text-paper/55">{k}</p>
                 </div>
               ))}
             </div>
@@ -386,7 +386,8 @@ function Attending({ visit, consult, preview, onTake, onChanged, toast }: { visi
     setBusy(true);
     try {
       if (ed.needsSign) await ed.sign();
-      else if (ed.save === "dirty") await ed.flush();
+      // Unsaved or failed save: it must reach the server before the visit moves on.
+      else if (ed.save !== "saved" && ed.save !== "idle") await ed.flush();
       const orderList = (Object.entries(orders) as [Department, string][]).map(([department, instructions]) => {
         const items = department === "pharmacy" ? [] : itemsFor(department);
         // Typed text goes as a note; if it is just the list of tests, the items say it already.
@@ -463,13 +464,13 @@ function Attending({ visit, consult, preview, onTake, onChanged, toast }: { visi
           <div className="relative mt-5 grid gap-3 sm:grid-cols-2">
             {visit.complaint && (
               <div className="rounded-2xl bg-white/5 p-3.5">
-                <p className="text-[0.7rem] font-semibold tracking-wider text-paper/45 uppercase">Today's complaint</p>
+                <p className="text-xs font-semibold tracking-wider text-paper/45 uppercase">Today's complaint</p>
                 <p className="mt-1">{visit.complaint}</p>
               </div>
             )}
             {p.patient.notes && (
               <div className="rounded-2xl bg-ember/15 p-3.5">
-                <p className="text-[0.7rem] font-semibold tracking-wider text-paper/45 uppercase">Allergies / history</p>
+                <p className="text-xs font-semibold tracking-wider text-paper/45 uppercase">Allergies / history</p>
                 <p className="mt-1">{p.patient.notes}</p>
               </div>
             )}
@@ -519,7 +520,7 @@ function Attending({ visit, consult, preview, onTake, onChanged, toast }: { visi
                   ] as const
                 ).map(([k, val, d]) => (
                   <div key={k} className="rounded-2xl bg-paper-2 px-3 py-2.5">
-                    <dt className="flex items-center justify-between text-[0.7rem] text-muted">
+                    <dt className="flex items-center justify-between text-xs text-muted">
                       {k} {d}
                     </dt>
                     <dd className="text-xl font-semibold">{val ?? "—"}</dd>

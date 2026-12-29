@@ -4,7 +4,8 @@
  */
 import { motion } from "motion/react";
 import { useState } from "react";
-import { api, type Booking } from "../../lib/api";
+import { api, friendlyError, type Booking, type FriendlyError } from "../../lib/api";
+import ErrorNote from "./ErrorNote";
 
 type Lang = "hi" | "en";
 
@@ -62,6 +63,8 @@ function loadCheckout() {
 export default function PayOnline({ lang, code, t, booking, onPaid, dark = false }: { lang: Lang; code: string; t: string; booking: Booking; onPaid: (b: Booking) => void; dark?: boolean }) {
   const c = COPY[lang];
   const [state, setState] = useState<"idle" | "opening" | "checking" | "failed" | "pending">("idle");
+  // Why the checkout could not open (no internet, already paid…); null for a declined payment.
+  const [openError, setOpenError] = useState<FriendlyError | null>(null);
   const p = booking.payment;
   if (!p) return null;
 
@@ -88,6 +91,7 @@ export default function PayOnline({ lang, code, t, booking, onPaid, dark = false
 
   async function pay() {
     setState("opening");
+    setOpenError(null);
     try {
       const [order] = await Promise.all([api.payOrder(code, t), loadCheckout()]);
       const rzp = new window.Razorpay!({
@@ -115,7 +119,8 @@ export default function PayOnline({ lang, code, t, booking, onPaid, dark = false
       });
       rzp.on("payment.failed", () => setState("failed"));
       rzp.open();
-    } catch {
+    } catch (err) {
+      setOpenError(friendlyError(err, lang));
       setState("failed");
     }
   }
@@ -131,7 +136,7 @@ export default function PayOnline({ lang, code, t, booking, onPaid, dark = false
           {state === "opening" ? c.opening : state === "checking" ? c.checking : c.pay(due)}
         </button>
       </div>
-      {state === "failed" && <p className="mt-3 text-sm font-medium text-ember-deep">{c.failed}</p>}
+      {state === "failed" && (openError ? <ErrorNote className="mt-3" lang={lang} error={openError} onRetry={pay} dark={dark} /> : <p className="mt-3 text-sm font-medium text-ember-deep">{c.failed}</p>)}
       {state === "pending" && <p className="mt-3 text-sm font-medium text-amber">{c.pending}</p>}
       <p className={`mt-3 flex items-center gap-1.5 text-xs ${dark ? "text-paper/45" : "text-faint"}`}>
         <svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">

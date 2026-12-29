@@ -6,9 +6,29 @@ import { can, requirePermission } from "../lib/auth";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { firmSplit, type LabLine } from "../services/lab";
+import { accessFor } from "../services/doctors";
 import { dayCollections, istDateSql, type Item } from "./billing";
 
 export const reportRoutes = new Hono<AppEnv>();
+
+// Reports list every patient (names, phones, bills). A doctor limited to assigned
+// patients or with hidden sections doesn't get them, whatever their permissions.
+// Mounted at /reports, so this also covers /reports/collections and /reports/lab in billing.ts.
+reportRoutes.use("*", async (c, next) => {
+  if ((await accessFor(c)).restricted) throw new ApiError(403, "Reports are not available for your account");
+  await next();
+});
+
+/** Readable names for audit actions in the audit viewer. */
+const AUDIT_LABELS: Record<string, string> = {
+  "view:patient": "opened patient file",
+  "download:attachment": "downloaded file",
+  "view:prescription": "opened prescription",
+  "view:lab_invoice": "opened Lotus invoice",
+  "fee_change:service": "changed service fee",
+  "auto_cancel:appointment": "auto-cancelled unconfirmed booking",
+};
+const auditLabel = (action: string, entity: string) => AUDIT_LABELS[`${action}:${entity}`] ?? `${action.replace(/_/g, " ")} ${entity.replace(/_/g, " ")}`;
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -77,8 +97,8 @@ reportRoutes.get("/audit", requirePermission("audit.view"), async (c) => {
      FROM audit_log l LEFT JOIN users u ON u.id = l.user_id WHERE l.id < ? ORDER BY l.id DESC LIMIT 100`,
   )
     .bind(before)
-    .all();
-  return c.json({ entries: results });
+    .all<{ action: string; entity: string }>();
+  return c.json({ entries: results.map((e) => ({ ...e, label: auditLabel(e.action, e.entity) })) });
 });
 
 // ─── Bills in a date range, counted the way the day report counts them ─────

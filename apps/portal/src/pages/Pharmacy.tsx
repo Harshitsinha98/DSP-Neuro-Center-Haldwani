@@ -7,7 +7,7 @@ import { ArrowRight, ArrowUUpLeft, CashRegister, DownloadSimple, FileArrowUp, Pa
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { BillMaker, ItemSearch, rupee, type PhItem } from "../components/PharmacyBill";
-import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
+import { Empty, Field, Hi, PageHead, Sheet, Skeleton, Toggle, useAsync, useDialog, useToast } from "../components/ui";
 import { get, patch, post, put } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
@@ -72,7 +72,7 @@ function Counter() {
         <div className="mb-3 flex items-center justify-between">
           <h2 className="display text-2xl">From the doctors</h2>
           <button type="button" className="btn btn-primary" onClick={() => setWalkIn(true)}>
-            <Plus size={18} /> Counter bill
+            <Plus size={18} /> Counter bill<Hi>काउंटर बिल</Hi>
           </button>
         </div>
         {!tasks.data ? (
@@ -92,7 +92,7 @@ function Counter() {
                   <span className="block text-sm text-muted">{(t.rx_ids ?? "").split(",").filter(Boolean).length || "No"} signed prescription(s){t.instructions ? ` · ${t.instructions}` : ""}</span>
                 </span>
                 <button type="button" className="btn btn-ember" onClick={() => setVisit(t.appointment_id)}>
-                  Make bill <ArrowRight size={16} />
+                  Make bill<Hi>बिल</Hi> <ArrowRight size={16} />
                 </button>
               </li>
             ))}
@@ -682,6 +682,7 @@ type PLine = { item: PhItem; batch: string; expiry: string; packs: string; freeP
 export let pendingOrder: { id: string; supplierId: string; lines: { itemId: string; name: string; packs: number }[] } | null = null;
 
 function Purchase() {
+  const dialog = useDialog();
   const toast = useToast();
   const sups = useAsync(() => get<{ suppliers: Supplier[] }>("/pharmacy/suppliers"), []);
   const list = useAsync(() => get<{ purchases: PurchaseRow[] }>(`/pharmacy/purchases?from=${addDays(istNow().date, -60)}&to=${istNow().date}`), []);
@@ -874,8 +875,8 @@ function Purchase() {
                       type="button"
                       className="text-xs font-semibold text-ember-deep hover:underline"
                       onClick={async () => {
-                        const reason = prompt("Why cancel this purchase? (Only possible if none of its stock has been sold or moved.)");
-                        if (!reason || reason.trim().length < 3) return;
+                        const reason = await dialog.prompt({ title: "Cancel this purchase?", body: "Only possible if none of its stock has been sold or moved.", label: "Reason (needed)", required: true, minLength: 3, confirm: "Cancel purchase", cancel: "Keep it", danger: true });
+                        if (!reason) return;
                         try {
                           await post(`/pharmacy/purchases/${p.id}/cancel`, { reason });
                           toast("Purchase cancelled, stock taken out");
@@ -1193,6 +1194,7 @@ function Orders({ onReceive }: { onReceive: () => void }) {
 type SaleRow = { id: string; number: string; date: string; customer_name: string; total: number; pay_mode: string; status: string; returned: number; created_at: string; created_name: string | null };
 
 function Bills() {
+  const dialog = useDialog();
   const toast = useToast();
   const [date, setDate] = useState(istNow().date);
   const s = useAsync(() => get<{ sales: SaleRow[] }>(`/pharmacy/sales?from=${date}&to=${date}`), [date]);
@@ -1240,13 +1242,13 @@ function Bills() {
                     type="button"
                     className="text-xs font-semibold text-ember-deep hover:underline"
                     onClick={async () => {
-                      const reason = prompt("Reason for cancelling this bill");
-                      if (!reason || reason.trim().length < 3) return;
+                      const reason = await dialog.prompt({ title: `Cancel bill ${b.number}?`, body: "The stock goes back on the shelf.", label: "Reason (needed)", required: true, minLength: 3, confirm: "Cancel bill", cancel: "Keep bill", danger: true });
+                      if (!reason) return;
                       try {
                         const r = await post<{ refundNeeded: boolean; refundQr: boolean; message: string | null }>(`/pharmacy/sales/${b.id}/cancel`, { reason });
                         toast("Bill cancelled, stock back");
                         // The money has to go back too; a QR payment needs a refund, not cash from the drawer.
-                        if (r.message) alert(`Refund needed\n\n${r.message}`);
+                        if (r.message) await dialog.confirm({ title: "Refund needed", body: r.message, confirm: "OK", cancel: "Close" });
                         s.reload();
                       } catch (e) {
                         toast(e instanceof Error ? e.message : String(e), "error");
@@ -1508,6 +1510,7 @@ function GstReport({ from, to }: { from: string; to: string }) {
 }
 
 function ExpiryReport() {
+  const dialog = useDialog();
   const toast = useToast();
   const r = useAsync(() => get<{ batches: { id: string; name: string; strength: string; batch: string; expiry: string; qty: number; unit: string; cost_value: number; mrp_value: number; supplier_name: string | null; expired: boolean; thisMonth?: boolean }[]; days: number }>("/pharmacy/reports/expiry"), []);
   if (!r.data) return <Skeleton className="h-64" />;
@@ -1531,7 +1534,7 @@ function ExpiryReport() {
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={async () => {
-            if (!confirm("Remove every expired batch from stock?")) return;
+            if (!(await dialog.confirm({ title: "Remove every expired batch from stock?", body: "Each batch is written off as expired.", confirm: "Remove expired stock", danger: true }))) return;
             for (const b of r.data!.batches.filter((x) => x.expired)) await post("/pharmacy/adjust", { batchId: b.id, qty: -b.qty, kind: "expired", note: "Expired, removed from shelf" });
             toast("Expired stock removed");
             r.reload();

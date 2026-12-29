@@ -10,7 +10,8 @@ export default defineConfig({
     react(),
     sitemap({
       i18n: { defaultLocale: "hi", locales: { hi: "hi-IN", en: "en-IN" } },
-      filter: (page) => !page.includes("/booking") && !page.includes("/lab-bill"),
+      // Patient-only pages are noindex, so keep them out of the sitemap too.
+      filter: (page) => !["/booking", "/my-bookings", "/bill", "/lab-bill", "/rx"].some((p) => new URL(page).pathname.replace(/^\/en/, "").startsWith(p)),
     }),
   ],
   vite: {

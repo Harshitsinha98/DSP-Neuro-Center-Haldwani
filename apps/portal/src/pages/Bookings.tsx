@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import BookingSheet from "../components/BookingSheet";
-import { Empty, PageHead, Sheet, Skeleton, StatusBadge, statusText, useAsync, useToast } from "../components/ui";
+import { Empty, PageHead, Sheet, Skeleton, StatusBadge, statusText, useAsync, useDialog, useToast } from "../components/ui";
 import { get, patch, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -45,6 +45,7 @@ function beep() {
 export default function Bookings() {
   const { can } = useAuth();
   const toast = useToast();
+  const dialog = useDialog();
   const today = istNow().date;
   const [date, setDate] = useState(today);
   const [service, setService] = useState<string>("all");
@@ -59,7 +60,7 @@ export default function Bookings() {
 
   // Poll for changes (new online bookings, WhatsApp confirmations) every 20 s.
   useEffect(() => {
-    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+    // Permission is asked only from "Turn on alerts" (Shell), never on page load.
     const id = setInterval(async () => {
       try {
         const r = await get<{ now: string; appointments: Appointment[] }>(`/appointments/changes?since=${encodeURIComponent(since.current)}`);
@@ -284,7 +285,13 @@ export default function Bookings() {
                     type="button"
                     className={`btn btn-sm ${s === "cancelled" || s === "no_show" ? "btn-danger" : "btn-ghost"}`}
                     onClick={async () => {
-                      const reason = s === "cancelled" ? (prompt("Reason for cancelling (optional)") ?? undefined) : undefined;
+                      let reason: string | undefined;
+                      if (s === "cancelled") {
+                        const r = await dialog.prompt({ title: `Cancel ${menuFor.patient_name}'s booking?`, label: "Reason for cancelling (optional)", confirm: "Cancel booking", cancel: "Keep booking", danger: true });
+                        // Closing the dialog keeps the booking as it is.
+                        if (r === null) return;
+                        reason = r || undefined;
+                      }
                       await setStatus(menuFor, s, reason);
                       setMenuFor(null);
                     }}

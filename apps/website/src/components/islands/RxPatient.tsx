@@ -1,6 +1,8 @@
 /** Patient's copy of a signed prescription, opened from the WhatsApp link. */
 import { RX_PRINT_CSS, RxPaper, type RxDoc } from "@dsp/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { friendlyError, publicRequest, type FriendlyError } from "../../lib/api";
+import LinkError from "./LinkError";
 
 type Lang = "hi" | "en";
 const COPY = {
@@ -12,22 +14,23 @@ export default function RxPatient({ lang }: { lang: Lang }) {
   const c = COPY[lang];
   const [rx, setRx] = useState<RxDoc | null>(null);
   const [others, setOthers] = useState<RxDoc[]>([]);
-  const [error, setError] = useState(false);
-  useEffect(() => {
+  const [error, setError] = useState<FriendlyError | "missing" | null>(null);
+  const load = useCallback(() => {
     const p = new URLSearchParams(location.search);
     const id = p.get("id") ?? "";
     const t = p.get("t") ?? "";
-    if (!id || !t) return setError(true);
-    fetch(`/api/public/prescriptions/${encodeURIComponent(id)}?t=${encodeURIComponent(t)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((d: { rx: RxDoc; others?: RxDoc[] }) => {
+    if (!id || !t) return setError("missing");
+    setError(null);
+    publicRequest<{ rx: RxDoc; others?: RxDoc[] }>(`/prescriptions/${encodeURIComponent(id)}?t=${encodeURIComponent(t)}`)
+      .then((d) => {
         setRx(d.rx);
         setOthers(d.others ?? []);
         document.title = `${d.rx.number ?? "Prescription"} · ${d.rx.patient.name}`;
       })
-      .catch(() => setError(true));
-  }, []);
-  if (error) return <p className="rounded-2xl bg-card p-6 text-ink-2 ring-1 ring-rule">{c.notFound}</p>;
+      .catch((err) => setError(friendlyError(err, lang)));
+  }, [lang]);
+  useEffect(load, [load]);
+  if (error) return <LinkError lang={lang} error={error} notFound={c.notFound} onRetry={load} />;
   if (!rx) return <p className="text-muted">{c.loading}</p>;
   return (
     <div>

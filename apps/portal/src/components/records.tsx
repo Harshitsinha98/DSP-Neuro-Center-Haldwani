@@ -222,7 +222,7 @@ export function Thumbs({ patientId, files, onOpen, size = "md" }: { patientId: s
       {files.map((a) => (
         <button key={a.id} type="button" onClick={() => onOpen(a)} className={`group relative ${cls} overflow-hidden rounded-xl bg-paper-2 ring-1 ring-rule hover:ring-ink`} aria-label={`Open ${CATEGORIES[a.category] ?? a.category}`}>
           {isImage(a) ? <img src={fileUrl(patientId, a)} alt="" loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" /> : <FilePdf size={26} className="m-auto text-muted" />}
-          {size !== "sm" && <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-1.5 pt-4 pb-1 text-left text-[0.65rem] font-semibold text-white">{CATEGORIES[a.category] ?? a.category}</span>}
+          {size !== "sm" && <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-1.5 pt-4 pb-1 text-left text-xs font-semibold text-white">{CATEGORIES[a.category] ?? a.category}</span>}
         </button>
       ))}
     </div>

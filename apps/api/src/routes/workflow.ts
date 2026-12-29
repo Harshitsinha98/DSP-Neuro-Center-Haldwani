@@ -25,7 +25,7 @@ import { newId } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
-import { VISIT_DOCTOR_SQL, getProfile } from "../services/doctors";
+import { VISIT_DOCTOR_SQL, accessFor, assertPatientAccess, assertVisitAccess, getProfile, patientScope, redactRows } from "../services/doctors";
 import { notifyTurnSoon, scheduleValidityReminder, scheduleVisitFollowups } from "../services/notifications";
 import { maybeSendPrescriptions, rxSendState, sendVisitPrescriptions } from "../services/rxsend";
 
@@ -284,9 +284,11 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
   const date = c.req.query("date") ?? istNow().date;
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const me = c.get("user");
+  const access = await accessFor(c);
   // Doctors who don't run the desk only ever get their own patients.
   // The clinic's own doctors (doctor profile + full rights) share general OPD. The IT admin is not a doctor.
-  const pool = me.isDoctor && can(c, "frontdesk.manage");
+  // A doctor limited to assigned patients never gets the shared pool, even with desk rights.
+  const pool = me.isDoctor && can(c, "frontdesk.manage") && access.scope !== "assigned";
   const mine = c.req.query("mine") === "1" || (me.role === "doctor" && !pool);
   // Mine = assigned to me, referred to me, or (for the clinic's own doctors) general OPD not tied to anyone.
   const filter = mine
@@ -299,8 +301,9 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
   ]);
   const { results: names } = await db.prepare("SELECT id, name FROM users").all<{ id: string; name: string }>();
   const nameOf = Object.fromEntries(names.map((u) => [u.id, u.name]));
-  const withNames = tasks.map((t) => ({ ...t, assigned_name: t.assigned_to ? nameOf[t.assigned_to] ?? null : null, done_name: t.done_by ? nameOf[t.done_by] ?? null : null }));
-  return c.json({ date, visits: rows.map((r) => view(r, withNames as Task[])) });
+  const hideBilling = access.hide.includes("billing");
+  const withNames = tasks.map((t) => ({ ...t, amount: hideBilling ? null : t.amount, assigned_name: t.assigned_to ? nameOf[t.assigned_to] ?? null : null, done_name: t.done_by ? nameOf[t.done_by] ?? null : null }));
+  return c.json({ date, visits: redactRows(access, rows).map((r) => view(r, withNames as Task[])) });
 });
 
 /**
@@ -310,20 +313,23 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
 workflowRoutes.get("/board/stale", requirePermission("bookings.view"), async (c) => {
   const db = c.env.DB;
   const today = istNow().date;
+  const access = await accessFor(c);
+  const scope = patientScope(c, access);
   const { results: rows } = await db
     .prepare(
       `${BOARD_SELECT} WHERE a.date < ? AND a.date >= ? AND a.status NOT IN ('completed','cancelled','no_show')
-       AND (a.stage IS NOT NULL OR a.status IN ('arrived','in_consultation')) AND COALESCE(a.stage, '') != 'done'
+       AND (a.stage IS NOT NULL OR a.status IN ('arrived','in_consultation')) AND COALESCE(a.stage, '') != 'done'${scope.sql}
        ORDER BY a.date DESC, a.slot_start, a.token_no LIMIT 50`,
     )
-    .bind(today, addDays(today, -60))
+    .bind(today, addDays(today, -60), ...scope.binds)
     .all<Row>();
   if (!rows.length) return c.json({ visits: [] });
   const { results: tasks } = await db
     .prepare(`SELECT * FROM tasks WHERE appointment_id IN (${rows.map(() => "?").join(",")}) ORDER BY created_at`)
     .bind(...rows.map((r) => r.id))
     .all<Task>();
-  return c.json({ visits: rows.map((r) => view(r, tasks)) });
+  const hideBilling = access.hide.includes("billing");
+  return c.json({ visits: redactRows(access, rows).map((r) => view(r, hideBilling ? tasks.map((t) => ({ ...t, amount: null })) : tasks)) });
 });
 
 /** People who can be given work, grouped by department. */
@@ -561,6 +567,8 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   );
   const a = await loadVisit(db, c.req.param("id"));
   if (!["with_doctor", "review"].includes(a.stage ?? "")) throw new ApiError(409, "This patient is not with the doctor");
+  // A doctor limited to assigned patients only finishes visits that are theirs (a referral is finished under /consults).
+  if ((await accessFor(c)).scope === "assigned" && a.doctor_id !== me.id) throw new ApiError(403, "This patient has not been sent to you");
   if (me.role === "doctor" && (a.assigned_doctor_id ? a.assigned_doctor_id !== me.id : false) && !can(c, "frontdesk.manage")) throw new ApiError(403, "This patient is with another doctor");
   // A general-OPD patient another doctor has taken can't be finished by a second doctor.
   if (me.isDoctor && a.assigned_doctor_id && a.assigned_doctor_id !== me.id && me.role !== "admin") {
@@ -663,6 +671,8 @@ workflowRoutes.post("/visits/:id/claim", requirePermission("records.clinical"), 
   const a = await loadVisit(db, c.req.param("id"));
   if (a.stage === "done" || ["completed", "cancelled", "no_show"].includes(a.status)) throw new ApiError(409, "This visit is closed");
   if (a.assigned_doctor_id === me.id) return c.json({ ok: true, doctorId: me.id });
+  // General OPD belongs to the primary doctor until claimed; a doctor limited to assigned patients can't take it.
+  if ((await accessFor(c)).scope === "assigned" && a.doctor_id !== me.id) throw new ApiError(403, "This patient has not been sent to you");
   if (a.assigned_doctor_id) throw new ApiError(409, `${await claimedBy(db, a)} has already taken this patient`, "claimed");
   const ts = nowIso();
   // Conditional: if two doctors tap at the same moment, only one wins.
@@ -795,6 +805,8 @@ async function loadTaskFor(c: Context<AppEnv>, id: string) {
   const me: AuthUser = c.get("user");
   const deps = await myDepartments(c);
   if (me.role === "staff" && t.assigned_to !== me.id && !(t.assigned_to === null && deps.includes(t.department))) throw new ApiError(403, "This task belongs to another department");
+  // Doctors may act on any task, except a doctor limited to assigned patients (their own tasks always pass).
+  if (me.role === "doctor" && t.assigned_to !== me.id) await assertPatientAccess(c, t.patient_id);
   return t;
 }
 
@@ -892,6 +904,7 @@ async function loadTaskForChange(c: Context<AppEnv>, id: string) {
   if (can(c, "frontdesk.manage")) {
     const t = await c.env.DB.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first<Task>();
     if (!t) throw new ApiError(404, "Task not found");
+    if (c.get("user").role === "doctor" && t.assigned_to !== c.get("user").id) await assertPatientAccess(c, t.patient_id);
     return t;
   }
   return loadTaskFor(c, id);
@@ -954,6 +967,7 @@ workflowRoutes.post("/tasks/:id/reopen", async (c) => {
   const body = await readJson(c, z.object({ reason: z.string().trim().min(3, "Give the reason for reopening").max(300) }));
   const t = await db.prepare("SELECT * FROM tasks WHERE id = ?").bind(c.req.param("id")).first<Task>();
   if (!t) throw new ApiError(404, "Task not found");
+  await assertPatientAccess(c, t.patient_id);
   if (!["test", "pharmacy"].includes(t.kind)) throw new ApiError(422, "Only tests and pharmacy work can be reopened");
   await assertVisitOpen(db, t.appointment_id);
   const ts = nowIso();
@@ -1117,10 +1131,16 @@ workflowRoutes.get("/doctors", requirePermission("bookings.view"), async (c) => 
 
 // ─── Prescription on WhatsApp: status, send now, share by hand ─────────────
 
-workflowRoutes.get("/visits/:id/prescriptions/status", requirePermission("bookings.view"), async (c) => c.json(await rxSendState(c.env.DB, c.req.param("id"))));
+workflowRoutes.get("/visits/:id/prescriptions/status", requirePermission("bookings.view"), async (c) => {
+  await assertVisitAccess(c, c.req.param("id"));
+  return c.json(await rxSendState(c.env.DB, c.req.param("id")));
+});
 
 workflowRoutes.post("/visits/:id/prescriptions/send", async (c) => {
   if (!can(c, "frontdesk.manage") && !can(c, "records.clinical")) throw new ApiError(403, "Not allowed");
+  await assertVisitAccess(c, c.req.param("id"));
+  // Sending again renews the patient's link (links work for 180 days from the last send).
+  await c.env.DB.prepare("UPDATE prescriptions SET shared_at = ? WHERE appointment_id = ? AND status = 'final'").bind(nowIso(), c.req.param("id")).run();
   const result = await sendVisitPrescriptions(c.env, c.executionCtx, c.req.param("id"));
   await auditStmt(c.env.DB, c.get("user").id, "send_prescription", "appointment", c.req.param("id"), { result }).run();
   return c.json({ result });
@@ -1130,9 +1150,13 @@ workflowRoutes.post("/visits/:id/prescriptions/send", async (c) => {
 workflowRoutes.get("/visits/:id/prescriptions/share", requirePermission("bookings.view"), async (c) => {
   const db = c.env.DB;
   const a = await loadVisit(db, c.req.param("id"));
+  const access = await assertPatientAccess(c, a.patient_id);
   const rx = await db.prepare("SELECT id, share_token FROM prescriptions WHERE appointment_id = ? AND status = 'final' ORDER BY signed_at DESC LIMIT 1").bind(a.id).first<{ id: string; share_token: string }>();
   if (!rx) throw new ApiError(409, "No signed prescription yet");
+  // Sharing again renews the link (it works for 180 days from the last share).
+  await db.prepare("UPDATE prescriptions SET shared_at = ? WHERE appointment_id = ? AND status = 'final'").bind(nowIso(), a.id).run();
   const url = `${c.env.PUBLIC_SITE_URL}/rx?id=${rx.id}&t=${rx.share_token}`;
   const text = `नमस्ते ${a.patient_name.split(" ")[0]}, DSP Neuro Center से आपका पर्चा: ${url}\nYour prescription from DSP Neuro Center.`;
-  return c.json({ phone: a.patient_phone, url, text, waUrl: `https://wa.me/${a.patient_phone}?text=${encodeURIComponent(text)}` });
+  const phone = access.hide.includes("contact") ? null : a.patient_phone;
+  return c.json({ phone, url, text, waUrl: `https://wa.me/${phone ?? ""}?text=${encodeURIComponent(text)}` });
 });

@@ -1,4 +1,4 @@
-import { ALL_PERMISSIONS, DEPARTMENT_KEYS, DOCTOR_FORBIDDEN, DOCTOR_PRESETS, RECORD_SECTIONS, type RecordSection, ROLES, STAFF_TYPE_DEPARTMENTS, type Department, STAFF_FORBIDDEN, STAFF_TYPES, STAFF_TYPE_PRESETS, canCreateRole, normalizeIndianMobile, type Permission } from "@dsp/shared";
+import { ALL_PERMISSIONS, DEPARTMENT_KEYS, effectivePermissions, type Role, DOCTOR_FORBIDDEN, DOCTOR_PRESETS, RECORD_SECTIONS, type RecordSection, ROLES, STAFF_TYPE_DEPARTMENTS, type Department, STAFF_FORBIDDEN, STAFF_TYPES, STAFF_TYPE_PRESETS, canCreateRole, normalizeIndianMobile, type Permission } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -52,12 +52,16 @@ function cleanDoctorPermissions(perms: Permission[], granter: Permission[]): Per
   return [...new Set(perms)].filter((p) => !DOCTOR_FORBIDDEN.includes(p) && granter.includes(p));
 }
 
-/** Readable temporary password, e.g. "Neuro-4827-kt". Must be changed at first login. */
-function tempPassword() {
-  const b = randomBytes(4);
-  const digits = String(((b[0]! << 8) | b[1]!) % 10000).padStart(4, "0");
-  const letters = "abcdefghjkmnpqrstuvwxyz";
-  return `Neuro-${digits}-${letters[b[2]! % letters.length]}${letters[b[3]! % letters.length]}`;
+/**
+ * Readable temporary password, e.g. "Neuro-7kq2-m9xd-4hra": 12 random
+ * characters from a 32-letter alphabet without look-alikes (no i, l, o, u),
+ * so 60 bits. Must be changed at first login. scripts/create-admin.mjs makes the same.
+ */
+const TEMP_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+export function tempPassword() {
+  // 256 is a multiple of 32, so masking a byte keeps every character equally likely.
+  const chars = [...randomBytes(12)].map((b) => TEMP_ALPHABET[b & 31]).join("");
+  return `Neuro-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 }
 
 /** Login name: 3-30 lowercase letters, digits, dot, dash or underscore, starting with a letter. */
@@ -208,8 +212,17 @@ staffRoutes.patch("/:id", async (c) => {
 staffRoutes.post("/:id/reset-password", async (c) => {
   const me = c.get("user");
   const target = await loadTarget(c, c.req.param("id"));
-  const password = tempPassword();
   const db = c.env.DB;
+  // A non-admin may only reset someone with no rights they don't have themselves;
+  // resetting anyone else (an admin, a doctor, staff with more rights) is for the admin.
+  if (me.role !== "admin") {
+    const row = await db.prepare("SELECT role, permissions FROM users WHERE id = ?").bind(target.id).first<{ role: Role; permissions: string }>();
+    const theirs = effectivePermissions(row!.role, JSON.parse(row!.permissions || "[]"));
+    if (row!.role !== "staff" || theirs.some((p) => !me.permissions.includes(p))) {
+      throw new ApiError(403, "Only the admin can reset this password");
+    }
+  }
+  const password = tempPassword();
   await db.batch([
     db.prepare("UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?").bind(await hashPassword(password), nowIso(), target.id),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id),

@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { PATIENT_COOKIE, patientSessionPhone } from "../lib/auth";
 import { numericCode, randomToken, sha256Hex, timingSafeEqual } from "../lib/crypto";
 import { hitRateLimit, nowIso } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
@@ -17,7 +18,8 @@ import { activeWhatsApp, sendOtp } from "../services/whatsapp";
 
 export const patientAccessRoutes = new Hono<AppEnv>();
 
-const COOKIE = "dsp_patient";
+const COOKIE = PATIENT_COOKIE;
+const MAX_ATTEMPTS = 5;
 const SESSION_DAYS = 30;
 const OTP_MINUTES = 10;
 
@@ -102,33 +104,35 @@ patientAccessRoutes.post("/otp/verify", async (c) => {
   const body = await readJson(c, z.object({ phone: z.string().min(10).max(16), code: z.string().regex(/^\d{6}$/, "Enter the 6 digit code") }));
   const phone = normalizeIndianMobile(body.phone);
   if (!phone) throw new ApiError(422, "phone: Enter a valid 10 digit mobile number");
-  const row = await db.prepare("SELECT code_hash, expires_at, attempts FROM otp_codes WHERE phone = ?").bind(phone).first<{ code_hash: string; expires_at: string; attempts: number }>();
-  if (!row || new Date(row.expires_at).getTime() < Date.now()) throw new ApiError(401, "This code has expired. Request a new one.");
-  if (row.attempts >= 5) throw new ApiError(429, "Too many wrong codes. Request a new one.");
+  // Count the try first, in one conditional statement: parallel guesses can't get past the limit.
+  const row = await db
+    .prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE phone = ? AND attempts < ? AND expires_at > ? RETURNING code_hash, attempts")
+    .bind(phone, MAX_ATTEMPTS, nowIso())
+    .first<{ code_hash: string; attempts: number }>();
+  if (!row) {
+    const cur = await db.prepare("SELECT expires_at, attempts FROM otp_codes WHERE phone = ?").bind(phone).first<{ expires_at: string; attempts: number }>();
+    if (cur && new Date(cur.expires_at).getTime() >= Date.now()) throw new ApiError(429, "Too many wrong codes. Request a new one.");
+    throw new ApiError(401, "This code has expired. Request a new one.");
+  }
   const enc = new TextEncoder();
   const ok = timingSafeEqual(enc.encode(await sha256Hex(`${phone}:${body.code}`)), enc.encode(row.code_hash));
-  if (!ok) {
-    await db.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE phone = ?").bind(phone).run();
-    throw new ApiError(401, "Wrong code. Please check and try again.");
-  }
+  if (!ok) throw new ApiError(401, "Wrong code. Please check and try again.");
+  // One code, one login: only the request that removes the code gets a session.
+  const used = await db.prepare("DELETE FROM otp_codes WHERE phone = ? AND code_hash = ?").bind(phone, row.code_hash).run();
+  if (!used.meta.changes) throw new ApiError(401, "This code was already used. Request a new one.");
   const token = randomToken(32);
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-  await db.batch([
-    db.prepare("DELETE FROM otp_codes WHERE phone = ?").bind(phone),
-    db.prepare("INSERT INTO patient_sessions (id, phone, expires_at, created_at) VALUES (?, ?, ?, ?)").bind(await sha256Hex(token), phone, expires.toISOString(), nowIso()),
-    // Logging in with a WhatsApp code proves the patient uses WhatsApp on this number.
-    db.prepare("UPDATE patients SET whatsapp_opt_in = 1, whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, ?) WHERE phone = ?").bind(nowIso(), phone),
-  ]);
+  // WhatsApp updates need the patient's own consent (booking form or staff), so logging in doesn't turn them on.
+  await db.prepare("INSERT INTO patient_sessions (id, phone, expires_at, created_at) VALUES (?, ?, ?, ?)").bind(await sha256Hex(token), phone, expires.toISOString(), nowIso()).run();
   setCookie(c, COOKIE, token, { ...cookieOpts(c), expires });
   return c.json({ ok: true });
 });
 
 async function sessionPhone(c: any): Promise<string> {
-  const token = getCookie(c, COOKIE);
-  if (!token) throw new ApiError(401, "Please log in");
-  const row = await c.env.DB.prepare("SELECT phone, expires_at FROM patient_sessions WHERE id = ?").bind(await sha256Hex(token)).first();
-  if (!row || new Date(row.expires_at).getTime() < Date.now()) throw new ApiError(401, "Please log in again");
-  return row.phone as string;
+  if (!getCookie(c, COOKIE)) throw new ApiError(401, "Please log in");
+  const phone = await patientSessionPhone(c);
+  if (!phone) throw new ApiError(401, "Please log in again");
+  return phone;
 }
 
 patientAccessRoutes.get("/me/bookings", async (c) => {

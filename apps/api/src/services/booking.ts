@@ -387,8 +387,8 @@ export async function createVisitNow(db: D1Database, input: VisitNowInput): Prom
         .prepare(
           `INSERT INTO appointments (id, code, manage_token, patient_id, service_id, date, slot_start, slot_end, token_no,
              status, source, complaint, referred, is_followup, verified_at, status_changed_at, created_by, created_at, updated_at,
-             stage, stage_at, doctor_id, sent_to_doctor_at, referred_by, priority)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'walk_in', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             stage, stage_at, doctor_id, sent_to_doctor_at, referred_by, priority, arrived_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'walk_in', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id,
@@ -413,6 +413,7 @@ export async function createVisitNow(db: D1Database, input: VisitNowInput): Prom
           input.status === "in_consultation" ? ts : null,
           input.referredBy ?? null,
           input.priority ? 1 : 0,
+          ts, // in the clinic now: vitals from this moment count for this visit
         )
         .run();
       return await getAppointment(db, id);

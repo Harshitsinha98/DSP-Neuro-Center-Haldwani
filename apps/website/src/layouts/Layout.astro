@@ -74,10 +74,12 @@ const globe = "M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,10
     <link rel="alternate" hreflang="hi-IN" href={alt.hi} />
     <link rel="alternate" hreflang="en-IN" href={alt.en} />
     <link rel="alternate" hreflang="x-default" href={alt.hi} />
-    {noindex && <meta name="robots" content="noindex" />}
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
     <meta name="theme-color" content="#f7f4ee" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="DSP Neuro Center" />
+    <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(image, site).toString()} />

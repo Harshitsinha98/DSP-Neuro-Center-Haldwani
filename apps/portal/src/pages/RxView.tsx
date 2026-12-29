@@ -1,14 +1,16 @@
 /**
- * One prescription on its own page, sized for A4. `?print=1` opens the print
- * dialog straight away (reception's one-click print); `&job=` marks that print
- * job done once the dialog closes.
+ * One prescription on its own page, sized for A4 (a long one flows onto a
+ * second page). `?print=1` opens the print dialog straight away (reception's
+ * one-click print); `&job=` marks that print job done once the dialog has run,
+ * so a blocked or failed print window leaves the job on reception's list.
  */
 import { RX_PRINT_CSS, RxPaper, type RxDoc } from "@dsp/ui";
 import { ArrowLeft, Printer } from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
+import { PrintError } from "../components/PaperPicker";
 import { useAsync } from "../components/ui";
-import { useAuth } from "../lib/auth";
+import { loginPath, useAuth } from "../lib/auth";
 import { get, post } from "../lib/api";
 
 export default function RxView() {
@@ -35,8 +37,8 @@ export default function RxView() {
     if (rx.data) document.title = `${rx.data.rx.number ?? "Prescription"} · ${rx.data.rx.patient.name}`;
   }, [rx.data]);
 
-  if (!loading && !user) return <p className="p-10 text-center">Please sign in to the portal first.</p>;
-  if (rx.error) return <p className="p-10 text-center text-ember-deep">{rx.error}</p>;
+  if (!loading && !user) return <Navigate to={loginPath()} replace />;
+  if (rx.error) return <PrintError message={rx.error} onRetry={rx.reload} />;
 
   return (
     <div className="min-h-dvh bg-paper-2 px-3 py-6 print:p-0">

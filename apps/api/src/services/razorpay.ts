@@ -13,6 +13,19 @@ import { nowIso } from "../lib/db";
 export type RazorpayKeys = { keyId: string; keySecret: string; webhookSecret: string; source: "settings" | "env" | "none" };
 type Stored = { keyId: string; keySecret: string; webhookSecret: string; updatedBy?: string; updatedAt?: string };
 
+/**
+ * RAZORPAY_MOCK=1 fakes Razorpay for local tests. On a real (https) site it
+ * would mark unpaid orders as paid, so there it is refused and logged.
+ */
+function mockMode(env: Env): boolean {
+  if (env.RAZORPAY_MOCK !== "1") return false;
+  if ((env.PUBLIC_SITE_URL ?? "").startsWith("https://")) {
+    console.error(JSON.stringify({ msg: "razorpay_mock_refused", site: env.PUBLIC_SITE_URL }));
+    throw new Error("RAZORPAY_MOCK is set on a live site. Remove it from the worker settings.");
+  }
+  return true;
+}
+
 /** test or live, from the key prefix. */
 export const keyMode = (keyId: string) => (keyId.startsWith("rzp_live_") ? "live" : keyId.startsWith("rzp_test_") ? "test" : "unknown");
 
@@ -70,7 +83,7 @@ async function rzp<T>(keys: Pick<RazorpayKeys, "keyId" | "keySecret">, path: str
 
 /** Checks a key pair against Razorpay without creating anything. */
 export async function testRazorpayKeys(env: Env, keys?: { keyId: string; keySecret: string }) {
-  if (env.RAZORPAY_MOCK === "1") return { ok: true, message: "Mock mode (local tests)" };
+  if (mockMode(env)) return { ok: true, message: "Mock mode (local tests)" };
   const k = keys ?? (await razorpayKeys(env));
   if (!k.keySecret) return { ok: false, message: "No keys saved" };
   try {
@@ -82,7 +95,7 @@ export async function testRazorpayKeys(env: Env, keys?: { keyId: string; keySecr
 }
 
 export async function createOrder(env: Env, amountRupees: number, receipt: string, notes: Record<string, string>) {
-  if (env.RAZORPAY_MOCK === "1") return { id: `order_mock_${randomToken(9)}`, amount: amountRupees * 100 };
+  if (mockMode(env)) return { id: `order_mock_${randomToken(9)}`, amount: amountRupees * 100 };
   return rzp<{ id: string; amount: number }>(await razorpayKeys(env), "orders", { amount: amountRupees * 100, currency: "INR", receipt, notes, payment_capture: 1 });
 }
 
@@ -104,7 +117,7 @@ export async function webhookSignatureOk(env: Env, raw: ArrayBuffer, signature: 
 }
 
 export async function fetchPaymentMethod(env: Env, paymentId: string) {
-  if (env.RAZORPAY_MOCK === "1") return "upi";
+  if (mockMode(env)) return "upi";
   try {
     return (await rzp<{ method: string }>(await razorpayKeys(env), `payments/${paymentId}`)).method;
   } catch {
@@ -113,7 +126,7 @@ export async function fetchPaymentMethod(env: Env, paymentId: string) {
 }
 
 export async function refundPayment(env: Env, paymentId: string, amountRupees: number) {
-  if (env.RAZORPAY_MOCK === "1") return { id: `rfnd_mock_${randomToken(6)}` };
+  if (mockMode(env)) return { id: `rfnd_mock_${randomToken(6)}` };
   return rzp<{ id: string }>(await razorpayKeys(env), `payments/${paymentId}/refund`, { amount: amountRupees * 100, speed: "normal" });
 }
 
@@ -123,7 +136,7 @@ export async function refundPayment(env: Env, paymentId: string, amountRupees: n
 type QrEntity = { id: string; image_url: string; status: string; payments_amount_received: number; payments_count_received: number };
 
 export async function createQr(env: Env, amountRupees: number, description: string, notes: Record<string, string>) {
-  if (env.RAZORPAY_MOCK === "1") return { id: `qr_mock_${randomToken(9)}`, image_url: "https://placehold.co/300x300?text=Razorpay+QR", status: "active", payments_amount_received: 0, payments_count_received: 0 } as QrEntity;
+  if (mockMode(env)) return { id: `qr_mock_${randomToken(9)}`, image_url: "https://placehold.co/300x300?text=Razorpay+QR", status: "active", payments_amount_received: 0, payments_count_received: 0 } as QrEntity;
   return rzp<QrEntity>(await razorpayKeys(env), "payments/qr_codes", {
     type: "upi_qr",
     name: "DSP Neuro Center",
@@ -138,7 +151,7 @@ export async function createQr(env: Env, amountRupees: number, description: stri
 
 /** Paid amount (rupees) and the payment id, or null while unpaid. */
 export async function qrPaid(env: Env, qrId: string): Promise<{ amount: number; paymentId: string | null } | null> {
-  if (env.RAZORPAY_MOCK === "1") return { amount: Number.POSITIVE_INFINITY, paymentId: `pay_mockqr_${qrId.slice(-6)}` };
+  if (mockMode(env)) return { amount: Number.POSITIVE_INFINITY, paymentId: `pay_mockqr_${qrId.slice(-6)}` };
   const keys = await razorpayKeys(env);
   const q = await rzp<QrEntity>(keys, `payments/qr_codes/${qrId}`);
   if (!q.payments_amount_received) return null;
@@ -147,6 +160,6 @@ export async function qrPaid(env: Env, qrId: string): Promise<{ amount: number; 
 }
 
 export async function closeQr(env: Env, qrId: string) {
-  if (env.RAZORPAY_MOCK === "1") return;
+  if (mockMode(env)) return;
   await rzp(await razorpayKeys(env), `payments/qr_codes/${qrId}/close`, {}).catch(() => {});
 }

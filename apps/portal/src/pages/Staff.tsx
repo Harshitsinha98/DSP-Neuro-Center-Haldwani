@@ -2,7 +2,7 @@ import { DEPARTMENTS, DEPARTMENT_KEYS, PERMISSIONS, STAFF_TYPES, STAFF_TYPE_DEPA
 import { CalendarX, Copy, Stethoscope, UserPlus } from "@phosphor-icons/react";
 import { DoctorFeeAndAccess, DoctorLeaveSheet, DoctorLetterhead, EMPTY_DOCTOR, type DoctorInput } from "../components/DoctorForm";
 import { useState } from "react";
-import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
+import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useDialog, useToast } from "../components/ui";
 import { get, patch, post, put } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -133,6 +133,7 @@ export default function Staff() {
 }
 
 function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { person: U | null; data: Data; myRole: Role; myPerms: Permission[]; onClose: () => void; onSaved: (secret?: { name: string; username: string; password: string }) => void }) {
+  const dialog = useDialog();
   const toast = useToast();
   const [name, setName] = useState(person?.name ?? "");
   const [phone, setPhone] = useState(person?.phone ? person.phone.replace(/^91/, "") : "");
@@ -260,7 +261,7 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={async () => {
-                  if (!confirm(`Reset ${person.name}'s password? They will be logged out everywhere.`)) return;
+                  if (!(await dialog.confirm({ title: `Reset ${person.name}'s password?`, body: "They will be logged out on every device and get a new temporary password.", confirm: "Reset password", danger: true }))) return;
                   const r = await post<{ temporaryPassword: string }>(`/staff/${person.id}/reset-password`);
                   onSaved({ name: person.name, username: person.username, password: r.temporaryPassword });
                 }}

@@ -6,10 +6,10 @@ import { Link } from "react-router";
 import { Lightbox, Thumbs, Uploader, VitalsForm, istDateOf, type Attachment } from "../components/records";
 import { RxAttached } from "../components/RxAttached";
 import { BillMaker } from "../components/PharmacyBill";
-import { Empty, Sheet, Skeleton, useAsync, useToast } from "../components/ui";
+import { Empty, Hi, Sheet, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { useOnLive } from "../lib/live";
+import { useOnLive, useWakeLock } from "../lib/live";
 import { itemLabel, since, taskItems, type Task, type TaskItem } from "../lib/workflow";
 import { SideChips, TestSearch, useTests, type LabTest } from "../components/TestPicker";
 
@@ -20,6 +20,8 @@ type AmountRow = TaskItem & { amt: string; override?: boolean; overrideReason?: 
 const ICON = { vitals: Heartbeat, test: Flask, pharmacy: Pill, note: CheckCircle, consult: CheckCircle } as const;
 
 export default function Tasks() {
+  // The counter screen stays on while it is open (no dimming mid-shift).
+  useWakeLock();
   const { user } = useAuth();
   const data = useAsync(() => get<{ departments: string[]; tasks: MyTask[]; reports?: MyTask[] }>("/tasks/mine"), []);
   useOnLive(() => data.reload());
@@ -155,7 +157,7 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
               </p>
               {t.status === "pending" && t.kind !== "vitals" && (
                 <button type="button" disabled={busy} className="btn btn-primary w-full" onClick={() => run(() => post(`/tasks/${t.id}/start`), "Started")}>
-                  <Play size={18} weight="fill" /> Start {DEPARTMENTS[t.department]?.en}
+                  <Play size={18} weight="fill" /> Start {DEPARTMENTS[t.department]?.en}<Hi>शुरू करें</Hi>
                 </button>
               )}
 
@@ -211,7 +213,7 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                   )}
                   {can("pharmacy.manage") && (
                     <button type="button" className="btn btn-ember h-14 w-full text-base" onClick={() => setBilling(true)}>
-                      <Pill size={20} weight="fill" /> Make GST bill from prescription
+                      <Pill size={20} weight="fill" /> Make GST bill from prescription<Hi>बिल</Hi>
                     </button>
                   )}
                   {billing && <BillMaker appointmentId={t.appointment_id} onClose={() => setBilling(false)} onDone={() => (setBilling(false), onChanged())} />}
@@ -262,6 +264,7 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                             : later
                               ? "Sample taken, report later"
                               : "Test done"}
+                    {!(t.kind === "vitals" && !hasVitals) && !(t.kind === "test" && (missing || needsReason)) && <Hi>हो गया</Hi>}
                   </button>
                   {t.kind === "test" && (
                     <button type="button" className="w-full text-center text-sm font-semibold text-ink-2 hover:text-ember" onClick={() => setLater(!later)}>

@@ -1,6 +1,7 @@
 import { X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useBusy } from "../lib/busy";
 
 // ─── Toasts ────────────────────────────────────────────────────────────────
 
@@ -40,17 +41,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 // ─── Sheet / modal ─────────────────────────────────────────────────────────
 
-export function Sheet({ open, onClose, title, children, wide = false }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
+const sheetStack: symbol[] = [];
+
+export function Sheet({ open, onClose, title, children, wide = false, closable = true }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; closable?: boolean }) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   // Keep the latest onClose without re-running the effect: callers pass a new
   // function on every render, which used to re-focus fields while typing.
   const close = useRef(onClose);
   close.current = onClose;
+  // An open pop-up holds back the "update ready" reload.
+  useBusy(open);
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    // Pop-ups can open over pop-ups (a confirm over a sheet): Esc closes only the top one.
+    const me = Symbol();
+    sheetStack.push(me);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && sheetStack.at(-1) === me && close.current();
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
     // Focus the first field once on open (not the close button), unless the user already clicked into one.
@@ -61,7 +69,8 @@ export function Sheet({ open, onClose, title, children, wide = false }: { open: 
     return () => {
       clearTimeout(t);
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = "";
+      sheetStack.splice(sheetStack.indexOf(me), 1);
+      if (!sheetStack.length) document.body.style.overflow = "";
       prev?.focus();
     };
   }, [open]);
@@ -85,9 +94,11 @@ export function Sheet({ open, onClose, title, children, wide = false }: { open: 
               <h2 id={id} className="text-xl font-semibold">
                 {title}
               </h2>
-              <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full hover:bg-paper-2" aria-label="Close">
-                <X size={18} />
-              </button>
+              {closable && (
+                <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full hover:bg-paper-2" aria-label="Close">
+                  <X size={18} />
+                </button>
+              )}
             </div>
             {children}
           </motion.div>
@@ -97,7 +108,106 @@ export function Sheet({ open, onClose, title, children, wide = false }: { open: 
   );
 }
 
+// ─── Confirm / prompt dialogs (instead of window.confirm / window.prompt) ───
+
+type ConfirmOpts = { title: string; body?: ReactNode; confirm?: string; cancel?: string; danger?: boolean };
+type PromptOpts = ConfirmOpts & { label?: string; placeholder?: string; initial?: string; required?: boolean; minLength?: number; multiline?: boolean };
+type Ask = { kind: "confirm"; opts: ConfirmOpts; resolve: (v: boolean) => void } | { kind: "prompt"; opts: PromptOpts; resolve: (v: string | null) => void };
+type Dialogs = {
+  /** true when they press the confirm button; false on cancel, Esc or tapping outside. */
+  confirm: (o: ConfirmOpts) => Promise<boolean>;
+  /** The trimmed text, or null when cancelled. With `required`, empty text can't be sent. */
+  prompt: (o: PromptOpts) => Promise<string | null>;
+};
+const DialogCtx = createContext<Dialogs>({ confirm: async () => false, prompt: async () => null });
+export const useDialog = () => useContext(DialogCtx);
+
+export function DialogProvider({ children }: { children: ReactNode }) {
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [text, setText] = useState("");
+  const current = useRef<Ask | null>(null);
+  current.current = ask;
+  const cancelCurrent = () => {
+    const a = current.current;
+    if (a?.kind === "confirm") a.resolve(false);
+    else if (a?.kind === "prompt") a.resolve(null);
+  };
+  const confirm = useCallback(
+    (opts: ConfirmOpts) =>
+      new Promise<boolean>((resolve) => {
+        cancelCurrent();
+        setAsk({ kind: "confirm", opts, resolve });
+      }),
+    [],
+  );
+  const prompt = useCallback(
+    (opts: PromptOpts) =>
+      new Promise<string | null>((resolve) => {
+        cancelCurrent();
+        setText(opts.initial ?? "");
+        setAsk({ kind: "prompt", opts, resolve });
+      }),
+    [],
+  );
+  const close = () => {
+    cancelCurrent();
+    setAsk(null);
+  };
+  const o = ask?.opts;
+  const min = ask?.kind === "prompt" ? (ask.opts.minLength ?? (ask.opts.required ? 1 : 0)) : 0;
+  const ok = ask?.kind !== "prompt" || text.trim().length >= min;
+  const submit = () => {
+    if (!ask || !ok) return;
+    if (ask.kind === "confirm") ask.resolve(true);
+    else ask.resolve(text.trim());
+    current.current = null;
+    setAsk(null);
+  };
+  return (
+    <DialogCtx.Provider value={{ confirm, prompt }}>
+      {children}
+      <Sheet open={Boolean(ask)} onClose={close} title={o?.title ?? ""}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          {o?.body && <div className="text-sm text-ink-2">{o.body}</div>}
+          {ask?.kind === "prompt" && (
+            <Field label={ask.opts.label ?? (ask.opts.required ? "Reason (needed)" : "Reason (optional)")} className={o?.body ? "mt-4" : ""}>
+              {ask.opts.multiline ? (
+                <textarea className="input min-h-24" value={text} placeholder={ask.opts.placeholder} onChange={(e) => setText(e.target.value)} />
+              ) : (
+                <input className="input" value={text} placeholder={ask.opts.placeholder} onChange={(e) => setText(e.target.value)} />
+              )}
+            </Field>
+          )}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn btn-ghost" onClick={close}>
+              {o?.cancel ?? "Cancel"}
+            </button>
+            <button type="submit" className={`btn ${o?.danger ? "btn-ember" : "btn-primary"}`} disabled={!ok}>
+              {o?.confirm ?? "OK"}
+            </button>
+          </div>
+        </form>
+      </Sheet>
+    </DialogCtx.Provider>
+  );
+}
+
 // ─── Small pieces ──────────────────────────────────────────────────────────
+
+/** Short Hindi sub-label on a main action button: "Bill & complete · बिल". English stays first. */
+export function Hi({ children }: { children: ReactNode }) {
+  return (
+    <span lang="hi" className="font-normal opacity-80">
+      {" · "}
+      {children}
+    </span>
+  );
+}
 
 export function Field({ label, hint, children, className = "" }: { label: string; hint?: string; children: ReactNode; className?: string }) {
   return (

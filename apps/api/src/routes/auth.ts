@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
-import { endSession, requireAuth, startSession, toAuthUser } from "../lib/auth";
+import { endSession, requireAuth, sessionExpiresAt, startSession, toAuthUser } from "../lib/auth";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { auditStmt, clearRateLimit, hitRateLimit, nowIso } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
@@ -26,14 +26,16 @@ authRoutes.post("/login", async (c) => {
   const db = c.env.DB;
   const ip = clientIp(c);
   if (!(await hitRateLimit(db, `login:ip:${ip}`, 30, 15))) throw new ApiError(429, "Too many attempts. Wait 15 minutes.");
-  if (!(await hitRateLimit(db, `login:user:${username}`, 6, 15))) throw new ApiError(429, "Too many attempts for this username. Wait 15 minutes.");
+  // Locked per username + network, so someone guessing "reception" from one place doesn't lock out the real reception desk.
+  const userKey = `login:user:${username}:ip:${ip}`;
+  if (!(await hitRateLimit(db, userKey, 6, 15))) throw new ApiError(429, "Too many attempts for this username. Wait 15 minutes.");
 
   const row = await db.prepare("SELECT u.*, (SELECT 1 FROM doctor_profiles d WHERE d.user_id = u.id) AS is_doctor FROM users u WHERE u.username = ?").bind(username).first<any>();
   const ok = await verifyPassword(body.password, row?.password_hash ?? DUMMY_HASH);
   if (!row || !ok) throw new ApiError(401, "Wrong username or password");
   if (row.active !== 1) throw new ApiError(403, "This account is disabled. Contact the admin.");
 
-  await clearRateLimit(db, `login:user:${username}`);
+  await clearRateLimit(db, userKey);
   await startSession(c, row.id);
   await db.batch([
     db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(nowIso(), row.id),
@@ -47,7 +49,7 @@ authRoutes.post("/logout", async (c) => {
   return c.json({ ok: true });
 });
 
-authRoutes.get("/me", requireAuth, (c) => c.json({ user: c.get("user") }));
+authRoutes.get("/me", requireAuth, async (c) => c.json({ user: c.get("user"), expiresAt: await sessionExpiresAt(c) }));
 
 authRoutes.post("/password", requireAuth, async (c) => {
   const body = await readJson(c, z.object({ current: z.string().min(1), next: passwordSchema }));

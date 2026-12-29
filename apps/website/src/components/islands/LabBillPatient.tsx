@@ -1,6 +1,8 @@
 /** Patient's copy of the Lotus Diagnostic bill for tests (link sent on WhatsApp). */
 import { INVOICE_PRINT_CSS, LabInvoice, type LabInvoiceData, type LabStore } from "@dsp/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { friendlyError, publicRequest, type FriendlyError } from "../../lib/api";
+import LinkError from "./LinkError";
 
 type Data = { invoice: LabInvoiceData; store: LabStore };
 const COPY = {
@@ -11,15 +13,19 @@ const COPY = {
 export default function LabBillPatient({ lang }: { lang: "hi" | "en" }) {
   const c = COPY[lang];
   const [d, setD] = useState<Data | null>(null);
-  const [error, setError] = useState(false);
-  useEffect(() => {
+  const [error, setError] = useState<FriendlyError | "missing" | null>(null);
+  const load = useCallback(() => {
     const p = new URLSearchParams(location.search);
-    fetch(`/api/public/lab-bills/${encodeURIComponent(p.get("id") ?? "")}?t=${encodeURIComponent(p.get("t") ?? "")}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
+    const id = p.get("id") ?? "";
+    const t = p.get("t") ?? "";
+    if (!id || !t) return setError("missing");
+    setError(null);
+    publicRequest<Data>(`/lab-bills/${encodeURIComponent(id)}?t=${encodeURIComponent(t)}`)
       .then(setD)
-      .catch(() => setError(true));
-  }, []);
-  if (error) return <p className="rounded-2xl bg-card p-6 text-ink-2 ring-1 ring-rule">{c.notFound}</p>;
+      .catch((err) => setError(friendlyError(err, lang)));
+  }, [lang]);
+  useEffect(load, [load]);
+  if (error) return <LinkError lang={lang} error={error} notFound={c.notFound} onRetry={load} />;
   if (!d) return <p className="text-muted">{c.loading}</p>;
   return (
     <div>

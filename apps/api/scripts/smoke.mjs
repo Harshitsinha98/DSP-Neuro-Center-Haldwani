@@ -42,8 +42,9 @@ check("bookable day found", Boolean(day), days.data);
 check("sundays closed", days.data.days.filter((d) => new Date(d.date).getUTCDay() === 0).every((d) => !d.open));
 
 const slots = await call("GET", `/public/services/consultation/slots?date=${day.date}`);
-const slot = slots.data.sessions.flatMap((s) => s.slots).find((s) => s.available >= 3);
-check("slot with 3 seats", Boolean(slot), slots.data);
+// Online, a slot shows at most 2 free seats (the unconfirmed-booking limit), even with 3 seats free.
+const slot = slots.data.sessions.flatMap((s) => s.slots).find((s) => s.available >= 2);
+check("slot with 2 online seats", Boolean(slot), slots.data);
 
 const names = ["Ramesh Kumar", "Suresh Kumar", "Mahesh Kumar", "Naresh Kumar"];
 const made = [];
@@ -60,10 +61,11 @@ for (let i = 0; i < names.length; i++) {
   });
   made.push(r);
 }
-check("first three bookings succeed", made.slice(0, 3).every((r) => r.status === 201), made.map((r) => r.data));
-check("fourth booking rejected as slot full", made[3].status === 409 && made[3].data.code === "slot_full", made[3].data);
-const tokens = made.slice(0, 3).map((r) => r.data.booking.token);
-check("tokens are sequential within the slot", new Set(tokens).size === 3, tokens);
+// Unconfirmed online bookings may hold at most 2 seats of a slot (public.ts UNVERIFIED_PER_SLOT).
+check("first two bookings succeed", made.slice(0, 2).every((r) => r.status === 201), made.map((r) => r.data));
+check("third and fourth online bookings rejected as slot full", made.slice(2).every((r) => r.status === 409 && r.data.code === "slot_full"), made.slice(2).map((r) => r.data));
+const tokens = made.slice(0, 2).map((r) => r.data.booking.token);
+check("tokens are sequential within the slot", new Set(tokens).size === 2, tokens);
 
 const dup = await call("POST", "/public/bookings", { service: "consultation", date: day.date, slot: slots.data.sessions[0].slots.at(-1).start, name: "Ramesh Kumar", phone: "9876543210", consent: true });
 check("duplicate same-day booking rejected", dup.status === 409 && dup.data.code === "duplicate", dup.data);
@@ -111,13 +113,15 @@ const csrf = await fetch(`${B}/appointments/x/status`, { method: "PATCH", header
 check("mutations without portal header are blocked", csrf.status === 403);
 
 const list = await call("GET", `/appointments?date=${day.date}`, null, { staff: true });
-check("staff sees day list", list.status === 200 && list.data.appointments.length >= 4, list.data);
+check("staff sees day list", list.status === 200 && list.data.appointments.length >= 3, list.data);
 const appt = list.data.appointments.find((a) => a.status === "booked");
 const confirm = await call("PATCH", `/appointments/${appt.id}/status`, { status: "confirmed" }, { staff: true });
 check("staff confirms booking", confirm.data.appointment?.status === "confirmed" && confirm.data.appointment.verified_at, confirm.data);
 const illegal = await call("PATCH", `/appointments/${appt.id}/status`, { status: "in_consultation" }, { staff: true });
 check("illegal status jump rejected", illegal.status === 409);
 
+// Online can fill only 2 of the 3 seats; reception takes the last one (staff bookings have no such limit).
+await call("POST", "/appointments", { serviceId: "svc_opd", date: day.date, slot: slot.start, patient: { name: "Phone Booking", phone: "9811111112" }, source: "phone" }, { staff: true });
 const walk = await call("POST", "/appointments", { serviceId: "svc_opd", date: day.date, slot: slot.start, patient: { name: "Walk In", phone: "9811111111" }, source: "walk_in", overbook: true }, { staff: true });
 check("staff can overbook a full slot", walk.status === 201 && walk.data.appointment.token_no > 72, walk.data);
 

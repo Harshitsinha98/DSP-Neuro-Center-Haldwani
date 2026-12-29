@@ -23,6 +23,7 @@ META_GRAPH_VERSION = "v22.0"
 #   META_APP_SECRET        CodeSkate Meta app secret
 #   META_ES_CONFIG_ID      Embedded Signup configuration id for this clinic
 #   WHATSAPP_VERIFY_TOKEN  random string Meta echoes back when verifying the webhook
+#   BACKUP_TOKEN           32+ char random string for the nightly backup job (/api/backup/*; unset = 404). See docs/BACKUP.md
 
 [[d1_databases]]
 binding = "DB"

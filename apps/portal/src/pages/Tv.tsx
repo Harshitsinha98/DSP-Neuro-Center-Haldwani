@@ -1,6 +1,7 @@
 import { formatTime12, istNow } from "@dsp/shared";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import { useWakeLock } from "../lib/live";
 
 type TvData = {
   clinic: { nameEn: string; nameHi: string };
@@ -59,6 +60,8 @@ function announce(token: string) {
 
 /** Full-screen waiting-room display. Opened on the TV with the link from Settings → TV screen. */
 export default function Tv() {
+  // The waiting-room TV must not go to sleep.
+  useWakeLock();
   const [key] = useState(() => {
     const k = new URLSearchParams(location.search).get("k");
     if (k) localStorage.setItem("dsp:tv-key", k);

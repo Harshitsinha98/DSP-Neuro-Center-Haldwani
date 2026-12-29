@@ -2,7 +2,7 @@ import { DEPARTMENTS, addDays, displayMobile, formatDateLong, istNow } from "@ds
 import { DownloadSimple } from "@phosphor-icons/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Empty, PageHead, Sheet, Skeleton, useAsync, useToast } from "../components/ui";
+import { Empty, PageHead, Sheet, Skeleton, useAsync, useDialog, useToast } from "../components/ui";
 import { del, get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -617,6 +617,7 @@ const PAY_STATUS = { paid: ["Paid", "bg-sage-soft text-sage"], refund_due: ["Ref
 
 /** Razorpay payments for OPD fees: paid in advance, refunds owed after cancellations. */
 function OnlinePayments({ list, canRefund, onChanged }: { list: Coll["payments"]; canRefund: boolean; onChanged: () => void }) {
+  const dialog = useDialog();
   const toast = useToast();
   return (
     <section className="mt-8">
@@ -638,7 +639,7 @@ function OnlinePayments({ list, canRefund, onChanged }: { list: Coll["payments"]
                 type="button"
                 className="text-xs font-semibold text-ember-deep hover:underline print:hidden"
                 onClick={async () => {
-                  if (!confirm(`Refund ${rupee(p.amount)} to ${p.patient_name} through Razorpay?`)) return;
+                  if (!(await dialog.confirm({ title: `Refund ${rupee(p.amount)} to ${p.patient_name}?`, body: "The refund goes back through Razorpay and reaches the patient in 5–7 days.", confirm: "Refund", danger: true }))) return;
                   try {
                     await post(`/payments/${p.id}/refund`);
                     toast("Refund started. It reaches the patient in 5–7 days.");

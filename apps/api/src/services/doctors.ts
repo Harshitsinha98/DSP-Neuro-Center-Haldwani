@@ -4,6 +4,7 @@
  * and owns every visit that isn't assigned to someone else.
  */
 import { FULL_ACCESS, RECORD_SECTIONS, type RecordAccess, type RecordSection } from "@dsp/shared";
+
 import type { Context } from "hono";
 import type { AppEnv, AuthUser } from "../env";
 import { ApiError } from "../lib/http";
@@ -89,13 +90,56 @@ export async function isAssigned(db: D1Database, doctorId: string, patientId: st
   return Boolean(r);
 }
 
-/** Throws 403 when a doctor limited to their own patients opens someone else's file. */
-export async function assertPatientAccess(c: Context<AppEnv>, patientId: string) {
+/**
+ * Throws 403 when a doctor limited to their own patients opens someone else's
+ * file, or (with `section`) a part of the file the admin hid from them.
+ * Admins, staff and doctors with full access pass straight through.
+ */
+export async function assertPatientAccess(c: Context<AppEnv>, patientId: string, section?: RecordSection) {
   const access = await accessFor(c);
   if (access.scope === "assigned" && !(await isAssigned(c.env.DB, c.get("user").id, patientId))) {
     throw new ApiError(403, "This patient has not been sent to you");
   }
+  if (section && access.hide.includes(section)) throw new ApiError(403, `${RECORD_SECTIONS[section]} are hidden for your account`);
   return access;
+}
+
+/** The same rule for a visit (appointment id). Returns the patient id with the access. */
+export async function assertVisitAccess(c: Context<AppEnv>, appointmentId: string, section?: RecordSection) {
+  const row = await c.env.DB.prepare("SELECT patient_id FROM appointments WHERE id = ?").bind(appointmentId).first<{ patient_id: string }>();
+  if (!row) throw new ApiError(404, "Visit not found");
+  return { patientId: row.patient_id, access: await assertPatientAccess(c, row.patient_id, section) };
+}
+
+/**
+ * Patients "assigned" to doctor `?` (bind the doctor id twice), as a subquery
+ * with its own aliases so it can sit inside queries that already use a / s.
+ * Same rule as isAssigned().
+ */
+const ASSIGNED_PATIENTS_SQL = `SELECT a2.patient_id FROM appointments a2 JOIN services s2 ON s2.id = a2.service_id
+  WHERE COALESCE(a2.doctor_id, s2.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1)) = ?
+  UNION SELECT patient_id FROM tasks WHERE kind = 'consult' AND assigned_to = ?`;
+
+/**
+ * For lists of visits / patients: an SQL fragment (" AND <col> IN (...)") that
+ * keeps only the current doctor's patients when they are limited to assigned
+ * patients, else "". Use with accessFor().
+ */
+export function patientScope(c: Context<AppEnv>, access: RecordAccess, col = "a.patient_id"): { sql: string; binds: string[] } {
+  if (access.scope !== "assigned") return { sql: "", binds: [] };
+  const id = c.get("user").id;
+  return { sql: ` AND ${col} IN (${ASSIGNED_PATIENTS_SQL})`, binds: [id, id] };
+}
+
+/** Blanks the phone fields of list rows when the admin hid contact details from this doctor. */
+export function redactRows<T extends Record<string, unknown>>(access: RecordAccess, rows: T[], phoneFields: string[] = ["patient_phone"]): T[] {
+  const hideContact = access.hide.includes("contact");
+  if (!hideContact) return rows;
+  return rows.map((r) => {
+    const out: Record<string, unknown> = { ...r };
+    for (const f of phoneFields) if (f in out) out[f] = null;
+    return out as T;
+  });
 }
 
 /** Letterhead fields for a prescription: clinic pad, with the signing doctor's own block. */

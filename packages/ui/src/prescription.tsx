@@ -346,16 +346,35 @@ export function RxFooter({ doc }: { doc: Pick<RxDoc, "pad"> }) {
  * A4 sheet. `children` replaces the body (the doctor's editor); otherwise
  * the read-only body is drawn. Type scales with the sheet width so the page
  * looks the same on a phone, the doctor's screen and paper. On screen the
- * sheet is at least A4-tall and grows if a small phone wraps more lines;
- * printing always gives exactly one A4 page.
+ * sheet is at least A4-tall and grows if there is more to show.
+ *
+ * Printing: a prescription that fits gives exactly one A4 page, as before.
+ * A longer one (class `rx-long`) flows onto further pages instead of being
+ * cut off: letterhead on page 1, signature and footer at the end, no medicine
+ * split across two pages. `onLength` tells the editor when that happens.
  */
-export function RxPaper({ doc, children, className = "" }: { doc: RxDoc; children?: ReactNode; className?: string; grow?: boolean }) {
+export function RxPaper({ doc, children, className = "", onLength }: { doc: RxDoc; children?: ReactNode; className?: string; grow?: boolean; onLength?: (long: boolean) => void }) {
   const ref = useRef<HTMLElement>(null);
   const [w, setW] = useState(794);
+  const [long, setLong] = useState(false);
+  const report = useRef(onLength);
+  report.current = onLength;
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([e]) => e && setW(e.contentRect.width));
+    const ro = new ResizeObserver(([e]) => {
+      if (!e) return;
+      const width = e.contentRect.width;
+      setW(width);
+      // Height on paper: everything is sized in em, and print uses 15px at 210 mm (794px) wide,
+      // so scale by the font size. Taller than A4 (1123px) = more than one page.
+      const font = Math.max(9, (width / 794) * 15);
+      const isLong = width > 0 && (el.offsetHeight * 15) / font > 1123 + 6;
+      setLong((was) => {
+        if (was !== isLong) report.current?.(isLong);
+        return isLong;
+      });
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -363,9 +382,11 @@ export function RxPaper({ doc, children, className = "" }: { doc: RxDoc; childre
   return (
     <article
       ref={ref}
-      className={`rx-paper relative mx-auto flex w-full max-w-[210mm] flex-col bg-white text-left text-[#1c1c1c] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.55),0_0_0_1px_rgba(0,0,0,0.06)] ${className}`}
+      className={`rx-paper relative mx-auto flex w-full max-w-[210mm] flex-col bg-white text-left text-[#1c1c1c] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.55),0_0_0_1px_rgba(0,0,0,0.06)] ${long ? "rx-long" : ""} ${className}`}
       style={{ fontSize: size, minHeight: w * 1.414 }}
     >
+      {/* Later pages get a top margin; page 1 keeps the letterhead at the top edge. */}
+      {long && <style>{RX_LONG_PAGE_CSS}</style>}
       {doc.status !== "final" && !children && (
         <span className="pointer-events-none absolute top-[42%] left-1/2 z-10 -translate-x-1/2 -rotate-[18deg] rounded-[0.3em] border-[3px] border-[#c9432a]/35 px-[0.6em] text-[3.4em] font-bold tracking-widest text-[#c9432a]/25 select-none print:hidden">
           DRAFT
@@ -374,21 +395,33 @@ export function RxPaper({ doc, children, className = "" }: { doc: RxDoc; childre
       <RxLetterhead doc={doc} />
       <RxPatientLine doc={doc} />
       {children ?? <RxReadBody data={doc.data} />}
-      <RxSignature doc={doc} />
-      <RxFooter doc={doc} />
+      <div className="rx-end mt-auto">
+        <RxSignature doc={doc} />
+        <RxFooter doc={doc} />
+      </div>
     </article>
   );
 }
 
-/** Print rules: one A4 page, no browser margins, no shadows. */
+// Global page margins while a long prescription is on the page. A one-page sheet printed
+// alongside it (the patient link can show several) is shortened to fit inside those margins.
+const RX_LONG_PAGE_CSS = `@page { size: A4; margin: 12mm 0 10mm } @page :first { margin-top: 0 } @media print { .rx-paper:not(.rx-long) { height: 275mm !important } }`;
+
+/**
+ * Print rules: one A4 page with no browser margins and no shadows; a long
+ * prescription (.rx-long) flows onto more pages without cutting anything.
+ */
 export const RX_PRINT_CSS = `
 @page { size: A4; margin: 0 }
 @media print {
   html, body { background: #fff !important; }
   body * { visibility: hidden; }
   .rx-print, .rx-print * { visibility: visible; }
-  .rx-print { position: absolute; inset: 0; }
+  .rx-print { position: absolute; left: 0; top: 0; width: 210mm; }
   .rx-paper { box-shadow: none !important; max-width: none !important; width: 210mm !important; height: 297mm !important; min-height: 0 !important; aspect-ratio: auto !important; font-size: 15px !important; overflow: hidden !important; }
   .rx-paper { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .rx-paper.rx-long { height: auto !important; overflow: visible !important; display: block !important; }
+  .rx-paper.rx-long li, .rx-paper.rx-long .rx-end { break-inside: avoid; page-break-inside: avoid; }
+  .rx-paper.rx-long .rx-end { margin-top: 1.5em; }
   .no-print { display: none !important; }
 }`;

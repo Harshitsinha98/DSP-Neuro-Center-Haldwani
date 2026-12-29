@@ -27,6 +27,32 @@ const ALLOWED_TYPES: Record<string, string> = {
   "application/pdf": "pdf",
 };
 
+/** File type from its first bytes (magic numbers), or null when it isn't one we accept. */
+function sniffType(b: Uint8Array): string | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.slice(from, to));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && ascii(1, 8) === "PNG\r\n\x1a\n") return "image/png";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  if (ascii(0, 5) === "%PDF-") return "application/pdf";
+  // HEIC/HEIF (iPhone photos): an ISO box "ftyp" with a HEIF brand.
+  if (ascii(4, 8) === "ftyp" && ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"].includes(ascii(8, 12))) return "image/heic";
+  return null;
+}
+
+/** Ids sent with a write must belong to the same patient, so a record can't be attached to someone else's visit. */
+async function assertBelongs(db: D1Database, patientId: string, ids: { visitId?: string | null; taskId?: string | null; appointmentId?: string | null }) {
+  const checks: [string | null | undefined, string, string][] = [
+    [ids.visitId, "visits", "Visit"],
+    [ids.taskId, "tasks", "Task"],
+    [ids.appointmentId, "appointments", "Visit"],
+  ];
+  for (const [id, table, label] of checks) {
+    if (!id) continue;
+    const ok = await db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND patient_id = ?`).bind(id, patientId).first();
+    if (!ok) throw new ApiError(422, `${label} does not belong to this patient`);
+  }
+}
+
 patientRoutes.get("/", requirePermission("patients.view"), async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   const db = c.env.DB;
@@ -138,6 +164,8 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
     return c.json({ mergedInto: kept, patient: { id: patient.id, uid: patient.uid, name: patient.name, merged_into: patient.merged_into } });
   }
   const access = await assertPatientAccess(c, patient.id);
+  // Read audit: one row each time a staff member opens the file (lists and search are not logged).
+  await auditStmt(db, me.id, "view", "patient", patient.id).run();
   // The admin can see archived files (to restore one archived by mistake).
   const withArchived = me.role === "admin" && c.req.query("archived") === "1";
   const [visits, vitals, attachments, appts, tasks, bills, rxs] = await Promise.all([
@@ -243,6 +271,8 @@ patientRoutes.post("/:id/visits", requirePermission("records.vitals"), async (c)
   const db = c.env.DB;
   const patient = await db.prepare("SELECT id, phone FROM patients WHERE id = ?").bind(c.req.param("id")).first<{ id: string; phone: string }>();
   if (!patient) throw new ApiError(404, "Patient not found");
+  await assertPatientAccess(c, patient.id);
+  await assertBelongs(db, patient.id, { appointmentId: body.appointmentId });
   const id = newId("vis");
   const ts = nowIso();
   const date = body.date ?? istNow().date;
@@ -264,6 +294,7 @@ patientRoutes.patch("/:id/visits/:visitId", requirePermission("records.vitals"),
   const body = await readJson(c, visitSchema.omit({ appointmentId: true }));
   assertClinicalFields(c, body);
   const db = c.env.DB;
+  await assertPatientAccess(c, c.req.param("id"));
   const visit = await db
     .prepare("SELECT v.*, p.phone FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id = ? AND v.patient_id = ?")
     .bind(c.req.param("visitId"), c.req.param("id"))
@@ -316,6 +347,8 @@ patientRoutes.post("/:id/vitals", requirePermission("records.vitals"), async (c)
   );
   const db = c.env.DB;
   if (!(await db.prepare("SELECT 1 FROM patients WHERE id = ?").bind(c.req.param("id")).first())) throw new ApiError(404, "Patient not found");
+  await assertPatientAccess(c, c.req.param("id"));
+  await assertBelongs(db, c.req.param("id"), { visitId: body.visitId });
   const id = newId("vit");
   await db.batch([
     db
@@ -336,25 +369,29 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
   const db = c.env.DB;
   const patientId = c.req.param("id");
   if (!(await db.prepare("SELECT 1 FROM patients WHERE id = ?").bind(patientId).first())) throw new ApiError(404, "Patient not found");
+  await assertPatientAccess(c, patientId);
   const len = Number(c.req.header("Content-Length") ?? 0);
   if (len > MAX_UPLOAD_BYTES + 64 * 1024) throw new ApiError(413, "File is larger than 15 MB");
   const form = await c.req.formData();
   const file = form.get("file");
   if (!(file instanceof File)) throw new ApiError(422, "file is required");
   if (file.size > MAX_UPLOAD_BYTES) throw new ApiError(413, "File is larger than 15 MB");
-  const ext = ALLOWED_TYPES[file.type];
-  if (!ext) throw new ApiError(422, "Only JPG, PNG, WEBP, HEIC or PDF files are allowed");
+  // The browser's type is only a hint: the file's first bytes decide what it is.
+  const type = sniffType(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+  const ext = type ? ALLOWED_TYPES[type] : undefined;
+  if (!type || !ext) throw new ApiError(422, "Only JPG, PNG, WEBP, HEIC or PDF files are allowed");
   const category = String(form.get("category") ?? "other");
   if (!(ATTACHMENT_CATEGORIES as readonly string[]).includes(category)) throw new ApiError(422, "Unknown category");
   const caption = String(form.get("caption") ?? "").slice(0, 200) || null;
   const visitId = String(form.get("visitId") ?? "") || null;
   const taskId = String(form.get("taskId") ?? "") || null;
   const takenOn = String(form.get("takenOn") ?? "");
+  await assertBelongs(db, patientId, { visitId, taskId });
 
   const id = newId("att");
   const key = `patients/${patientId}/${istNow().date.slice(0, 7)}/${id}.${ext}`;
   await c.env.FILES.put(key, file.stream(), {
-    httpMetadata: { contentType: file.type },
+    httpMetadata: { contentType: type },
     customMetadata: { patientId, uploadedBy: me.id, category },
   });
   try {
@@ -364,7 +401,7 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
           `INSERT INTO attachments (id, patient_id, visit_id, task_id, category, r2_key, content_type, size_bytes, caption, taken_on, uploaded_by, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, patientId, visitId, taskId, category, key, file.type, file.size, caption, isDate(takenOn) ? takenOn : null, me.id, nowIso()),
+        .bind(id, patientId, visitId, taskId, category, key, type, file.size, caption, isDate(takenOn) ? takenOn : null, me.id, nowIso()),
       auditStmt(db, me.id, "upload", "attachment", id, { patient: patientId, category, size: file.size }),
     ]);
   } catch (err) {
@@ -384,6 +421,7 @@ patientRoutes.get("/:id/attachments/:attId/file", requirePermission("patients.vi
   if (!row || (row.archived && c.get("user").role !== "admin")) throw new ApiError(404, "File not found");
   const obj = await c.env.FILES.get(row.r2_key);
   if (!obj) throw new ApiError(404, "File missing from storage");
+  await auditStmt(c.env.DB, c.get("user").id, "download", "attachment", c.req.param("attId"), { patient: c.req.param("id") }).run();
   return new Response(obj.body, {
     headers: {
       "Content-Type": row.content_type,
@@ -399,6 +437,7 @@ patientRoutes.patch("/:id/attachments/:attId", requirePermission("records.upload
   const me = c.get("user");
   const body = await readJson(c, z.object({ archived: z.boolean().optional(), caption: z.string().max(200).nullable().optional(), category: z.enum(ATTACHMENT_CATEGORIES).optional() }));
   if (body.archived === false && me.role !== "admin") throw new ApiError(403, "Only the admin can restore an archived file");
+  await assertPatientAccess(c, c.req.param("id"));
   const db = c.env.DB;
   const res = await db.batch([
     db

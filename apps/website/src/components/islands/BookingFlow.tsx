@@ -2,8 +2,10 @@ import { formatDateLong, formatTimeFor, istNow, monthName, weekdayName, normaliz
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearSavedBookings, icsFor, localManageHref } from "../../lib/saved";
-import { ApiError, api, getConfig, type Booking, type DayInfo, type PublicConfig, type PublicService, type SessionSlots } from "../../lib/api";
+import { api, friendlyError, getConfig, type Booking, type DayInfo, type FriendlyError, type PublicConfig, type PublicService, type SessionSlots } from "../../lib/api";
+import ErrorNote from "./ErrorNote";
 import PayOnline from "./PayOnline";
+import Turnstile, { TURNSTILE_SITEKEY } from "./Turnstile";
 
 type Lang = "hi" | "en";
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -20,14 +22,18 @@ const COPY = {
     noSlots: "इस दिन कोई समय खाली नहीं है। दूसरा दिन चुनें।",
     name: "मरीज़ का पूरा नाम",
     phone: "मोबाइल नंबर",
-    phoneHint: "इसी नंबर पर WhatsApp कन्फर्मेशन और याद दिलाने का मैसेज आएगा",
+    phoneHint: "इसी नंबर से आपकी बुकिंग खुलेगी। ज़रूरत हुई तो रिसेप्शन इसी पर कॉल करेगा।",
     age: "उम्र",
     gender: "लिंग",
     genders: { male: "पुरुष", female: "महिला", other: "अन्य" },
     complaint: "तकलीफ़ (ज़रूरी नहीं)",
     complaintPh: "जैसे: 2 हफ़्ते से कमर से पैर तक दर्द",
     referred: "डॉक्टर ने यह जाँच लिखी है",
-    consent: "मैं सहमति देता/देती हूँ कि DSP Neuro Center मेरी यह जानकारी बुकिंग और इलाज के लिए सुरक्षित रखे, और इस नंबर पर बुकिंग, याद दिलाने और फ़ॉलो-अप के WhatsApp मैसेज भेजे।",
+    consent: "मैं सहमति देता/देती हूँ कि DSP Neuro Center (लोटस डायग्नोस्टिक और दक्ष मेडिकल स्टोर सहित) मेरी यह जानकारी बुकिंग, इलाज, बिल और क़ानूनी रिकॉर्ड के लिए सुरक्षित रखे।",
+    consentRequired: "ज़रूरी",
+    whatsapp: "WhatsApp पर रिमाइंडर, पर्ची और बिल भेजें",
+    whatsappOptional: "अपनी मर्ज़ी से",
+    whatsappWhy: "फ़ायदा: बुकिंग का मैसेज, एक दिन पहले याद दिलाना, और डॉक्टर का पर्चा, जाँच व दवा का बिल सीधे आपके फ़ोन पर। कभी भी STOP लिखकर बंद कर सकते हैं। न चुनें तो भी बुकिंग होगी।",
     privacy: "प्राइवेसी नीति",
     next: "आगे",
     back: "पीछे",
@@ -38,11 +44,13 @@ const COPY = {
     errName: "कम से कम 2 अक्षर का नाम लिखें",
     errPhone: "10 अंकों का सही मोबाइल नंबर लिखें",
     errConsent: "आगे बढ़ने के लिए सहमति ज़रूरी है",
+    errCaptcha: "सुरक्षा जाँच पूरी होने दें, फिर बुकिंग पक्की करें।",
     doneTitle: "टोकन बुक हो गया",
     doneSub: "बस एक क़दम बाकी है: WhatsApp पर कन्फर्म करें।",
     doneSubAuto: "कन्फर्मेशन और टोकन का मैसेज आपके WhatsApp पर भेज दिया गया है।",
     noMsg: "मैसेज नहीं आया? यहाँ से WhatsApp पर कन्फर्म करें",
     doneSubNoWa: "क्लिनिक से जल्द ही कॉल करके आपकी बुकिंग कन्फर्म की जाएगी।",
+    doneSubNoOptIn: "आपकी बुकिंग इसी स्क्रीन पर पक्की है। WhatsApp पर मैसेज नहीं आएगा, इसलिए नीचे लिखा टोकन और बुकिंग ID लिख लें या स्क्रीनशॉट ले लें। ज़रूरत हुई तो रिसेप्शन आपको कॉल कर सकता है।",
     waCta: "WhatsApp पर कन्फर्म करें",
     waNote: "WhatsApp खुलेगा और मैसेज पहले से लिखा होगा। बस भेज दें।",
     token: "टोकन",
@@ -54,7 +62,7 @@ const COPY = {
     arrive: "कृपया समय से 10 मिनट पहले पहुँचें।",
     prep: "तैयारी",
     today: "आज",
-    loadError: "समय लोड नहीं हो पाया। इंटरनेट जाँचें या क्लिनिक पर कॉल करें।",
+    loadError: "समय लोड नहीं हो पाया।",
     retry: "फिर कोशिश करें",
     min: "मिनट",
     another: "एक और बुकिंग",
@@ -65,6 +73,12 @@ const COPY = {
       "ऊपर “मेरी बुकिंग” में मोबाइल नंबर से लॉग-इन करके अपनी सारी बुकिंग देखें।",
       "दूसरे फ़ोन से: “मेरी बुकिंग” में बुकिंग ID और मोबाइल नंबर डालें।",
       "एक दिन पहले शाम को WhatsApp पर याद दिलाने का मैसेज आएगा।",
+    ],
+    howNoOptIn: [
+      "ऊपर लिखा टोकन और बुकिंग ID संभालकर रखें (स्क्रीनशॉट ले लें)।",
+      "“मेरी बुकिंग” में बुकिंग ID और मोबाइल नंबर डालकर कभी भी अपनी बुकिंग देखें।",
+      "रिसेप्शन पर अपना नाम और टोकन बताएँ।",
+      "ज़रूरत हुई तो रिसेप्शन इसी नंबर पर कॉल कर सकता है।",
     ],
   },
   en: {
@@ -78,14 +92,18 @@ const COPY = {
     noSlots: "No free time on this day. Please pick another day.",
     name: "Patient's full name",
     phone: "Mobile number",
-    phoneHint: "WhatsApp confirmation and reminders go to this number",
+    phoneHint: "Your booking is found with this number. Reception may call it if needed.",
     age: "Age",
     gender: "Gender",
     genders: { male: "Male", female: "Female", other: "Other" },
     complaint: "Problem (optional)",
     complaintPh: "e.g. pain from back to leg for 2 weeks",
     referred: "The doctor has prescribed this test",
-    consent: "I agree that DSP Neuro Center may store and use these details for my booking and treatment, and send booking, reminder and follow-up messages to this number on WhatsApp.",
+    consent: "I agree that DSP Neuro Center (including Lotus Diagnostic and Daksh Medical Store) may keep these details for my booking, treatment, bills and the records the law requires.",
+    consentRequired: "Required",
+    whatsapp: "Send reminders, prescriptions and bills on WhatsApp",
+    whatsappOptional: "Optional",
+    whatsappWhy: "Why: booking message, a reminder the day before, and the doctor's prescription, test and medicine bills straight to your phone. Reply STOP any time to end it. You can book without it.",
     privacy: "Privacy policy",
     next: "Continue",
     back: "Back",
@@ -96,11 +114,13 @@ const COPY = {
     errName: "Enter a name of at least 2 letters",
     errPhone: "Enter a valid 10 digit mobile number",
     errConsent: "Consent is required to continue",
+    errCaptcha: "Let the security check finish, then confirm the booking.",
     doneTitle: "Your token is booked",
     doneSub: "One last step: confirm it on WhatsApp.",
     doneSubAuto: "Your confirmation and token have been sent to your WhatsApp.",
     noMsg: "No message? Confirm on WhatsApp here",
     doneSubNoWa: "The clinic will call you shortly to confirm the booking.",
+    doneSubNoOptIn: "Your booking is confirmed on this screen. No WhatsApp message will come, so note down the token and booking ID below or take a screenshot. Reception may call you if needed.",
     waCta: "Confirm on WhatsApp",
     waNote: "WhatsApp opens with the message already typed. Just press send.",
     token: "Token",
@@ -112,7 +132,7 @@ const COPY = {
     arrive: "Please arrive 10 minutes early.",
     prep: "Preparation",
     today: "Today",
-    loadError: "Could not load times. Check your internet or call the clinic.",
+    loadError: "Could not load the times.",
     retry: "Try again",
     min: "min",
     another: "Make another booking",
@@ -124,11 +144,17 @@ const COPY = {
       "From another phone: enter your booking ID and mobile number in “My booking”.",
       "The evening before, you get a WhatsApp reminder.",
     ],
+    howNoOptIn: [
+      "Keep the token and booking ID shown above (take a screenshot).",
+      "See your booking any time under “My booking” with the booking ID and mobile number.",
+      "Tell reception your name and token when you arrive.",
+      "Reception may call this number if needed.",
+    ],
   },
 };
 
-type Form = { name: string; phone: string; age: string; gender: "" | "male" | "female" | "other"; complaint: string; referred: boolean; consent: boolean; website: string };
-type Done = { booking: Booking; manageUrl: string; whatsappUrl: string | null; auto: boolean };
+type Form = { name: string; phone: string; age: string; gender: "" | "male" | "female" | "other"; complaint: string; referred: boolean; consent: boolean; whatsapp: boolean; website: string };
+type Done = { booking: Booking; manageUrl: string; whatsappUrl: string | null; auto: boolean; optIn: boolean };
 
 function readParams() {
   if (typeof window === "undefined") return { service: null, date: null, slot: null };
@@ -140,15 +166,20 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
   const c = COPY[lang];
   const reduce = useReducedMotion();
   const [config, setConfig] = useState<PublicConfig | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<FriendlyError | null>(null);
+  // Bumped by "Try again" so the days/slots effects run again after a failure.
+  const [reload, setReload] = useState(0);
   const [step, setStep] = useState(0);
   const [service, setService] = useState<PublicService | null>(null);
   const [days, setDays] = useState<DayInfo[] | null>(null);
   const [date, setDate] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSlots[] | null>(null);
   const [slot, setSlot] = useState<string | null>(null);
-  const [form, setForm] = useState<Form>({ name: "", phone: "", age: "", gender: "", complaint: "", referred: false, consent: false, website: "" });
-  const [errors, setErrors] = useState<Partial<Record<keyof Form | "form", string>>>({});
+  const [form, setForm] = useState<Form>({ name: "", phone: "", age: "", gender: "", complaint: "", referred: false, consent: false, whatsapp: false, website: "" });
+  const [errors, setErrors] = useState<Partial<Record<keyof Form | "captcha", string>>>({});
+  const [formError, setFormError] = useState<FriendlyError | null>(null);
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
   const initial = useRef(readParams());
@@ -158,18 +189,20 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
   const name = (s: { nameHi: string; nameEn: string }) => (lang === "hi" ? s.nameHi : s.nameEn);
 
   const load = useCallback(() => {
-    setLoadFailed(false);
+    setLoadFailed(null);
+    setReload((n) => n + 1);
     getConfig()
       .then((cfg) => {
         setConfig(cfg);
         const pre = cfg.services.find((s) => s.bookableOnline && s.slug === initial.current.service);
+        // Only on first load; "Try again" must not move the patient back a step.
         if (pre) {
-          setService(pre);
-          setStep(1);
+          setService((cur) => cur ?? pre);
+          setStep((st) => (st === 0 ? 1 : st));
         }
       })
-      .catch(() => setLoadFailed(true));
-  }, []);
+      .catch((err) => setLoadFailed(friendlyError(err, lang)));
+  }, [lang]);
   useEffect(load, [load]);
 
   // Load days whenever the service changes.
@@ -184,8 +217,8 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
         const first = days.find((d) => d.open && d.free > 0);
         setDate((wanted || first)?.date ?? null);
       })
-      .catch(() => setLoadFailed(true));
-  }, [service]);
+      .catch((err) => setLoadFailed(friendlyError(err, lang)));
+  }, [service, reload]);
 
   // Load slots for the chosen date.
   useEffect(() => {
@@ -201,8 +234,8 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
           initial.current.slot = null;
         } else setSlot(null);
       })
-      .catch(() => setLoadFailed(true));
-  }, [service, date]);
+      .catch((err) => setLoadFailed(friendlyError(err, lang)));
+  }, [service, date, reload]);
 
   const go = (n: number) => {
     setStep(n);
@@ -214,6 +247,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
     if (form.name.trim().length < 2) e.name = c.errName;
     if (!normalizeIndianMobile(form.phone)) e.phone = c.errPhone;
     if (!form.consent) e.consent = c.errConsent;
+    if (TURNSTILE_SITEKEY && !captcha) e.captcha = c.errCaptcha;
     setErrors(e);
     const firstKey = Object.keys(e)[0];
     if (firstKey) document.getElementById(`f-${firstKey}`)?.focus();
@@ -224,6 +258,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
     ev.preventDefault();
     if (!service || !date || !slot || submitting || !validate()) return;
     setSubmitting(true);
+    setFormError(null);
     try {
       const res = await api.book({
         service: service.slug,
@@ -236,20 +271,27 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
         complaint: form.complaint.trim() || null,
         referred: form.referred,
         consent: true,
+        // Separate, optional consent for WhatsApp messages (DPDP: not bundled with record keeping).
+        whatsappOptIn: form.whatsapp,
+        ...(TURNSTILE_SITEKEY ? { turnstileToken: captcha } : {}),
         website: form.website,
       });
-      setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null, auto: Boolean((res as { autoConfirm?: boolean }).autoConfirm) });
+      setDone({ booking: res.booking, manageUrl: res.manageUrl, whatsappUrl: res.verify?.whatsappUrl ?? null, auto: Boolean(res.autoConfirm), optIn: form.whatsapp });
       clearSavedBookings();
       go(3);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "slot_full") {
-        setErrors({ form: lang === "hi" ? "यह समय अभी-अभी भर गया। कृपया दूसरा समय चुनें।" : "That time just filled up. Please choose another." });
+      const fe = friendlyError(err, lang);
+      setFormError(fe);
+      // A Turnstile token works once; get a fresh one for the next try.
+      if (TURNSTILE_SITEKEY) setCaptchaReset((n) => n + 1);
+      if (fe.kind === "slot_full") {
         setSlot(null);
         setSessions(null);
-        api.slots(service.slug, date).then((r) => setSessions(r.sessions));
+        api
+          .slots(service.slug, date)
+          .then((r) => setSessions(r.sessions))
+          .catch((e) => setLoadFailed(friendlyError(e, lang)));
         go(1);
-      } else {
-        setErrors({ form: err instanceof Error ? err.message : String(err) });
       }
     } finally {
       setSubmitting(false);
@@ -260,6 +302,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
     return (
       <div className="rounded-3xl bg-card p-8 ring-1 ring-rule">
         <p className="text-ink-2">{c.loadError}</p>
+        <ErrorNote className="mt-4" lang={lang} error={{ ...loadFailed, retry: true }} showCall />
         <button type="button" className="btn btn-primary mt-5" onClick={load}>
           {c.retry}
         </button>
@@ -370,7 +413,7 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
                 </div>
               </LayoutGroup>
 
-              {errors.form && <p role="alert" className="mt-6 rounded-xl bg-ember-soft px-4 py-3 text-sm text-ember-deep">{errors.form}</p>}
+              {formError?.kind === "slot_full" && <ErrorNote className="mt-6" lang={lang} error={formError} />}
 
               <div className="mt-8 space-y-8">
                 {!sessions && date && <div className="h-40 animate-pulse rounded-2xl bg-paper-2" />}
@@ -480,8 +523,9 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
                 <input type="text" tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" value={form.website} onChange={(e) => setForm({ ...form, website: e.target.value })} />
                 <div className="sm:col-span-6">
                   <label className="flex items-start gap-3 rounded-2xl bg-paper-2 p-4">
-                    <input id="f-consent" type="checkbox" checked={form.consent} onChange={(e) => setForm({ ...form, consent: e.target.checked })} className="mt-1 size-5 shrink-0 accent-[var(--color-ink)]" aria-invalid={!!errors.consent} />
+                    <input id="f-consent" type="checkbox" checked={form.consent} onChange={(e) => setForm({ ...form, consent: e.target.checked })} className="mt-1 size-5 shrink-0 accent-[var(--color-ink)]" aria-invalid={!!errors.consent} aria-required="true" />
                     <span className="text-sm text-ink-2">
+                      <span className="mr-1.5 inline-block rounded-full bg-ink px-2 py-0.5 text-[0.7rem] font-semibold text-paper">{c.consentRequired}</span>
                       {c.consent}{" "}
                       <a href={privacyHref} target="_blank" className="font-semibold underline underline-offset-2">
                         {c.privacy}
@@ -489,9 +533,24 @@ export default function BookingFlow({ lang, privacyHref }: { lang: Lang; privacy
                     </span>
                   </label>
                   {errors.consent && <p className="mt-2 text-sm text-ember-deep">{errors.consent}</p>}
+                  {/* Optional and unticked by default: WhatsApp consent must be a separate, free choice. */}
+                  <label className="mt-3 flex items-start gap-3 rounded-2xl p-4 ring-1 ring-rule">
+                    <input id="f-whatsapp" type="checkbox" checked={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.checked })} className="mt-1 size-5 shrink-0 accent-[var(--color-sage)]" aria-describedby="f-whatsapp-why" />
+                    <span className="text-sm">
+                      <span className="mr-1.5 inline-block rounded-full bg-paper-2 px-2 py-0.5 text-[0.7rem] font-semibold text-muted">{c.whatsappOptional}</span>
+                      <span className="font-semibold text-ink">{c.whatsapp}</span>
+                      <span id="f-whatsapp-why" className="mt-1 block text-muted">{c.whatsappWhy}</span>
+                    </span>
+                  </label>
                 </div>
+                {TURNSTILE_SITEKEY && (
+                  <>
+                    <Turnstile lang={lang} resetKey={captchaReset} onToken={(tok) => { setCaptcha(tok); if (tok) setErrors((e) => ({ ...e, captcha: undefined })); }} />
+                    {errors.captcha && <p className="-mt-3 text-sm text-ember-deep sm:col-span-6">{errors.captcha}</p>}
+                  </>
+                )}
               </div>
-              {errors.form && <p role="alert" className="mt-6 rounded-xl bg-ember-soft px-4 py-3 text-sm text-ember-deep">{errors.form}</p>}
+              {formError && formError.kind !== "slot_full" && <ErrorNote className="mt-6" lang={lang} error={formError} />}
               <div className="mt-10 flex items-center justify-between gap-4">
                 <button type="button" className="btn btn-ghost" onClick={() => go(1)}>
                   {c.back}
@@ -579,7 +638,7 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
         </span>
         <h2 className="display text-3xl text-ink sm:text-4xl">{c.doneTitle}</h2>
       </div>
-      <p className="mt-3 text-lg text-ink-2">{done.auto ? c.doneSubAuto : done.whatsappUrl ? c.doneSub : c.doneSubNoWa}</p>
+      <p className="mt-3 text-lg text-ink-2">{!done.optIn ? c.doneSubNoOptIn : done.auto ? c.doneSubAuto : done.whatsappUrl ? c.doneSub : c.doneSubNoWa}</p>
 
       {/* Ticket with a perforated edge, like the paper token at reception. */}
       <div className="relative mt-8 overflow-hidden rounded-[1.75rem] bg-ink text-paper">
@@ -610,12 +669,12 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
 
       <PayOnline lang={lang} code={b.code} t={manage.searchParams.get("t") ?? ""} booking={b} onPaid={setB} />
 
-      {done.whatsappUrl && done.auto && (
+      {done.optIn && done.whatsappUrl && done.auto && (
         <a href={done.whatsappUrl} target="_blank" rel="noopener" className="link-underline mt-5 inline-block text-sm font-semibold text-muted">
           {c.noMsg}
         </a>
       )}
-      {done.whatsappUrl && !done.auto && (
+      {done.optIn && done.whatsappUrl && !done.auto && (
         <div className="mt-6">
           <a href={done.whatsappUrl} target="_blank" rel="noopener" className="btn btn-ember h-14 w-full text-base">
             <svg width="22" height="22" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
@@ -666,7 +725,7 @@ function Ticket({ lang, done, c }: { lang: Lang; done: Done; c: (typeof COPY)["h
       <div className="mt-8">
         <p className="eyebrow">{c.howTitle}</p>
         <ol className="mt-4 space-y-3">
-          {c.how.map((line, i) => (
+          {(done.optIn ? c.how : c.howNoOptIn).map((line, i) => (
             <li key={i} className="flex gap-3 text-ink-2">
               <span className="num grid size-7 shrink-0 place-items-center rounded-full bg-ink text-xs font-semibold text-paper">{i + 1}</span>
               <span className="pt-0.5">{line}</span>

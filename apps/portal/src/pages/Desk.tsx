@@ -7,10 +7,10 @@ import BillSheet from "../components/BillSheet";
 import BookingSheet from "../components/BookingSheet";
 import SendTestsSheet from "../components/SendTestsSheet";
 import { Lightbox, Thumbs, VitalsForm, istDateOf, type Attachment, type Vitals } from "../components/records";
-import { Sheet, Skeleton, useAsync, useToast } from "../components/ui";
+import { Hi, Sheet, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { useOnLive } from "../lib/live";
+import { useOnLive, useWakeLock } from "../lib/live";
 import { FINISHED, OPEN, TASK_TONE, itemLabel, since, taskItems, type Task, type TeamMember, type Visit } from "../lib/workflow";
 import { TaskFixSheet } from "./Tasks";
 import { SideChips, TestSearch, testLabel, type LabTest, type Side } from "../components/TestPicker";
@@ -37,6 +37,8 @@ const COLS: Col[] = [
 ];
 
 export default function Desk() {
+  // The counter screen stays on while it is open (no dimming mid-shift).
+  useWakeLock();
   const toast = useToast();
   const today = istNow().date;
   const [date, setDate] = useState(today);
@@ -94,7 +96,7 @@ export default function Desk() {
       <motion.li key={v.id} layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1">
-            <span className={`num rounded-lg px-2 py-1 text-[0.72rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
+            <span className={`num rounded-lg px-2 py-1 text-xs font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
             {s !== "expected" && s !== "done" && (
               <button
                 type="button"
@@ -102,7 +104,7 @@ export default function Desk() {
                 aria-pressed={Boolean(v.priority)}
                 title={v.priority ? "Priority patient (tap to remove)" : "Mark as priority / emergency"}
                 onClick={() => act(v, "priority", { on: !v.priority }, v.priority ? "Priority removed" : `${v.patient_name} is a priority patient`)}
-                className={`flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-[0.68rem] font-bold ${v.priority ? "bg-ember text-white" : "text-faint hover:bg-paper-2 hover:text-ember"}`}
+                className={`flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-bold ${v.priority ? "bg-ember text-white" : "text-faint hover:bg-paper-2 hover:text-ember"}`}
               >
                 <Lightning size={12} weight="fill" />
                 {v.priority ? "Priority" : ""}
@@ -161,18 +163,18 @@ export default function Desk() {
             })}
           </div>
         )}
-        {s && s !== "expected" && s !== "done" && v.stage_at && <p className="mt-2 text-[0.7rem] text-faint">In this step for {since(v.stage_at)}</p>}
+        {s && s !== "expected" && s !== "done" && v.stage_at && <p className="mt-2 text-xs text-faint">In this step for {since(v.stage_at)}</p>}
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {s === "expected" && date === today && (
             <button type="button" disabled={busy} className="btn btn-primary btn-sm flex-1" onClick={() => act(v, "arrive", {}, `${v.patient_name} arrived`)}>
-              Mark arrived
+              Mark arrived<Hi>आ गए</Hi>
             </button>
           )}
           {s === "arrived" && (
             <>
               <button type="button" className="btn btn-primary btn-sm flex-1" onClick={() => setAllocate(v)}>
-                Allocate vitals
+                Allocate vitals<Hi>वाइटल्स</Hi>
               </button>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setVerify(v)}>
                 Do it myself
@@ -185,7 +187,7 @@ export default function Desk() {
           )}
           {v.priority === 1 && ["arrived", "vitals", "vitals_done"].includes(s ?? "") && (
             <button type="button" disabled={busy} className="btn btn-ember btn-sm w-full" onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent straight in`)}>
-              <Lightning size={14} weight="fill" /> Send in now (priority)
+              <Lightning size={14} weight="fill" /> Send in now (priority)<Hi>तुरंत भेजें</Hi>
             </button>
           )}
           {s === "vitals" && (
@@ -195,12 +197,12 @@ export default function Desk() {
           )}
           {s === "vitals_done" && (
             <button type="button" className="btn btn-sm flex-1 bg-violet text-white" onClick={() => setVerify(v)}>
-              Review & verify
+              Review & verify<Hi>जाँचें</Hi>
             </button>
           )}
           {(s === "ready" || s === "review") && (
             <button type="button" disabled={busy} className={`btn btn-sm flex-1 ${cabinBusy(v) ? "btn-ghost" : "btn-ember"}`} onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent to ${v.doctor_name ?? "the doctor"}`)}>
-              Send to {shortDoctor(v.doctor_name)}{cabinBusy(v) ? " (cabin busy)" : ""}
+              Send to {shortDoctor(v.doctor_name)}{cabinBusy(v) ? " (cabin busy)" : ""}<Hi>डॉक्टर के पास</Hi>
             </button>
           )}
           {s === "with_doctor" && (
@@ -235,11 +237,11 @@ export default function Desk() {
           )}
           {s === "checkout" && (
             <button type="button" disabled={busy} className="btn btn-ember btn-sm flex-1" onClick={() => setBilling(v)}>
-              Bill & complete
+              Bill & complete<Hi>बिल</Hi>
             </button>
           )}
           {s === "checkout" && (
-            <button type="button" className="w-full text-center text-[0.7rem] font-semibold text-faint hover:text-ink" onClick={() => setClosing(v)}>
+            <button type="button" className="w-full text-center text-xs font-semibold text-faint hover:text-ink" onClick={() => setClosing(v)}>
               Complete without bill
             </button>
           )}
@@ -263,7 +265,7 @@ export default function Desk() {
               ["Done", doneCount],
             ].map(([k, n]) => (
               <div key={k} className="rounded-xl bg-card px-3 py-1.5 ring-1 ring-rule">
-                <dt className="text-[0.65rem] text-muted">{k}</dt>
+                <dt className="text-xs text-muted">{k}</dt>
                 <dd className="num text-lg leading-tight font-semibold">{n}</dd>
               </div>
             ))}
@@ -278,7 +280,7 @@ export default function Desk() {
             ))}
           </div>
           <button type="button" className="btn btn-ember" onClick={() => setBooking(true)}>
-            <Plus size={18} weight="bold" /> <span className="sm:hidden">Walk-in</span><span className="hidden sm:inline">Walk-in / booking</span>
+            <Plus size={18} weight="bold" /> <span className="sm:hidden">Walk-in</span><span className="hidden sm:inline">Walk-in / booking</span><Hi>नया मरीज़</Hi>
           </button>
         </div>
       </div>
@@ -301,7 +303,7 @@ export default function Desk() {
                   Open
                 </Link>
                 <button type="button" className="btn btn-ember btn-sm" onClick={() => setBilling(v)}>
-                  Bill
+                  Bill<Hi>बिल</Hi>
                 </button>
               </li>
             ))}
@@ -351,7 +353,7 @@ export default function Desk() {
           return (
             <button key={c.key} type="button" onClick={() => setMobileCol(c.key)} className={`btn btn-sm shrink-0 ${mobileCol === c.key ? "btn-primary" : "btn-ghost"}`}>
               {c.title}
-              <span className={`num grid h-5 min-w-5 place-items-center rounded-full px-1 text-[0.7rem] ${n ? "bg-ember text-white" : "bg-paper-2 text-faint"}`}>{n}</span>
+              <span className={`num grid h-5 min-w-5 place-items-center rounded-full px-1 text-xs ${n ? "bg-ember text-white" : "bg-paper-2 text-faint"}`}>{n}</span>
             </button>
           );
         })}
@@ -576,7 +578,7 @@ function VerifySheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => 
                 ] as const
               ).map(([k, val]) => (
                 <div key={k} className="rounded-2xl bg-paper-2 px-3 py-2.5">
-                  <dt className="text-[0.7rem] text-muted">{k}</dt>
+                  <dt className="text-xs text-muted">{k}</dt>
                   <dd className="text-lg font-semibold">{val ?? "—"}</dd>
                 </div>
               ))}

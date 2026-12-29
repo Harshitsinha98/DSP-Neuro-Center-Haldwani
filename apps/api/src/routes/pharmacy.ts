@@ -12,7 +12,7 @@ import { isDate, istNow } from "@dsp/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
-import { can, requirePermission } from "../lib/auth";
+import { can, expiredLink, requirePermission, shareLinkExpired } from "../lib/auth";
 import { newId, randomToken, timingSafeEqual } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
@@ -36,7 +36,7 @@ import {
 } from "../services/pharmacy";
 import { maybeSendPrescriptions } from "../services/rxsend";
 import { advance } from "./workflow";
-import { useCollect } from "./collect";
+import { refUsed, useCollect } from "./collect";
 
 export const pharmacyRoutes = new Hono<AppEnv>();
 const manage = requirePermission("pharmacy.manage");
@@ -824,11 +824,17 @@ pharmacyRoutes.post("/sales", manage, async (c) => {
     throw new ApiError(422, "Schedule H1 medicines need the doctor's name or prescription");
   }
   const sum = (k: "amount" | "taxable" | "cgst" | "sgst") => r2(out.reduce((s, o) => s + o.tax[k], 0));
-  const qr = body.collectId ? await useCollect(db, body.collectId, "pharmacy", null, total) : null;
+  const id = newId("sal");
+  // The QR payment records which sale used it (UPI / card check report).
+  const qr = body.collectId ? await useCollect(db, body.collectId, "pharmacy", null, total, id) : null;
   if (qr && body.payMode !== "upi") throw new ApiError(422, "A QR payment is a UPI payment");
+  // A typed UTR / card slip can be used only once across bills, QRs and sales.
+  if (!qr && body.payRef) {
+    const used = await refUsed(db, body.payRef);
+    if (used) throw new ApiError(409, `This reference is already used on ${used}`);
+  }
   const mrpValue = r2(out.reduce((s, o) => s + o.mrpUnit * o.qty, 0));
   const discount = r2(mrpValue - gross);
-  const id = newId("sal");
   // Every check has passed: only now take the bill number.
   const number = await nextNumber(db, "PH");
   const ts = nowIso();
@@ -924,6 +930,8 @@ pharmacyRoutes.get("/sales/:id", manage, async (c) => {
 
 pharmacyRoutes.get("/sales/:id/share", manage, async (c) => {
   const { sale } = await loadSale(c.env.DB, c.req.param("id"));
+  // Sharing again renews the patient's link (it works for 180 days from the last share).
+  await c.env.DB.prepare("UPDATE pharmacy_sales SET shared_at = ? WHERE id = ?").bind(nowIso(), sale.id).run();
   const url = `${c.env.PUBLIC_SITE_URL}/bill?id=${sale.id}&t=${sale.share_token}`;
   const text = `नमस्ते ${String(sale.customer_name).split(" ")[0]}, दक्ष मेडिकल स्टोर (DSP Neuro Center) का बिल ${sale.number}: ₹${sale.total}\n${url}`;
   const phone = String(sale.customer_phone ?? "").replace(/\D/g, "");
@@ -1378,9 +1386,14 @@ pharmacyRoutes.get("/reports/h1", manage, async (c) => {
 export const pharmacyPublic = new Hono<AppEnv>();
 pharmacyPublic.get("/bills/:id", async (c) => {
   const db = c.env.DB;
-  const row = await db.prepare("SELECT share_token FROM pharmacy_sales WHERE id = ?").bind(c.req.param("id")).first<{ share_token: string }>();
+  const row = await db
+    .prepare("SELECT s.share_token, s.created_at, s.shared_at, COALESCE(p.phone, s.customer_phone) AS phone FROM pharmacy_sales s LEFT JOIN patients p ON p.id = s.patient_id WHERE s.id = ?")
+    .bind(c.req.param("id"))
+    .first<{ share_token: string; created_at: string; shared_at: string | null; phone: string | null }>();
   const enc = new TextEncoder();
   if (!row || !timingSafeEqual(enc.encode(row.share_token), enc.encode(c.req.query("t") ?? ""))) throw new ApiError(404, "Bill not found");
+  // Links work for 180 days from the bill or the last share; My bookings (same mobile) still opens older ones.
+  if (await shareLinkExpired(c, [row.created_at, row.shared_at], row.phone)) return expiredLink(c);
   const data = await loadSale(db, c.req.param("id"));
   c.header("Cache-Control", "no-store");
   // Anyone holding the link sees the bill: leave out the phone, record links and staff names.

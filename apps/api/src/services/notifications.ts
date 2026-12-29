@@ -7,8 +7,8 @@
 import { addDays, displayMobile, formatDateLong, formatTimeFor, istNow, istToUtc, toMinutes, fromMinutes } from "@dsp/shared";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { getSetting, getSettings, nowIso } from "../lib/db";
-import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "./booking";
+import { getSetting, getSettings, nowIso, type ServiceRow } from "../lib/db";
+import { APPOINTMENT_SELECT, leaveFor, tokenLabel, type AppointmentView } from "./booking";
 import { activeWhatsApp, sendTemplate, TEMPLATES, type ActiveWhatsApp, type NotificationKind } from "./whatsapp";
 import { aheadOf, loadDay, queueForAppointment } from "./queue";
 
@@ -178,6 +178,13 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
   if (n.appointment_id) {
     const a = await db.prepare(`${APPOINTMENT_SELECT} WHERE a.id = ?`).bind(n.appointment_id).first<AppointmentView>();
     if (!a) return { skip: "appointment missing" };
+    // A reminder for a day the clinic or the doctor is closed would send the patient to a closed door;
+    // reception decides (cancel all from Settings / Staff, or call them).
+    if (n.kind === "reminder_day_before" || n.kind === "reminder_same_day") {
+      if (await db.prepare("SELECT 1 FROM closures WHERE date = ?").bind(a.date).first()) return { skip: "clinic closed that day" };
+      const svc = await db.prepare("SELECT * FROM services WHERE id = ?").bind(a.service_id).first<ServiceRow>();
+      if (svc && (await leaveFor(db, svc, a.date)).length) return { skip: "doctor on leave that day" };
+    }
     if (n.kind === "validity_ending") {
       const { reminders } = await getSettings(db, ["reminders"]);
       const until = addDays(a.date, reminders.validityDays);

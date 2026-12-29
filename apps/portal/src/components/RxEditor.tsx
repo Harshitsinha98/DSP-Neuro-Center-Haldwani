@@ -8,8 +8,10 @@ import { addDays, istNow, type Department } from "@dsp/shared";
 import { RxLabel, RxPaper, RxSymbol, allergyIsAlert, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
 import { ArrowCounterClockwise, CheckCircle, Copy, Plus, Printer, SealCheck, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
-import { del, get, post, put } from "../lib/api";
-import { Toggle } from "./ui";
+import { ApiError, del, get, post, put } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { useBusy } from "../lib/busy";
+import { Toggle, useDialog } from "./ui";
 import { SideChips, TestSearch, useTests } from "./TestPicker";
 
 type PastRx = { id: string; number: string | null; signedAt: string | null; date?: string; doctorName?: string; data: RxData };
@@ -51,21 +53,55 @@ export function guessDept(name: string): Department | null {
   return "pathology";
 }
 
+/** Retry delays after a failed save (ms); the last one repeats. */
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000];
+/** Worth trying again by itself: no network, server trouble, timeouts. Not a refusal (403, 422…). */
+const retryable = (e: unknown) => !(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429 || e.status === 401;
+
+type LocalDraft = { data: RxData; at: number };
+const draftKey = (visitId: string, who: string) => `dsp.rxdraft.${visitId}.${who}`;
+function readDraft(key: string): LocalDraft | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "null") as LocalDraft | null;
+    return v && v.data && typeof v.at === "number" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * State of one prescription pad. Saves 0.9 s after typing stops; a failed
+ * save retries by itself (2 s, 5 s, 15 s, then every 30 s) while the page is
+ * open. Every change is also kept in this browser (localStorage) until the
+ * server has it, so a closed tab or a dead connection loses nothing: on the
+ * next open the doctor is offered "Restore unsaved changes".
+ */
 export function useRxEditor(visitId: string, editRxId?: string, asDoctor?: string) {
+  const { user } = useAuth();
   const q = editRxId ? `?rx=${encodeURIComponent(editRxId)}` : asDoctor ? `?as=${encodeURIComponent(asDoctor)}` : "";
+  const key = draftKey(visitId, editRxId ?? asDoctor ?? user?.id ?? "me");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [data, setData] = useState<RxData | null>(null);
   const [status, setStatus] = useState("new");
   const [number, setNumber] = useState<string | null>(null);
   const [rxId, setRxId] = useState("");
-  const [save, setSave] = useState<"idle" | "dirty" | "saving" | "saved" | "error">("idle");
+  const [save, setSaveState] = useState<"idle" | "dirty" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [restore, setRestore] = useState<LocalDraft | null>(null);
+  const [long, setLong] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const latest = useRef<RxData | null>(null);
   const inflight = useRef<Promise<unknown> | null>(null);
+  const saveRef = useRef(save);
+  const retryN = useRef(0);
   const [waMode, setWaMode] = useState<"auto" | "now" | "off">("auto");
   const sendWhatsApp = waMode !== "off";
   const [printAtReception, setPrintAtReception] = useState(true);
+  const setSave = (v: typeof save) => {
+    saveRef.current = v;
+    setSaveState(v);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -77,10 +113,15 @@ export function useRxEditor(visitId: string, editRxId?: string, asDoctor?: strin
       setNumber(r.rx.number);
       setRxId(r.rx.id);
       setSave("idle");
+      // A copy in this browser that the server never got (and is newer than the server's)?
+      const local = readDraft(key);
+      const serverAt = r.rx.status === "new" ? 0 : Date.parse(r.rx.updatedAt ?? "") || 0;
+      if (local && local.at > serverAt && JSON.stringify(local.data) !== JSON.stringify(r.rx.data)) setRestore(local);
+      else if (local) localStorage.removeItem(key);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [visitId, q]);
+  }, [visitId, q, key]);
   useEffect(() => {
     load();
     return () => clearTimeout(timer.current);
@@ -98,15 +139,27 @@ export function useRxEditor(visitId: string, editRxId?: string, asDoctor?: strin
       const r = await p;
       setRxId(r.id);
       setStatus(r.status);
-      // Typing continued while saving: keep it marked dirty.
-      setSave(latest.current === d ? "saved" : "dirty");
+      retryN.current = 0;
+      setSaveError(null);
+      // Typing continued while saving: keep it marked dirty (its own save is already queued).
+      if (latest.current === d) {
+        setSave("saved");
+        localStorage.removeItem(key);
+      } else setSave("dirty");
     } catch (e) {
       setSave("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+      if (retryable(e)) {
+        const wait = RETRY_MS[Math.min(retryN.current, RETRY_MS.length - 1)]!;
+        retryN.current++;
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => flush().catch(() => {}), wait);
+      }
       throw e;
     } finally {
       inflight.current = null;
     }
-  }, [visitId, q]);
+  }, [visitId, q, key]);
 
   const update = useCallback(
     (fn: (d: RxData) => RxData) => {
@@ -114,34 +167,66 @@ export function useRxEditor(visitId: string, editRxId?: string, asDoctor?: strin
         if (!d) return d;
         const next = fn(d);
         latest.current = next;
+        try {
+          localStorage.setItem(key, JSON.stringify({ data: next, at: Date.now() } satisfies LocalDraft));
+        } catch {
+          // Storage full or blocked: the server copy still saves.
+        }
         return next;
       });
+      setRestore(null);
       setSave("dirty");
       setStatus((s) => (s === "final" ? "draft" : s));
       clearTimeout(timer.current);
+      retryN.current = 0;
       timer.current = setTimeout(() => flush().catch(() => {}), 900);
     },
-    [flush],
+    [flush, key],
   );
 
+  const restoreDraft = useCallback(() => {
+    const r = restore;
+    if (r) update(() => r.data);
+  }, [restore, update]);
+  const discardDraft = useCallback(() => {
+    localStorage.removeItem(key);
+    setRestore(null);
+  }, [key]);
+
+  // Warn before closing the tab with work the server doesn't have yet.
+  const unsaved = save === "dirty" || save === "saving" || save === "error";
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+  useBusy(unsaved);
+
   const isEmpty = !data || (!data.medicines.length && !data.investigations.length && !data.advice.trim() && !data.diagnosis.trim());
-  const needsSign = !isEmpty && (status !== "final" || save === "dirty" || save === "saving");
+  const needsSign = !isEmpty && (status !== "final" || unsaved);
 
   const sign = useCallback(
     async () => {
-      if (save === "dirty" || save === "saving" || status === "new") await flush();
+      // Whatever is on the pad must be on the server first; a failed save stops the signing.
+      const s = saveRef.current;
+      if ((s !== "saved" && s !== "idle") || status === "new") await flush();
       const r = await post<{ id: string; number: string; whatsapp: string | null }>(`/visits/${visitId}/prescription/sign${q}`, { whatsapp: waMode, printAtReception });
       setStatus("final");
       setNumber(r.number);
       setRxId(r.id);
       setSave("saved");
+      localStorage.removeItem(key);
       return r;
     },
-    [flush, save, status, visitId, q, waMode, printAtReception],
+    [flush, status, visitId, q, waMode, printAtReception, key],
   );
 
   const doc: RxDoc | null = loaded && data ? { ...loaded.rx, data, status, number, id: rxId } : null;
-  return { loaded, doc, data, update, status, number, rxId, save, error, sign, flush, isEmpty, needsSign, reload: load, sendWhatsApp, waMode, setWaMode, printAtReception, setPrintAtReception };
+  return { loaded, doc, data, update, status, number, rxId, save, saveError, error, sign, flush, isEmpty, needsSign, reload: load, sendWhatsApp, waMode, setWaMode, printAtReception, setPrintAtReception, restore, restoreDraft, discardDraft, long, setLong };
 }
 export type RxEditorState = ReturnType<typeof useRxEditor>;
 
@@ -613,6 +698,7 @@ function HistoryPanel({ ed }: { ed: RxEditorState }) {
 
 /** Saved prescription sets: apply one, or save the current pad as a set. */
 function SetsMenu({ ed, toast }: { ed: RxEditorState; toast: (t: string, tone?: "ok" | "error" | "info") => void }) {
+  const dialog = useDialog();
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<{ id: string; name: string; uses: number; data: RxData }[] | null>(null);
   const load = () => get<{ templates: { id: string; name: string; uses: number; data: RxData }[] }>("/prescriptions/templates").then((r) => setList(r.templates));
@@ -643,7 +729,7 @@ function SetsMenu({ ed, toast }: { ed: RxEditorState; toast: (t: string, tone?: 
                   type="button"
                   className="rounded-lg px-2 py-1 text-xs text-faint hover:text-ember-deep"
                   onClick={async () => {
-                    if (!confirm(`Delete the set “${t.name}”?`)) return;
+                    if (!(await dialog.confirm({ title: `Delete the set “${t.name}”?`, body: "Prescriptions already written are not changed.", confirm: "Delete set", danger: true }))) return;
                     await del(`/prescriptions/templates/${t.id}`);
                     load();
                   }}
@@ -660,8 +746,8 @@ function SetsMenu({ ed, toast }: { ed: RxEditorState; toast: (t: string, tone?: 
             className="btn btn-primary btn-sm mt-2 w-full"
             disabled={!ed.data || (!ed.data.medicines.length && !ed.data.advice.trim())}
             onClick={async () => {
-              const name = prompt("Name of this set (usually the diagnosis)", ed.data?.diagnosis.split("\n")[0] ?? "");
-              if (!name || name.trim().length < 2) return;
+              const name = await dialog.prompt({ title: "Save this pad as a set", label: "Name of the set (usually the diagnosis)", initial: ed.data?.diagnosis.split("\n")[0] ?? "", required: true, minLength: 2, confirm: "Save set" });
+              if (!name) return;
               try {
                 const r = await post<{ updated?: boolean }>("/prescriptions/templates", { name: name.trim(), data: ed.data });
                 toast(r.updated ? "Set updated" : "Set saved");
@@ -679,11 +765,12 @@ function SetsMenu({ ed, toast }: { ed: RxEditorState; toast: (t: string, tone?: 
   );
 }
 
-const SAVE_TEXT = { idle: "", dirty: "Typing…", saving: "Saving…", saved: "Saved", error: "Not saved, retrying on next change" } as const;
+const SAVE_TEXT = { idle: "", dirty: "Typing…", saving: "Saving…", saved: "Saved", error: "Not saved · retrying" } as const;
 
 export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?: () => void; toast: (t: string, tone?: "ok" | "error" | "info") => void }) {
   const { sendWhatsApp: sendWa, waMode, setWaMode, printAtReception: print, setPrintAtReception: setPrint } = ed;
   const [busy, setBusy] = useState(false);
+  const dialog = useDialog();
   if (ed.error) return <p className="card p-5 text-sm text-ember-deep">{ed.error}</p>;
   if (!ed.doc) return <div className="mx-auto aspect-[210/297] w-full max-w-[210mm] animate-pulse rounded bg-white/70" />;
   const prev = ed.loaded?.previous;
@@ -713,15 +800,24 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
           ) : (
             <span className="chip bg-amber-soft text-amber">{ed.number ? `Edited · ${ed.number} needs signing again` : "Draft"}</span>
           )}
-          <span className="text-faint">{SAVE_TEXT[ed.save]}</span>
+          <span className={ed.save === "error" ? "font-semibold text-ember-deep" : "text-faint"} role={ed.save === "error" ? "alert" : undefined}>
+            {SAVE_TEXT[ed.save]}
+            {ed.save === "error" && ed.saveError ? ` (${ed.saveError})` : ""}
+          </span>
+          {ed.save === "error" && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => ed.flush().catch(() => {})}>
+              Save now
+            </button>
+          )}
+          {ed.long && <span className="chip bg-sky-soft text-sky">Long: prints on 2 pages</span>}
         </p>
         <div className="flex flex-wrap gap-2">
           {prev && (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => {
-                if (ed.data!.medicines.length && !confirm("Replace the medicines with the last prescription?")) return;
+              onClick={async () => {
+                if (ed.data!.medicines.length && !(await dialog.confirm({ title: "Replace the medicines?", body: `The medicines on the pad will be replaced with those of the last prescription${prev.number ? ` (${prev.number})` : ""}.`, confirm: "Replace" }))) return;
                 ed.update((d) => ({ ...d, medicines: prev.data.medicines, advice: d.advice || prev.data.advice, diagnosis: d.diagnosis || prev.data.diagnosis }));
               }}
             >
@@ -737,9 +833,23 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
         </div>
       </div>
 
+      {ed.restore && (
+        <div role="alert" className="no-print mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-amber-soft p-4 text-amber">
+          <p className="flex-1 text-sm">
+            <b>Unsaved changes on this device</b> from {new Date(ed.restore.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} did not reach the server.
+          </p>
+          <button type="button" className="btn btn-primary btn-sm" onClick={ed.restoreDraft}>
+            Restore unsaved changes
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={ed.discardDraft}>
+            Discard
+          </button>
+        </div>
+      )}
+
       <HistoryPanel ed={ed} />
 
-      <RxPaper doc={ed.doc} grow>
+      <RxPaper doc={ed.doc} grow onLength={ed.setLong}>
         <EditBody ed={ed} />
       </RxPaper>
 

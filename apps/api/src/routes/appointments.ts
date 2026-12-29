@@ -7,6 +7,7 @@ import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
 import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, scheduleValidityReminder, sendNotificationNow } from "../services/notifications";
+import { accessFor, assertPatientAccess, assertVisitAccess, patientScope, redactRows } from "../services/doctors";
 
 export const appointmentRoutes = new Hono<AppEnv>();
 
@@ -31,22 +32,27 @@ appointmentRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const date = c.req.query("date") ?? istNow().date;
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const service = c.req.query("service");
+  // A doctor limited to their own patients only sees those bookings (and no phones if contact is hidden).
+  const access = await accessFor(c);
+  const scope = patientScope(c, access);
   const { results } = await c.env.DB.prepare(
-    `${LIST_SELECT} WHERE a.date = ? ${service ? "AND a.service_id = ?" : ""} ORDER BY a.slot_start, a.token_no`,
+    `${LIST_SELECT} WHERE a.date = ? ${service ? "AND a.service_id = ?" : ""}${scope.sql} ORDER BY a.slot_start, a.token_no`,
   )
-    .bind(...(service ? [date, service] : [date]))
+    .bind(...(service ? [date, service] : [date]), ...scope.binds)
     .all<AppointmentView>();
-  return c.json({ date, appointments: results.map(view) });
+  return c.json({ date, appointments: redactRows(access, results).map(view) });
 });
 
 /** Upcoming online bookings that are not verified yet, so reception can call them. */
 appointmentRoutes.get("/unverified", requirePermission("bookings.view"), async (c) => {
+  const access = await accessFor(c);
+  const scope = patientScope(c, access);
   const { results } = await c.env.DB.prepare(
-    `${APPOINTMENT_SELECT} WHERE a.status = 'booked' AND a.date >= ? ORDER BY a.date, a.slot_start LIMIT 100`,
+    `${APPOINTMENT_SELECT} WHERE a.status = 'booked' AND a.date >= ?${scope.sql} ORDER BY a.date, a.slot_start LIMIT 100`,
   )
-    .bind(istNow().date)
+    .bind(istNow().date, ...scope.binds)
     .all<AppointmentView>();
-  return c.json({ appointments: results.map(view) });
+  return c.json({ appointments: redactRows(access, results).map(view) });
 });
 
 appointmentRoutes.get("/plan", requirePermission("bookings.view"), async (c) => {
@@ -90,9 +96,14 @@ appointmentRoutes.post("/", requirePermission("bookings.manage"), async (c) => {
     if (!body.patient) throw new ApiError(422, "Choose a patient or enter patient details");
     const phone = normalizeIndianMobile(body.patient.phone);
     if (!phone) throw new ApiError(422, "patient.phone: Enter a valid mobile number");
-    patientId = (await findOrCreatePatient(db, { ...body.patient, phone }, me.id)).id;
+    const found = await findOrCreatePatient(db, { ...body.patient, phone }, me.id);
+    patientId = found.id;
+    // Booking an existing patient would make them "assigned": a restricted doctor can't open a file that way.
+    if (!found.created) await assertPatientAccess(c, patientId);
   } else if (!(await db.prepare("SELECT 1 FROM patients WHERE id = ?").bind(patientId).first())) {
     throw new ApiError(404, "Patient not found");
+  } else {
+    await assertPatientAccess(c, patientId);
   }
   if (body.whatsappOptIn) {
     await db.prepare("UPDATE patients SET whatsapp_opt_in = 1, whatsapp_opt_in_at = ? WHERE id = ?").bind(nowIso(), patientId).run();
@@ -128,6 +139,7 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   const me = c.get("user");
   const body = await readJson(c, z.object({ status: z.enum(Object.keys(STATUS_FLOW) as [AppointmentStatus, ...AppointmentStatus[]]), reason: z.string().max(200).optional() }));
   const db = c.env.DB;
+  await assertVisitAccess(c, c.req.param("id"));
   const appt = await getAppointment(db, c.req.param("id"));
   const allowed = STATUS_FLOW[appt.status as AppointmentStatus] ?? [];
   if (!allowed.includes(body.status)) throw new ApiError(409, `Cannot move a ${appt.status} booking to ${body.status}`);
@@ -179,6 +191,7 @@ appointmentRoutes.patch("/:id/reschedule", requirePermission("bookings.manage"),
   const me = c.get("user");
   const body = await readJson(c, z.object({ date: z.string().refine(isDate), slot: z.string().refine(isTime), overbook: z.boolean().default(false) }));
   const db = c.env.DB;
+  await assertVisitAccess(c, c.req.param("id"));
   const appt = await getAppointment(db, c.req.param("id"));
   if (!["booked", "confirmed"].includes(appt.status)) throw new ApiError(409, "Only upcoming bookings can be rescheduled");
   const service = await getService(db, appt.service_id);
@@ -216,6 +229,7 @@ appointmentRoutes.patch("/:id", requirePermission("bookings.manage"), async (c) 
   const me = c.get("user");
   const body = await readJson(c, z.object({ complaint: z.string().max(500).nullable().optional(), referred: z.boolean().optional() }));
   const db = c.env.DB;
+  await assertVisitAccess(c, c.req.param("id"));
   const appt = await getAppointment(db, c.req.param("id"));
   await db.batch([
     db
@@ -229,10 +243,12 @@ appointmentRoutes.patch("/:id", requirePermission("bookings.manage"), async (c) 
 /** Lightweight endpoint the portal polls every few seconds for new online bookings. */
 appointmentRoutes.get("/changes", requirePermission("bookings.view"), async (c) => {
   const since = c.req.query("since") ?? new Date(Date.now() - 60_000).toISOString();
+  const access = await accessFor(c);
+  const scope = patientScope(c, access);
   const { results } = await c.env.DB.prepare(
-    `${APPOINTMENT_SELECT} WHERE a.updated_at > ? ORDER BY a.updated_at DESC LIMIT 50`,
+    `${APPOINTMENT_SELECT} WHERE a.updated_at > ?${scope.sql} ORDER BY a.updated_at DESC LIMIT 50`,
   )
-    .bind(since)
+    .bind(since, ...scope.binds)
     .all<AppointmentView>();
-  return c.json({ now: nowIso(), appointments: results.map(view) });
+  return c.json({ now: nowIso(), appointments: redactRows(access, results).map(view) });
 });

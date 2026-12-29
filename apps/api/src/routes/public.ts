@@ -1,9 +1,10 @@
-import { GENDERS, addDays, isDate, isTime, istNow, normalizeIndianMobile, planDay, type Slot } from "@dsp/shared";
+import { GENDERS, addDays, isDate, isTime, istNow, istToUtc, normalizeIndianMobile, planDay, type Slot } from "@dsp/shared";
 import { loadLabInvoice } from "../services/lab";
 import { markCollectPaid } from "./collect";
 import { Hono } from "hono";
 import { z } from "zod";
-import type { AppEnv } from "../env";
+import type { AppEnv, Env } from "../env";
+import { expiredLink, shareLinkExpired } from "../lib/auth";
 import { timingSafeEqual } from "../lib/crypto";
 import { auditStmt, getSettings, hitRateLimit, nowIso, rulesForService, type ServiceRow } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
@@ -18,6 +19,59 @@ import { loadDay, queueForAppointment } from "../services/queue";
 import { DEPARTMENTS, type Department } from "@dsp/shared";
 
 export const publicRoutes = new Hono<AppEnv>();
+
+/**
+ * Online bookings nobody has confirmed yet (no WhatsApp reply, payment or call
+ * from reception) may hold at most this many seats of one slot, so a few fake
+ * bookings can't fill the OPD. The other seats stay for confirmed patients.
+ */
+export const UNVERIFIED_PER_SLOT = 2;
+
+const UNVERIFIED_SQL = "source = 'online' AND status = 'booked' AND verified_at IS NULL";
+
+/** Unconfirmed online bookings per "date|slot" for a service and date range. */
+async function unverifiedBySlot(db: D1Database, serviceId: string, from: string, to = from) {
+  const { results } = await db
+    .prepare(`SELECT date, slot_start, COUNT(*) AS n FROM appointments WHERE service_id = ? AND date BETWEEN ? AND ? AND ${UNVERIFIED_SQL} GROUP BY date, slot_start`)
+    .bind(serviceId, from, to)
+    .all<{ date: string; slot_start: string; n: number }>();
+  return new Map(results.map((r) => [`${r.date}|${r.slot_start}`, r.n]));
+}
+
+/** Seats of a slot an online (unconfirmed) booking can still take. */
+const onlineSeats = (available: number, unverified: number) => Math.max(0, Math.min(available, UNVERIFIED_PER_SLOT - unverified));
+
+/** The same rules for a new booking and a reschedule: bookable online and inside the booking window. */
+async function assertOnlineBookable(db: D1Database, service: ServiceRow, date: string) {
+  if (!service.bookable_online) throw new ApiError(422, "This service is booked at the clinic only");
+  const { slot_rules } = await getSettings(db, ["slot_rules"]);
+  const rules = rulesForService(slot_rules, service);
+  const today = istNow().date;
+  if (date < today || date > addDays(today, rules.bookingWindowDays - 1)) throw new ApiError(422, "This date is outside the booking window");
+}
+
+/**
+ * Cloudflare Turnstile (anti-bot) on the booking form, when TURNSTILE_SECRET
+ * is set. Without the secret (local, tests) the check is skipped.
+ */
+async function assertHuman(c: { env: Env; req: { header(n: string): string | undefined } }, token: string | undefined) {
+  const secret = c.env.TURNSTILE_SECRET;
+  if (!secret) return;
+  if (!token) throw new ApiError(403, "Please complete the check on the form and try again.", "turnstile");
+  const form = new FormData();
+  form.append("secret", secret);
+  form.append("response", token);
+  const ip = c.req.header("CF-Connecting-IP");
+  if (ip) form.append("remoteip", ip);
+  let ok = false;
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: form });
+    ok = ((await res.json()) as { success?: boolean }).success === true;
+  } catch (err) {
+    console.error(JSON.stringify({ msg: "turnstile_failed", error: String(err) }));
+  }
+  if (!ok) throw new ApiError(403, "Please complete the check on the form and try again.", "turnstile");
+}
 
 function publicService(s: ServiceRow, showFees: boolean) {
   return {
@@ -86,13 +140,17 @@ publicRoutes.get("/services/:service/days", async (c) => {
   ]);
   // The doctor's leave days close their OPD for online booking.
   const leaveDays = await leaveClosures(db, service, from, to);
+  const unverified = await unverifiedBySlot(db, service.id, from, to);
   const days = [];
   for (let i = 0; i < rules.bookingWindowDays; i++) {
     const date = addDays(from, i);
     const bookedBySlot: Record<string, number> = {};
     for (const r of counts) if (r.date === date) bookedBySlot[r.slot_start] = r.n;
     const plan = planDay({ date, schedule: s.schedule, rules, closures: [...closures, ...leaveDays], bookedBySlot, now });
-    const free = plan.sessions.flatMap((x) => x.slots).filter((x) => x.bookable).reduce((sum, x) => sum + x.available, 0);
+    const free = plan.sessions
+      .flatMap((x) => x.slots)
+      .filter((x) => x.bookable)
+      .reduce((sum, x) => sum + onlineSeats(x.available, unverified.get(`${date}|${x.start}`) ?? 0), 0);
     days.push({ date, open: plan.open, closedReason: plan.closedReason ?? null, free });
   }
   c.header("Cache-Control", "no-store");
@@ -106,7 +164,8 @@ publicRoutes.get("/services/:service/slots", async (c) => {
   const service = await getService(db, c.req.param("service"));
   if (!service.bookable_online) throw new ApiError(404, "This service is booked at the clinic only");
   const { plan } = await loadDayPlan(db, service, date);
-  const view = (slot: Slot) => ({ start: slot.start, end: slot.end, available: slot.bookable ? slot.available : 0 });
+  const unverified = await unverifiedBySlot(db, service.id, date);
+  const view = (slot: Slot) => ({ start: slot.start, end: slot.end, available: slot.bookable ? onlineSeats(slot.available, unverified.get(`${date}|${slot.start}`) ?? 0) : 0 });
   c.header("Cache-Control", "no-store");
   return c.json({
     date,
@@ -127,6 +186,10 @@ const bookingSchema = z.object({
   complaint: z.string().trim().max(500).optional().nullable(),
   referred: z.boolean().optional(),
   consent: z.literal(true, { message: "Please accept the consent to continue" }),
+  // WhatsApp updates are a separate tick on the form. Left out = no.
+  whatsappOptIn: z.boolean().default(false),
+  // Cloudflare Turnstile token (required only when the server has TURNSTILE_SECRET).
+  turnstileToken: z.string().max(2048).optional(),
   // Honeypot field: real browsers leave it empty.
   website: z.string().max(0).optional(),
 });
@@ -167,16 +230,15 @@ publicRoutes.post("/bookings", async (c) => {
   const ip = clientIp(c);
   if (!(await hitRateLimit(db, `book:ip:${ip}`, 8, 60))) throw new ApiError(429, "Too many bookings from this network. Please call the clinic.");
   const body = await readJson(c, bookingSchema);
+  await assertHuman(c, body.turnstileToken);
   const phone = normalizeIndianMobile(body.phone);
   if (!phone) throw new ApiError(422, "phone: Enter a valid 10 digit mobile number");
   if (!(await hitRateLimit(db, `book:phone:${phone}`, 4, 24 * 60))) throw new ApiError(429, "This number already has several bookings today. Please call the clinic.");
 
   const service = await getService(db, body.service);
-  if (!service.bookable_online) throw new ApiError(422, "This service is booked at the clinic only");
-  const { slot_rules } = await getSettings(db, ["slot_rules"]);
-  const today = istNow().date;
-  if (body.date < today || body.date > addDays(today, slot_rules.bookingWindowDays - 1)) throw new ApiError(422, "This date is outside the booking window");
+  await assertOnlineBookable(db, service, body.date);
 
+  // The booking ID is not repeated here: knowing a name and number must not be enough to get it.
   const duplicate = await db
     .prepare(
       `SELECT a.code FROM appointments a JOIN patients p ON p.id = a.patient_id
@@ -184,7 +246,15 @@ publicRoutes.post("/bookings", async (c) => {
     )
     .bind(phone, body.name, service.id, body.date)
     .first<{ code: string }>();
-  if (duplicate) throw new ApiError(409, `You already have a booking on this day (ID ${duplicate.code})`, "duplicate");
+  if (duplicate) throw new ApiError(409, "You already have a booking on this day. Open My bookings or call the clinic.", "duplicate");
+  // One unconfirmed online booking per number per day; confirm it (or call) before booking another.
+  const pending = await db
+    .prepare("SELECT 1 FROM appointments a JOIN patients p ON p.id = a.patient_id WHERE p.phone = ? AND a.date = ? AND a.source = 'online' AND a.status = 'booked' AND a.verified_at IS NULL LIMIT 1")
+    .bind(phone, body.date)
+    .first();
+  if (pending) throw new ApiError(409, "This number already has a booking on this day waiting for confirmation. Confirm it first, or call the clinic to book more.", "unverified_pending");
+  const held = (await unverifiedBySlot(db, service.id, body.date)).get(`${body.date}|${body.slot}`) ?? 0;
+  if (held >= UNVERIFIED_PER_SLOT) throw new ApiError(409, "This slot just filled up, please pick another time", "slot_full");
 
   const patient = await findOrCreatePatient(db, { name: body.name, phone, age: body.age, gender: body.gender }, null);
   const appt = await createAppointment(db, {
@@ -198,14 +268,26 @@ publicRoutes.post("/bookings", async (c) => {
     createdBy: null,
     verified: false,
   });
-  await auditStmt(db, null, "create", "appointment", appt.id, { source: "online", ip }).run();
+  // Two bookings at the same moment can both pass the count above: the later one gives its seat back.
+  const { results: first } = await db
+    .prepare(`SELECT id FROM appointments WHERE service_id = ? AND date = ? AND slot_start = ? AND ${UNVERIFIED_SQL} ORDER BY created_at, id LIMIT ?`)
+    .bind(service.id, appt.date, appt.slot_start, UNVERIFIED_PER_SLOT)
+    .all<{ id: string }>();
+  if (!first.some((r) => r.id === appt.id)) {
+    await db.batch([db.prepare("DELETE FROM notifications WHERE appointment_id = ?").bind(appt.id), db.prepare("DELETE FROM appointments WHERE id = ?").bind(appt.id)]);
+    throw new ApiError(409, "This slot just filled up, please pick another time", "slot_full");
+  }
+  await auditStmt(db, null, "create", "appointment", appt.id, { source: "online", ip, whatsappOptIn: body.whatsappOptIn }).run();
 
+  if (body.whatsappOptIn) {
+    await db.prepare("UPDATE patients SET whatsapp_opt_in = 1, whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, ?) WHERE id = ?").bind(nowIso(), patient.id).run();
+  }
   const wa = await activeWhatsApp(c.env).catch(() => null);
   let autoConfirm = false;
-  if (wa) {
-    // The booking form's consent covers WhatsApp updates, so send the confirmation straight away.
+  if (wa && body.whatsappOptIn) {
+    // Only with the patient's WhatsApp consent: send the confirmation straight away.
     // The booking turns "confirmed" when Meta reports the message as delivered (see webhook).
-    await db.prepare("UPDATE patients SET whatsapp_opt_in = 1, whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, ?) WHERE id = ?").bind(nowIso(), patient.id).run();
+    // Without consent the patient confirms by messaging the code (verify link), paying online, or reception calls.
     const nid = await queueConfirmation(db, appt);
     if (nid) {
       autoConfirm = true;
@@ -259,6 +341,14 @@ publicRoutes.post("/bookings/:code/reschedule", async (c) => {
   const appt = await loadManaged(c, c.req.param("code"), body.t);
   if (!["booked", "confirmed"].includes(appt.status)) throw new ApiError(409, "This booking can no longer be changed online");
   const service = await getService(db, appt.service_id);
+  // Same rules as a new online booking: bookable online, booking window, closures and the doctor's leave
+  // (createAppointment without staff options closes leave days), and the unconfirmed-seat limit.
+  await assertOnlineBookable(db, service, body.date);
+  if (!appt.verified_at) {
+    const held = (await unverifiedBySlot(db, service.id, body.date)).get(`${body.date}|${body.slot}`) ?? 0;
+    const self = appt.date === body.date && appt.slot_start === body.slot ? 1 : 0;
+    if (held - self >= UNVERIFIED_PER_SLOT) throw new ApiError(409, "This slot just filled up, please pick another time", "slot_full");
+  }
   // Book the new slot first so the patient never ends up with nothing.
   const fresh = await createAppointment(db, {
     service,
@@ -396,6 +486,7 @@ publicRoutes.get("/prescriptions/:id", async (c) => {
   const t = c.req.query("t") ?? "";
   if (!rx || rx.status !== "final" || !timingSafeEqual(enc.encode(rx.share_token), enc.encode(t))) throw new ApiError(404, "Prescription not found");
   const appt = await getAppointment(db, rx.appointment_id);
+  if (await shareLinkExpired(c, [rx.signed_at, rx.shared_at], appt.patient_phone)) return expiredLink(c);
   const strip = (d: Awaited<ReturnType<typeof rxDocument>>) => ({ ...d, patient: { ...d.patient, phone: undefined } });
   const doc = await rxDocument(db, rx, appt);
   // Every doctor the patient saw that day: the same link shows all of the visit's prescriptions.
@@ -410,7 +501,45 @@ publicRoutes.get("/lab-bills/:id", async (c) => {
   const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
   const enc = new TextEncoder();
   if (!r || !timingSafeEqual(enc.encode(r.invoice.share_token), enc.encode(c.req.query("t") ?? ""))) throw new ApiError(404, "Bill not found");
-  const { share_token: _t, patient_phone: _p, created_by: _c, ...invoice } = r.invoice;
+  if (await shareLinkExpired(c, [r.invoice.created_at, r.invoice.shared_at], r.invoice.patient_phone)) return expiredLink(c);
+  const { share_token: _t, patient_phone: _p, created_by: _c, shared_at: _s, ...invoice } = r.invoice;
   c.header("Cache-Control", "no-store");
   return c.json({ ...r, invoice });
 });
+
+// ─── Online bookings never confirmed (cron) ───────────────────────────────
+
+/** Unconfirmed online bookings are cancelled 4 hours after booking, or 2 hours before the slot if that comes first. */
+const CONFIRM_WITHIN_MS = 4 * 3600_000;
+const CONFIRM_BEFORE_SLOT_MS = 2 * 3600_000;
+/** A booking made close to its slot still gets this long to be confirmed. */
+const CONFIRM_GRACE_MS = 30 * 60_000;
+
+/**
+ * Cancels online bookings nobody confirmed in time (no WhatsApp, payment or
+ * call from reception), so the seat goes back on sale. The patient gets no
+ * WhatsApp about it (they never confirmed the number). Called from the cron.
+ */
+export async function sweepUnconfirmedBookings(env: Env) {
+  const db = env.DB;
+  const { results } = await db
+    .prepare(`SELECT id, date, slot_start, created_at FROM appointments WHERE ${UNVERIFIED_SQL}`)
+    .all<{ id: string; date: string; slot_start: string; created_at: string }>();
+  const now = Date.now();
+  let cancelled = 0;
+  for (const a of results) {
+    const made = new Date(a.created_at).getTime();
+    const deadline = Math.max(Math.min(made + CONFIRM_WITHIN_MS, istToUtc(a.date, a.slot_start).getTime() - CONFIRM_BEFORE_SLOT_MS), made + CONFIRM_GRACE_MS);
+    if (now < deadline) continue;
+    const ts = nowIso();
+    const res = await db
+      .prepare(`UPDATE appointments SET status = 'cancelled', cancelled_reason = 'Not confirmed', status_changed_at = ?, updated_at = ? WHERE id = ? AND ${UNVERIFIED_SQL}`)
+      .bind(ts, ts, a.id)
+      .run();
+    if (!res.meta.changes) continue;
+    cancelled++;
+    await auditStmt(db, null, "auto_cancel", "appointment", a.id, { reason: "Not confirmed" }).run();
+    await cancelAppointmentNotifications(db, a.id);
+  }
+  return { checked: results.length, cancelled };
+}

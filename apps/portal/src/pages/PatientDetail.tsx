@@ -9,7 +9,7 @@ import Timeline from "../components/Timeline";
 import type { RxData } from "@dsp/ui";
 import { Lightbox as FileLightbox, ShareButton } from "../components/records";
 import SendTestsSheet from "../components/SendTestsSheet";
-import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, statusText, useAsync, useToast } from "../components/ui";
+import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, statusText, useAsync, useDialog, useToast } from "../components/ui";
 import { api, get, patch, post, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatBytes, prepareUpload } from "../lib/image";
@@ -47,6 +47,7 @@ const istTimeOf = (iso: string) => {
 };
 
 export default function PatientDetail() {
+  const dialog = useDialog();
   const { id = "" } = useParams();
   const { can, user } = useAuth();
   const toast = useToast();
@@ -380,7 +381,7 @@ export default function PatientDetail() {
                     type="button"
                     className="btn btn-danger btn-sm"
                     onClick={async () => {
-                      if (!confirm("Hide this file from the record? It stays in the archive and can be restored by the admin.")) return;
+                      if (!(await dialog.confirm({ title: "Hide this file from the record?", body: "It stays in the archive and the admin can restore it.", confirm: "Archive file", danger: true }))) return;
                       await patch(`/patients/${patient.id}/attachments/${viewer.id}`, { archived: true });
                       setViewer(null);
                       prof.reload();

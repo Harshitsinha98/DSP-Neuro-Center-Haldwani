@@ -14,10 +14,19 @@ export type Env = {
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
-  /** Local tests only: create orders without calling Razorpay. */
+  /** Local tests only: create orders without calling Razorpay. Refused when PUBLIC_SITE_URL is https. */
   RAZORPAY_MOCK?: string;
+  /** Cloudflare Turnstile secret. When set, online booking needs a Turnstile token from the website. */
+  TURNSTILE_SECRET?: string;
   /** Set to "1" in .dev.vars to allow non-HTTPS cookies on localhost. */
   DEV_INSECURE_COOKIES?: string;
+  /** Web push to staff phones (scripts/vapid-keys.mjs makes a pair). Unset: push is off. */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  /** "mailto:…" or "https://…" contact for push services; defaults to PORTAL_URL. */
+  VAPID_SUBJECT?: string;
+  /** Bearer token for the nightly backup job (/api/backup/*). Unset: those routes answer 404. */
+  BACKUP_TOKEN?: string;
 };
 
 export type AuthUser = {

@@ -1,0 +1,103 @@
+# Nightly encrypted backup of the D1 database and all R2 patient files.
+# Stored as a GitHub Actions artifact (outside Cloudflare). See docs/BACKUP.md.
+name: Nightly backup
+on:
+  schedule:
+    - cron: "30 20 * * *" # 20:30 UTC = 02:00 IST, when the clinic is closed (the D1 export blocks queries while it runs)
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: backup
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash # GitHub runs this as bash -eo pipefail: any failing command fails the job
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      API_BASE: ${{ secrets.API_BASE }}
+      BACKUP_TOKEN: ${{ secrets.BACKUP_TOKEN }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Check secrets
+        run: |
+          missing=""
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID API_BASE BACKUP_TOKEN BACKUP_PASSPHRASE; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Backup NOT taken. Missing GitHub secrets:$missing. Add them in Settings → Secrets and variables → Actions (see docs/BACKUP.md)."
+            exit 1
+          fi
+          if [ "${#BACKUP_PASSPHRASE}" -lt 16 ]; then
+            echo "::error::Backup NOT taken. BACKUP_PASSPHRASE must be at least 16 characters."
+            exit 1
+          fi
+          echo "STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          echo "STAMP=$(TZ=Asia/Kolkata date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          echo "WORK=$RUNNER_TEMP/dsp-backup" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Export D1 database
+        working-directory: apps/api
+        run: |
+          mkdir -p "$WORK"
+          # Schema first, then data. A plain full export lists tables in creation order, and tables
+          # rebuilt by later migrations (e.g. users) come after rows that reference them, so it does
+          # not import into an empty database ("no such table: main.users").
+          npx wrangler d1 export dsp_neuro --remote --no-data --output "$WORK/schema.sql"
+          npx wrangler d1 export dsp_neuro --remote --no-schema --output "$WORK/data.sql"
+          cat "$WORK/schema.sql" "$WORK/data.sql" > "$WORK/db.sql"
+          rm "$WORK/schema.sql" "$WORK/data.sql"
+          # An empty or schema-less dump is a failed backup, even if wrangler exited 0.
+          grep -q "CREATE TABLE" "$WORK/db.sql" || { echo "::error::db.sql has no tables"; exit 1; }
+          grep -q "INSERT INTO \"\?users\"\?" "$WORK/db.sql" || { echo "::error::db.sql has no users rows"; exit 1; }
+          ls -l "$WORK/db.sql"
+
+      - name: Download R2 files
+        run: node apps/api/scripts/backup-r2.mjs "$WORK/r2"
+
+      - name: Pack and encrypt
+        run: |
+          OUT="$RUNNER_TEMP/dsp-backup-$STAMP.tar.gz.enc"
+          printf 'DSP Neuro Center backup\nstarted_at=%s\ncommit=%s\n' "$STARTED_AT" "$GITHUB_SHA" > "$WORK/INFO.txt"
+          tar -C "$WORK" -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:BACKUP_PASSPHRASE -out "$OUT"
+          # Prove the archive decrypts and lists before trusting it.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_PASSPHRASE -in "$OUT" | tar -tzf - > "$RUNNER_TEMP/list.txt"
+          grep -qx "./db.sql" "$RUNNER_TEMP/list.txt" || { echo "::error::db.sql missing from archive"; exit 1; }
+          grep -qx "./r2/manifest.json" "$RUNNER_TEMP/list.txt" || { echo "::error::R2 manifest missing from archive"; exit 1; }
+          sha256sum "$OUT" | tee "$OUT.sha256"
+          ls -l "$OUT"
+          rm -rf "$WORK" "$RUNNER_TEMP/list.txt" # plaintext patient data does not stay on the runner
+          echo "ARCHIVE=$OUT" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsp-backup-${{ env.STAMP }}-run${{ github.run_number }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+          retention-days: ${{ vars.BACKUP_RETENTION_DAYS || 30 }}
+          compression-level: 0 # already compressed and encrypted
+          if-no-files-found: error
+
+      - name: Record backup in the portal
+        run: |
+          for kind in d1 r2; do
+            curl -fsS --retry 3 -X POST "${API_BASE%/}/api/backup/done" \
+              -H "Authorization: Bearer $BACKUP_TOKEN" -H "Content-Type: application/json" \
+              -d "{\"kind\":\"$kind\",\"at\":\"$STARTED_AT\"}"
+            echo
+          done

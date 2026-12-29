@@ -89,8 +89,12 @@ const sessionSchema = z.object({
 });
 
 const UPI_RE = /^$|^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
-/** Settings that move money: only the admin (role), not anyone with settings.manage. */
-const ADMIN_ONLY_KEYS = new Set(["payments", "billing"]);
+/**
+ * Settings that move money or speak for the clinic: only the admin (role), not anyone
+ * with settings.manage. Razorpay keys (above) and WhatsApp (routes/whatsapp.ts,
+ * settings.whatsapp, which only the admin can hold) are admin-only as well.
+ */
+const ADMIN_ONLY_KEYS = new Set(["payments", "billing", "razorpay", "whatsapp"]);
 
 const settingSchemas = {
   clinic: z.object({
@@ -249,7 +253,11 @@ settingsRoutes.post("/services", requirePermission("settings.manage"), async (c)
 settingsRoutes.put("/services/:id", requirePermission("settings.manage"), async (c) => {
   const body = await readJson(c, serviceSchema);
   const me = c.get("user");
+  // Fee changes move money: keep the old and new fee as their own audit row.
+  const before = await c.env.DB.prepare("SELECT fee, show_fee FROM services WHERE id = ?").bind(c.req.param("id")).first<{ fee: number | null; show_fee: number }>();
+  const feeChanged = before && before.fee !== body.fee;
   const res = await c.env.DB.batch([
+    ...(feeChanged ? [auditStmt(c.env.DB, me.id, "fee_change", "service", c.req.param("id"), { from: before.fee, to: body.fee, service: body.nameEn })] : []),
     c.env.DB.prepare(
       `UPDATE services SET slug = ?, code = ?, category = ?, name_en = ?, name_hi = ?, summary_en = ?, summary_hi = ?, prep_en = ?, prep_hi = ?,
          duration_min = ?, fee = ?, show_fee = ?, bookable_online = ?, slot_minutes = ?, patients_per_slot = ?, active = ?, sort_order = ?, doctor_id = ?, updated_at = ?
@@ -257,7 +265,7 @@ settingsRoutes.put("/services/:id", requirePermission("settings.manage"), async 
     ).bind(...serviceValues(body), c.req.param("id")),
     auditStmt(c.env.DB, me.id, "update", "service", c.req.param("id"), body),
   ]);
-  if (!res[0]!.meta.changes) throw new ApiError(404, "Service not found");
+  if (!res[feeChanged ? 1 : 0]!.meta.changes) throw new ApiError(404, "Service not found");
   return c.json({ ok: true });
 });
 

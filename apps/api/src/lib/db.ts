@@ -160,26 +160,25 @@ export function rulesForService(base: SlotRules, service: Pick<ServiceRow, "slot
   };
 }
 
-/** Rate limit using a fixed window counter stored in D1. Returns true if allowed. */
+/**
+ * Rate limit using a fixed window counter stored in D1. Returns true if allowed.
+ * One statement counts the hit (starting a new window when the old one is
+ * over), so parallel requests can't all slip under the limit.
+ */
 export async function hitRateLimit(db: D1Database, key: string, limit: number, windowMinutes: number): Promise<boolean> {
   const now = Date.now();
+  const windowStart = new Date(now - windowMinutes * 60_000).toISOString();
   const row = await db
-    .prepare("SELECT count, window_start FROM login_attempts WHERE key = ?")
-    .bind(key)
-    .first<{ count: number; window_start: string }>();
-  if (!row || now - new Date(row.window_start).getTime() > windowMinutes * 60_000) {
-    await db
-      .prepare(
-        "INSERT INTO login_attempts (key, count, window_start) VALUES (?, 1, ?) " +
-          "ON CONFLICT(key) DO UPDATE SET count = 1, window_start = excluded.window_start",
-      )
-      .bind(key, new Date(now).toISOString())
-      .run();
-    return true;
-  }
-  if (row.count >= limit) return false;
-  await db.prepare("UPDATE login_attempts SET count = count + 1 WHERE key = ?").bind(key).run();
-  return true;
+    .prepare(
+      `INSERT INTO login_attempts (key, count, window_start) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN login_attempts.window_start < ? THEN 1 ELSE login_attempts.count + 1 END,
+         window_start = CASE WHEN login_attempts.window_start < ? THEN excluded.window_start ELSE login_attempts.window_start END
+       RETURNING count`,
+    )
+    .bind(key, new Date(now).toISOString(), windowStart, windowStart)
+    .first<{ count: number }>();
+  return (row?.count ?? 1) <= limit;
 }
 
 export async function clearRateLimit(db: D1Database, key: string) {

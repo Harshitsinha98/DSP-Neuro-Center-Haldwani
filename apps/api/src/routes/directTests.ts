@@ -193,10 +193,10 @@ directTestRoutes.post("/:id/walk-in-to-doctor", requirePermission("records.clini
       db
         .prepare(
           `UPDATE appointments SET status = 'in_consultation', stage = 'with_doctor', stage_at = ?, doctor_id = ?, sent_to_doctor_at = ?,
-             verified_at = COALESCE(verified_at, ?), status_changed_at = ?, updated_at = ?
+             verified_at = COALESCE(verified_at, ?), arrived_at = COALESCE(arrived_at, ?), status_changed_at = ?, updated_at = ?
            WHERE id = ? AND COALESCE(stage, '') = ?`,
         )
-        .bind(ts, doctorId, ts, ts, ts, ts, open.id, open.stage ?? ""),
+        .bind(ts, doctorId, ts, ts, ts, ts, ts, open.id, open.stage ?? ""),
       auditStmt(db, me.id, "walk_in_to_doctor", "appointment", open.id, { doctor: doctor.name, from: open.stage }),
     ]);
     if (res[0]!.meta.changes) {

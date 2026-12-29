@@ -22,6 +22,7 @@ import { scheduleValidityReminder } from "../services/notifications";
 import { paidOnline } from "../services/payments";
 import { refundPayment } from "../services/razorpay";
 import { maybeSendPrescriptions } from "../services/rxsend";
+import { assertPatientAccess } from "../services/doctors";
 import { UTR_RE, cleanRef, refUsed, useCollect } from "./collect";
 import { itemLabel, type TaskItem } from "./workflow";
 
@@ -368,6 +369,8 @@ billingRoutes.get("/bills/:id", requirePermission("patients.view"), async (c) =>
     .bind(c.req.param("id"))
     .first<BillRow & { service_code: string; token_no: number }>();
   if (!b) throw new ApiError(404, "Bill not found");
+  const access = await assertPatientAccess(c, b.patient_id, "billing");
+  if (access.hide.includes("contact")) (b as Record<string, unknown>).patient_phone = null;
   const { clinic } = await getSettings(db, ["clinic"]);
   const lab = await db.prepare("SELECT id, number, total, status FROM lab_invoices WHERE bill_id = ?").bind(b.id).first<{ id: string; number: string; total: number; status: string }>();
   const bill = view(b);
@@ -533,16 +536,23 @@ billingRoutes.post("/payments/:id/refund", async (c) => {
 billingRoutes.get("/lab-invoices/:id", requirePermission("patients.view"), async (c) => {
   const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
   if (!r) throw new ApiError(404, "Invoice not found");
+  const access = await assertPatientAccess(c, String(r.invoice.patient_id), "billing");
+  await auditStmt(c.env.DB, c.get("user").id, "view", "lab_invoice", String(r.invoice.id), { patient: r.invoice.patient_id }).run();
   const { share_token: _t, ...invoice } = r.invoice;
+  if (access.hide.includes("contact")) invoice.patient_phone = null;
   return c.json({ ...r, invoice });
 });
 
 billingRoutes.get("/lab-invoices/:id/share", requirePermission("patients.view"), async (c) => {
   const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
   if (!r) throw new ApiError(404, "Invoice not found");
+  const access = await assertPatientAccess(c, String(r.invoice.patient_id), "billing");
+  // Sharing again renews the patient's link (180 days from the last share).
+  await c.env.DB.prepare("UPDATE lab_invoices SET shared_at = ? WHERE id = ?").bind(nowIso(), r.invoice.id).run();
   const url = `${c.env.PUBLIC_SITE_URL}/lab-bill?id=${r.invoice.id}&t=${r.invoice.share_token}`;
   const text = `नमस्ते ${String(r.invoice.patient_name).split(" ")[0]}, ${r.store.name} (DSP Neuro Center) का बिल ${r.invoice.number}: ₹${r.invoice.total}\n${url}`;
-  return c.json({ url, text, waUrl: `https://wa.me/${r.invoice.patient_phone}?text=${encodeURIComponent(text)}` });
+  const phone = access.hide.includes("contact") ? "" : r.invoice.patient_phone;
+  return c.json({ url, text, waUrl: `https://wa.me/${phone}?text=${encodeURIComponent(text)}` });
 });
 
 billingRoutes.get("/reports/lab", requirePermission("reports.view"), async (c) => {

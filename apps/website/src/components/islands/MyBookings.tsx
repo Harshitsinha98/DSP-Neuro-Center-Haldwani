@@ -1,7 +1,9 @@
 import { formatDateLong, formatTimeFor, STATUS_LABELS, type AppointmentStatus } from "@dsp/shared";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
+import { friendlyError, publicRequest, type FriendlyError } from "../../lib/api";
 import { clearSavedBookings, localManageHref, type SavedBooking } from "../../lib/saved";
+import ErrorNote from "./ErrorNote";
 
 type Lang = "hi" | "en";
 type Summary = { code: string; status: string; verified: boolean; serviceNameEn: string; serviceNameHi: string; date: string; slotStart: string; token: string; patientName: string; manageUrl: string };
@@ -65,16 +67,8 @@ const COPY = {
   },
 };
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api/public${path}`, {
-    method: body ? "POST" : "GET",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: "same-origin",
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error ?? "Network error"), { status: res.status });
-  return data as T;
+function call<T>(path: string, body?: unknown): Promise<T> {
+  return publicRequest<T>(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined);
 }
 
 function TicketRow({ lang, b, onRemove, c }: { lang: Lang; b: Summary | SavedBooking; onRemove?: () => void; c: (typeof COPY)["hi"] }) {
@@ -122,7 +116,7 @@ export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: s
   const [bookingId, setBookingId] = useState("");
   const [stage, setStage] = useState<"phone" | "code">("phone");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FriendlyError | null>(null);
 
   const loadMe = () =>
     call<{ phoneLast4: string; upcoming: Summary[]; past: Summary[] }>("/me/bookings")
@@ -146,7 +140,7 @@ export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: s
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(friendlyError(e, lang));
     } finally {
       setBusy(false);
     }
@@ -271,7 +265,7 @@ export default function MyBookings({ lang, bookHref }: { lang: Lang; bookHref: s
                 </motion.form>
               )}
             </AnimatePresence>
-            {error && <p role="alert" className="mt-4 rounded-xl bg-ember/20 px-3 py-2.5 text-sm text-paper">{error}</p>}
+            {error && <ErrorNote className="mt-4" lang={lang} error={error} dark />}
             <p className="mt-6 text-xs text-paper/45">{c.help}</p>
           </div>
         </aside>

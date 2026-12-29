@@ -428,7 +428,8 @@ const ph = (n?: string) => (n ? `+91 ${String(n).replace(/^\+?91/, "")}` : "");
  * (the usual case for diagnostic services) print as a "Bill of Supply";
  * if any test carries GST it prints as a "Tax Invoice" with CGST/SGST.
  */
-export function LabInvoice({ store, invoice: inv }: { store: LabStore; invoice: LabInvoiceData }) {
+export function LabInvoice({ store, invoice: inv, paper = "a5", fluid = false }: { store: LabStore; invoice: LabInvoiceData; paper?: InvoicePaper; fluid?: boolean }) {
+  if (paper !== "a5") return <LabReceipt store={store} invoice={inv} paper={paper} fluid={fluid} />;
   const taxed = inv.lines.some((l) => l.gstRate > 0);
   const time = new Date(inv.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
   const th = "border-b border-black px-1.5 py-1 text-left font-semibold";
@@ -550,6 +551,93 @@ export function LabInvoice({ store, invoice: inv }: { store: LabStore; invoice: 
           <p>Authorised signatory</p>
           {inv.created_name && <p>Billed by {inv.created_name}</p>}
         </div>
+      </footer>
+    </article>
+  );
+}
+
+/** The Lotus bill as a single-column receipt for an 80 mm or 58 mm thermal printer. */
+function LabReceipt({ store, invoice: inv, paper, fluid }: { store: LabStore; invoice: LabInvoiceData; paper: "80mm" | "58mm"; fluid: boolean }) {
+  const taxed = inv.lines.some((l) => l.gstRate > 0);
+  const narrow = paper === "58mm";
+  const time = new Date(inv.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  const small = { fontSize: narrow ? 8.5 : 9.5 };
+  const rule = "border-b border-dashed border-black";
+  const Row = ({ k, v, strong = false }: { k: string; v: string; strong?: boolean }) => (
+    <div className={`flex justify-between gap-2 ${strong ? "font-bold" : ""}`}>
+      <span>{k}</span>
+      <span className="text-right">{v}</span>
+    </div>
+  );
+  return (
+    <article
+      className="invoice relative mx-auto bg-white text-black tabular-nums ring-1 ring-black/10 print:ring-0"
+      style={{ width: fluid ? "100%" : paper, maxWidth: "100%", padding: narrow ? "2mm" : "3mm", fontSize: narrow ? 10 : 11, lineHeight: 1.3 }}
+    >
+      {inv.status === "cancelled" && (
+        <span className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -rotate-12 border-2 border-red-600/40 px-2 text-2xl font-bold text-red-600/40">CANCELLED</span>
+      )}
+      <header className={`${rule} pb-1.5 text-center`}>
+        <p className="font-bold" style={{ fontSize: narrow ? 13 : 15 }}>
+          {store.name}
+        </p>
+        {store.tagline && <p className="font-semibold">{store.tagline}</p>}
+        <p>{store.address}</p>
+        <p>Ph: {[ph(store.phone), ph(store.phone2)].filter(Boolean).join(", ")}</p>
+        {store.gstin && <p>GSTIN: {store.gstin}</p>}
+        <p className="mt-1 font-bold">{taxed ? "TAX INVOICE" : "BILL OF SUPPLY"}</p>
+      </header>
+      <section className={`${rule} py-1.5`}>
+        <Row k="Bill No." v={inv.number} />
+        <Row k="Date" v={`${inv.date.split("-").reverse().join("-")} ${time}`} />
+        {inv.bill_number && <Row k="Clinic bill" v={inv.bill_number} />}
+        <p>
+          <b>Patient:</b> {inv.patient_name}
+        </p>
+        <p>{[inv.patient_age ? `${inv.patient_age} y` : null, inv.patient_gender?.[0]?.toUpperCase(), `ID ${inv.patient_uid}`].filter(Boolean).join(" / ")}</p>
+        {inv.doctor_name && <p>Ref: {inv.doctor_name}</p>}
+      </section>
+      <ul className={`${rule} py-1`}>
+        {inv.lines.map((l, i) => (
+          <li key={i} className="py-0.5">
+            <div className="flex justify-between gap-2">
+              <span className="font-semibold">
+                {i + 1}. {l.name}
+              </span>
+              <span className="font-semibold">{inr(l.amount)}</span>
+            </div>
+            <p style={small}>
+              SAC {l.sac}
+              {taxed ? ` · GST ${l.gstRate}% · taxable ${inr(l.taxable)}` : ""}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <section className={`${rule} py-1.5`}>
+        <Row k="Total of tests" v={inr(inv.gross)} />
+        {inv.discount > 0 && <Row k="Discount" v={`−${inr(inv.discount)}`} />}
+        {taxed && (
+          <>
+            <Row k="Taxable value" v={inr(inv.taxable)} />
+            <Row k="CGST" v={inr(inv.cgst)} />
+            <Row k="SGST" v={inr(inv.sgst)} />
+          </>
+        )}
+        <div className="mt-1 flex justify-between gap-2 border-t border-black pt-1 font-bold" style={{ fontSize: narrow ? 13 : 15 }}>
+          <span>Total</span>
+          <span>₹{inr(inv.total)}</span>
+        </div>
+        <p className="mt-1 font-semibold" style={small}>
+          {amountInWords(inv.total)}
+        </p>
+        <p style={small}>Paid at DSP Neuro Center reception{inv.bill_number ? ` with bill ${inv.bill_number}` : ""}.</p>
+        {!taxed && <p style={small}>Health care services (SAC 9993), exempt from GST.</p>}
+      </section>
+      <footer className="pt-1.5 text-center" style={small}>
+        <p>{store.terms}</p>
+        <p className="mt-2">For {store.name} · Authorised signatory</p>
+        {inv.created_name && <p>Billed by {inv.created_name}</p>}
+        <p className="mt-1">Thank you · Get well soon</p>
       </footer>
     </article>
   );

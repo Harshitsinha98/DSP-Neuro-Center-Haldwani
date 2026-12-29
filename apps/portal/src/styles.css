@@ -196,8 +196,13 @@
     background: #3fa37c;
     animation: live-dot 2s ease-in-out infinite;
   }
+  /* No answer from the server for a few polls: grey and still. */
+  .live-dot.off {
+    background: #8a8f99;
+    animation: none;
+  }
   .eyebrow {
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.12em;
     text-transform: uppercase;

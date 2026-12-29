@@ -2,7 +2,7 @@ import { DEPARTMENTS, LAB_DEPARTMENTS, formatDateLong, istNow, weekdayName, type
 import { MagnifyingGlass, Plus, Trash } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useState } from "react";
-import { Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
+import { Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useDialog, useToast } from "../components/ui";
 import { del, get, post, put, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import WhatsAppSettings from "./WhatsAppSettings";
@@ -585,11 +585,12 @@ function Clinic({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
 }
 
 function TvSettings() {
+  const dialog = useDialog();
   const toast = useToast();
   const tv = useAsync(() => get<{ key: string | null }>("/settings/tv"), []);
   const link = tv.data?.key ? `${location.origin}/tv?k=${tv.data.key}` : null;
   const make = async () => {
-    if (link && !confirm("Create a new link? Any TV using the old link will stop showing tokens.")) return;
+    if (link && !(await dialog.confirm({ title: "Create a new TV link?", body: "Any TV using the old link will stop showing tokens.", confirm: "New link" }))) return;
     await post("/settings/tv");
     tv.reload();
   };
@@ -689,6 +690,7 @@ type RzState = { keyId: string; mode: "test" | "live" | "unknown" | null; hasSec
 
 /** Razorpay keys, entered by the admin. Test keys (rzp_test_…) take no real money. */
 function RazorpayKeys({ onSaved }: { onSaved: () => void }) {
+  const dialog = useDialog();
   const { user } = useAuth();
   const toast = useToast();
   const st = useAsync(() => (user?.role === "admin" ? get<RzState>("/settings/razorpay") : Promise.resolve(null)), [user?.role]);
@@ -752,7 +754,7 @@ function RazorpayKeys({ onSaved }: { onSaved: () => void }) {
             </button>
           )}
           {d.source === "settings" && (
-            <button type="button" className="btn btn-ghost text-ember-deep" disabled={busy} onClick={() => confirm("Remove the saved Razorpay keys? Online payment stops until new keys are added.") && run(() => del("/settings/razorpay"), "Keys removed")}>
+            <button type="button" className="btn btn-ghost text-ember-deep" disabled={busy} onClick={async () => (await dialog.confirm({ title: "Remove the Razorpay keys?", body: "Online payment stops until new keys are added.", confirm: "Remove keys", danger: true })) && run(() => del("/settings/razorpay"), "Keys removed")}>
               Remove keys
             </button>
           )}

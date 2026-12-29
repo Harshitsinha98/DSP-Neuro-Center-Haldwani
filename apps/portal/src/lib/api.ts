@@ -10,6 +10,8 @@ export type User = {
   permissions: Permission[];
   mustChangePassword: boolean;
   isDoctor?: boolean;
+  /** When this login ends (ISO); older APIs don't send it. */
+  expiresAt?: string;
 };
 
 export type Appointment = {
@@ -79,7 +81,26 @@ export const onAuthError = (fn: Listener) => {
   return () => authListeners.delete(fn);
 };
 
-export async function api<T = any>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+/**
+ * While someone is logged in, a 401 (session expired mid-work) asks them to
+ * log in again over the page instead of throwing them out; the request is
+ * retried once they have. The auth provider sets this; null = no user.
+ */
+let reauth: (() => Promise<boolean>) | null = null;
+let pending: Promise<boolean> | null = null;
+export const setReauth = (fn: (() => Promise<boolean>) | null) => {
+  reauth = fn;
+};
+function waitForLogin(): Promise<boolean> {
+  if (!reauth) return Promise.resolve(false);
+  // Many requests can fail at once (polls, saves): one dialog for all of them.
+  pending ??= reauth().finally(() => {
+    pending = null;
+  });
+  return pending;
+}
+
+export async function api<T = any>(path: string, init: RequestInit & { json?: unknown } = {}, retried = false): Promise<T> {
   const { json, ...rest } = init;
   const res = await fetch(`/api${path}`, {
     credentials: "same-origin",
@@ -94,6 +115,9 @@ export async function api<T = any>(path: string, init: RequestInit & { json?: un
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new ApiError(data.error ?? `Request failed (${res.status})`, res.status, data.code);
+    if (res.status === 401 && !retried && !path.startsWith("/auth/") && reauth) {
+      if (await waitForLogin()) return api<T>(path, init, true);
+    }
     if (res.status === 401 || err.code === "must_change_password") authListeners.forEach((fn) => fn(err));
     throw err;
   }

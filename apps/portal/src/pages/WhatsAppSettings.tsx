@@ -1,7 +1,7 @@
 import { formatTime12, istNow } from "@dsp/shared";
 import { CheckCircle, WhatsappLogo } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
-import { Empty, Field, Skeleton, useAsync, useToast } from "../components/ui";
+import { Empty, Field, Skeleton, useAsync, useDialog, useToast } from "../components/ui";
 import { api, get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -77,6 +77,7 @@ const KIND_LABEL: Record<string, string> = {
  * Meta app (Tech Provider) using Embedded Signup.
  */
 export default function WhatsAppSettings() {
+  const dialog = useDialog();
   const { can } = useAuth();
   const toast = useToast();
   const st = useAsync(() => get<Status>("/whatsapp"), []);
@@ -249,7 +250,7 @@ export default function WhatsAppSettings() {
                   }
                 }}
                 onDelete={async (name) => {
-                  if (!confirm(`Delete ${name} from Meta? Meta does not allow the same name again for 30 days.`)) return;
+                  if (!(await dialog.confirm({ title: `Delete ${name} from Meta?`, body: "Meta does not allow the same name again for 30 days.", confirm: "Delete template", danger: true }))) return;
                   setTplBusy(name);
                   try {
                     await api(`/whatsapp/templates/${name}`, { method: "DELETE" });
@@ -268,7 +269,7 @@ export default function WhatsAppSettings() {
                 type="button"
                 className="btn btn-danger btn-sm mt-6"
                 onClick={async () => {
-                  if (!confirm("Disconnect WhatsApp? Reminders will stop until it is connected again.")) return;
+                  if (!(await dialog.confirm({ title: "Disconnect WhatsApp?", body: "Reminders stop until it is connected again.", confirm: "Disconnect", danger: true }))) return;
                   await post("/whatsapp/disconnect");
                   st.reload();
                 }}

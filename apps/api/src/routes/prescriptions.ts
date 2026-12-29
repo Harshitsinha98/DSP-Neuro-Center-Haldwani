@@ -118,7 +118,7 @@ export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentVie
     sentVersion: rx.wa_sent_version ?? 0,
     clinic: { nameEn: clinic.nameEn, nameHi: clinic.nameHi, addressEn: clinic.addressEn, appointmentPhone: clinic.appointmentPhone, doctorPhone: profile && !profile.is_primary ? undefined : clinic.doctorPhone },
     doctorName: doctor?.name ?? "",
-    patient: { name: appt.patient_name, uid: appt.patient_uid, age: appt.patient_age, gender: appt.patient_gender, phone: appt.patient_phone },
+    patient: { name: appt.patient_name, uid: appt.patient_uid, age: appt.patient_age, gender: appt.patient_gender, phone: appt.patient_phone as string | null | undefined },
     visit: { date: appt.date, token: tokenLabel(appt), service: appt.service_name_en },
   };
 }
@@ -207,6 +207,7 @@ prescriptionRoutes.get("/visits/:id/prescription", requirePermission("patients.v
     rx = { id: "", number: null, appointment_id: appt.id, patient_id: appt.patient_id, doctor_id: await writerFor(c), data: JSON.stringify(blank), status: "new", version: 0, share_token: "", created_at: nowIso(), updated_at: nowIso(), signed_at: null };
   }
   const doc = await rxDocument(db, rx, appt);
+  if (access.hide.includes("contact")) doc.patient.phone = null;
   return c.json({
     rx: doc,
     liveVitals: vitals,
@@ -256,8 +257,11 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   );
   const mode = body.whatsapp ?? (body.sendWhatsApp === false ? "off" : "auto");
   const appt = await getAppointment(db, c.req.param("id"));
+  await assertPatientAccess(c, appt.patient_id);
   const rx = await rxForRequest(c, appt);
   if (!rx) throw new ApiError(409, "Write the prescription first");
+  // Another doctor may correct a prescription, but only its own doctor (or the admin) puts a signature on it.
+  if (rx.doctor_id !== me.id && me.role !== "admin") throw new ApiError(403, "Only the prescription's own doctor or the admin can sign it", "not_your_rx");
   const data = rxSchema.parse(JSON.parse(rx.data));
   if (!data.medicines.length && !data.investigations.length && !data.advice.trim() && !data.diagnosis.trim()) throw new ApiError(422, "The prescription is empty");
   const ts = nowIso();
@@ -469,13 +473,18 @@ prescriptionRoutes.get("/prescriptions/:id", requirePermission("patients.view"),
     const working = await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND assigned_to = ? AND kind = 'consult'").bind(rx.appointment_id, me.id).first();
     if (!working) throw new ApiError(403, "Other doctors' prescriptions are hidden for your account");
   }
-  return c.json({ rx: await rxDocument(db, rx, await getAppointment(db, rx.appointment_id)) });
+  const doc = await rxDocument(db, rx, await getAppointment(db, rx.appointment_id));
+  if (access.hide.includes("contact")) doc.patient.phone = null;
+  // Read audit: who opened which prescription.
+  await auditStmt(db, me.id, "view", "prescription", rx.id, { patient: rx.patient_id }).run();
+  return c.json({ rx: doc });
 });
 
 prescriptionRoutes.post("/prescriptions/:id/print", requirePermission("bookings.view"), async (c) => {
   const db = c.env.DB;
-  const rx = await db.prepare("SELECT id, status FROM prescriptions WHERE id = ?").bind(c.req.param("id")).first<{ id: string; status: string }>();
+  const rx = await db.prepare("SELECT id, status, patient_id FROM prescriptions WHERE id = ?").bind(c.req.param("id")).first<{ id: string; status: string; patient_id: string }>();
   if (!rx || rx.status !== "final") throw new ApiError(409, "Sign the prescription before printing");
+  await assertPatientAccess(c, rx.patient_id);
   await db.prepare("INSERT INTO print_jobs (id, prescription_id, target, created_by, created_at) VALUES (?, ?, 'reception', ?, ?)").bind(newId("prt"), rx.id, c.get("user").id, nowIso()).run();
   return c.json({ ok: true });
 });

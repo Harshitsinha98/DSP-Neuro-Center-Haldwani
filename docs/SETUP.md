@@ -119,9 +119,9 @@ In the Cloudflare dashboard attach custom domains: `dspneurocenter.in` (and `www
 `portal.dspneurocenter.in` → `dsp-portal`. The Worker routes send `/api/*` on both hosts to the API,
 so cookies stay first-party and no CORS is needed.
 
-**Backups.** D1 keeps point-in-time recovery (Time Travel: 7 days on the free plan, 30 on paid). For an extra copy, run
-`npx wrangler d1 export dsp_neuro --remote --output backup-$(date +%F).sql` weekly and keep it
-outside Cloudflare. Files in R2 are never deleted by the app; "Archive" only hides them.
+**Backups.** D1 keeps point-in-time recovery (Time Travel: 7 days on the free plan, 30 on paid). The
+nightly encrypted backup outside Cloudflare is described in [Backups & monitoring](#4j-backups--monitoring).
+Files in R2 are never deleted by the app; "Archive" only hides them.
 
 ## 4b. Current live deployment (before the domain is attached)
 
@@ -199,6 +199,12 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 - **Clinic UPI QR (no fee):** Settings → Payments → enter the clinic's UPI ID and check it with the ₹1 test QR. Reception and pharmacy then get **UPI QR**: a QR with the exact amount; tap **Received** once the soundbox or bank app shows the money (UTR optional).
 - **Razorpay QR (confirms by itself, ~2% fee):** needs Razorpay keys, the **QR Codes** feature turned on by Razorpay support (Dashboard → Support → ask to enable "QR Codes" on the account), and the `qr_code.credited` webhook event. Then turn on "Offer Razorpay QR" in Settings → Payments. The QR is single-use for the exact amount and closes after 20 minutes; the bill saves by itself when the patient pays.
 - **Cash, card, UPI (other):** as before. "UPI (other)" is for payments to the clinic's printed QR standee.
+
+## 4j. Backups & monitoring
+
+- **Nightly backup** (02:00 IST, GitHub Action `backup.yml`): the D1 database and every R2 file, encrypted, kept 30 days as a GitHub artifact. Needs the worker secret `BACKUP_TOKEN` and five GitHub secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `API_BASE`, `BACKUP_TOKEN`, `BACKUP_PASSPHRASE`). Setup, manual run and restore: [BACKUP.md](BACKUP.md).
+- **Admin banner:** the portal warns the admin when reminders/cron stop, WhatsApp messages fail, or no backup ran for 2 days (`GET /api/system/status`).
+- **Uptime alert:** a free UptimeRobot keyword monitor on `/api/health`; steps in [BACKUP.md → Monitoring](BACKUP.md#monitoring).
 
 ## 5. Things still to confirm with the clinic
 
