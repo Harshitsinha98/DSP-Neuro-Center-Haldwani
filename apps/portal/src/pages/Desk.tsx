@@ -213,7 +213,7 @@ export default function Desk() {
               title="The doctor has seen the patient but did not press Finish"
               onClick={() => act(v, "doctor-done", {}, `${v.patient_name} moved on`)}
             >
-              Doctor done → move on
+              Doctor done, move on <ArrowRight size={14} />
             </button>
           )}
           {(s === "tests" || s === "pharmacy" || s === "checkout") && (

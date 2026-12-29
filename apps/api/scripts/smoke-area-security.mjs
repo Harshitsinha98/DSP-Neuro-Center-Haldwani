@@ -256,27 +256,29 @@ let onlineA, onlineB, fourth;
   const [rowA] = await sql(`SELECT id FROM appointments WHERE code = '${onlineA.data.booking.code}'`);
   r = await desk.call("PATCH", `/appointments/${rowA.id}/status`, { status: "confirmed" });
   check("D5 staff can confirm a booking without WhatsApp", r.status === 200 && r.data.appointment.verified_at, r.data);
-  fourth = await bookOnline("Sec Online Four", "9699900014");
+  fourth = await bookOnline("Sec Online Four", "9699900014", { whatsappOptIn: true });
   check("D5 after staff confirm, the slot takes another online booking", fourth.status === 201, fourth.data);
 
-  // Auto-cancel: B (unconfirmed, booked 5 h ago) goes; A (confirmed) and Four (just booked) stay.
+  // Auto-cancel after 4 h: Four (WhatsApp consent, never confirmed) goes. A (confirmed) stays, and B stays too:
+  // without WhatsApp consent the website told B the booking stands, so reception calls instead.
   const old = new Date(Date.now() - 5 * 3600_000).toISOString();
-  await sql(`UPDATE appointments SET created_at = '${old}' WHERE code IN ('${onlineA.data.booking.code}', '${onlineB.data.booking.code}')`);
+  await sql(`UPDATE appointments SET created_at = '${old}' WHERE code IN ('${onlineA.data.booking.code}', '${onlineB.data.booking.code}', '${fourth.data.booking.code}')`);
   check("D5 setup: cron triggered", (await cron()) === 200);
   await new Promise((res) => setTimeout(res, 1500));
   const rows = await sql(`SELECT code, status, cancelled_reason FROM appointments WHERE code IN ('${onlineA.data.booking.code}', '${onlineB.data.booking.code}', '${fourth.data.booking.code}')`);
   const by = Object.fromEntries(rows.map((x) => [x.code, x]));
-  check("D5 unconfirmed booking cancelled after 4 hours (Not confirmed)", by[onlineB.data.booking.code]?.status === "cancelled" && by[onlineB.data.booking.code]?.cancelled_reason === "Not confirmed", rows);
-  check("D5 confirmed and fresh bookings are kept", by[onlineA.data.booking.code]?.status === "confirmed" && by[fourth.data.booking.code]?.status === "booked", rows);
-  const sent = await sql(`SELECT COUNT(*) AS n FROM notifications n JOIN appointments a ON a.id = n.appointment_id WHERE a.code = '${onlineB.data.booking.code}' AND n.kind = 'booking_cancelled'`);
+  check("D5 unconfirmed WhatsApp booking cancelled after 4 hours (Not confirmed)", by[fourth.data.booking.code]?.status === "cancelled" && by[fourth.data.booking.code]?.cancelled_reason === "Not confirmed", rows);
+  check("D5 confirmed booking kept; booking without WhatsApp consent kept for reception to call", by[onlineA.data.booking.code]?.status === "confirmed" && by[onlineB.data.booking.code]?.status === "booked", rows);
+  const sent = await sql(`SELECT COUNT(*) AS n FROM notifications n JOIN appointments a ON a.id = n.appointment_id WHERE a.code = '${fourth.data.booking.code}' AND n.kind = 'booking_cancelled'`);
   check("D5 no WhatsApp for the auto-cancel", sent[0].n === 0, sent);
 }
 
+// D6 uses booking B: still open, because bookings without WhatsApp consent are not auto-cancelled.
 // ─── D6: public reschedule follows the booking rules ─────────────────────
 console.log("D6 public reschedule");
 {
-  const code = fourth.data.booking.code;
-  const t = new URL(fourth.data.manageUrl).searchParams.get("t");
+  const code = onlineB.data.booking.code;
+  const t = new URL(onlineB.data.manageUrl).searchParams.get("t");
   const far = new Date(Date.now() + 200 * 86_400_000).toISOString().slice(0, 10);
   r = await pub(`/public/bookings/${code}/reschedule`, { t, date: far, slot: capSlot.start });
   check("D6 reschedule outside the booking window refused", r.status === 422, r.data);

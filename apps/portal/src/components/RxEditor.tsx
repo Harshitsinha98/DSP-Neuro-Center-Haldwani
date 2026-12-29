@@ -771,9 +771,13 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
   const { sendWhatsApp: sendWa, waMode, setWaMode, printAtReception: print, setPrintAtReception: setPrint } = ed;
   const [busy, setBusy] = useState(false);
   const dialog = useDialog();
+  const { user } = useAuth();
   if (ed.error) return <p className="card p-5 text-sm text-ember-deep">{ed.error}</p>;
   if (!ed.doc) return <div className="mx-auto aspect-[210/297] w-full max-w-[210mm] animate-pulse rounded bg-white/70" />;
   const prev = ed.loaded?.previous;
+  // Another doctor (or the desk) may correct this prescription, but only its own doctor or the admin signs it.
+  const rxDoctorId = (ed.loaded?.rx as { doctorId?: string } | undefined)?.doctorId;
+  const canSign = !rxDoctorId || rxDoctorId === user?.id || user?.role === "admin";
 
   async function sign() {
     setBusy(true);
@@ -865,6 +869,9 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
           </label>
           <Toggle checked={print} onChange={setPrint} label="Print at reception" />
         </div>
+        {!canSign ? (
+          <p className="max-w-xs text-right text-sm text-muted">Changes are saved. {ed.doc.doctorName} signs this prescription (only its own doctor or the admin can sign).</p>
+        ) : (
         <button type="button" className="btn btn-primary h-12 px-6" disabled={busy || ed.isEmpty || !ed.needsSign} onClick={sign}>
           {ed.status === "final" && !ed.needsSign ? (
             <>
@@ -876,6 +883,7 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
             </>
           )}
         </button>
+        )}
       </div>
     </div>
   );

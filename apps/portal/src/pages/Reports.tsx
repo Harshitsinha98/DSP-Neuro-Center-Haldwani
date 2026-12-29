@@ -204,7 +204,7 @@ function Audit() {
         <li key={e.id} className="grid gap-1 px-4 py-3 sm:grid-cols-[11rem_1fr]">
           <span className="num text-muted">{new Date(e.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</span>
           <span>
-            <b>{e.user_name ?? "Patient / system"}</b> {e.action.replace("_", " ")} {e.entity}
+            <b>{e.user_name ?? "Patient / system"}</b> {(e as { label?: string }).label ?? e.action.replaceAll("_", " ")} {e.entity}
             {e.entity_id ? <span className="font-mono text-xs text-faint"> {e.entity_id}</span> : null}
           </span>
         </li>

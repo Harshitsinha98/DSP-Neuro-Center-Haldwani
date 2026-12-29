@@ -108,7 +108,7 @@ check("test list has X-ray and lab tests", Boolean(xray && blood), tests.length)
   check("wrong token: 404", f.status === 404);
   await sql(`UPDATE attachments SET shared_at = '2020-01-01T00:00:00.000Z' WHERE id = '${att}'`);
   f = await fetch(B + path);
-  check("link older than 90 days: 404", f.status === 404);
+  check("link older than 180 days: 410 with a readable page", f.status === 410 && (f.headers.get("content-type") ?? "").startsWith("text/html"));
   await desk.call("POST", `/attachments/${att}/share`, {});
   f = await fetch(B + path);
   check("sharing again renews the link", f.status === 200);

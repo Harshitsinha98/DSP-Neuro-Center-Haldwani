@@ -452,7 +452,7 @@ patientRoutes.patch("/:id/attachments/:attId", requirePermission("records.upload
 // ─── Sharing a report with the patient on WhatsApp ─────────────────────────
 
 /** How long a shared report link keeps working. Sharing again renews it. */
-export const SHARE_DAYS = 90;
+export const SHARE_DAYS = 180; // same as prescription and bill links
 
 attachmentRoutes.post("/:id/share", requirePermission("patients.view"), async (c) => {
   const me = c.get("user");

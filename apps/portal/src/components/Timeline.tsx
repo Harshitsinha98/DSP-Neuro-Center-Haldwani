@@ -154,7 +154,7 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
             title={
               <span className="flex flex-wrap items-center gap-2">
                 {t.kind === "note" ? "Note for reception" : DEPARTMENTS[t.department]?.en ?? t.department}
-                <span className={`chip ${TASK_TONE[t.status]}`}>{t.status.replace("_", " ")}</span>
+                <span className={`chip ${TASK_TONE[t.status]}`}>{t.status.replaceAll("_", " ")}</span>
                 {t.amount != null && (
                   <span className="num chip bg-ink text-paper">
                     <CurrencyInr size={11} weight="bold" />

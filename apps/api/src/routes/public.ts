@@ -509,7 +509,12 @@ publicRoutes.get("/lab-bills/:id", async (c) => {
 
 // ─── Online bookings never confirmed (cron) ───────────────────────────────
 
-/** Unconfirmed online bookings are cancelled 4 hours after booking, or 2 hours before the slot if that comes first. */
+/**
+ * Unconfirmed online bookings are cancelled 4 hours after booking, or 2 hours before the slot if that comes first.
+ * Only bookings that could be confirmed on WhatsApp (patient ticked WhatsApp consent): without it the website told
+ * the patient the booking stands, so those stay in reception's "unconfirmed" list for a phone call instead.
+ */
+const SWEEP_SQL = `${UNVERIFIED_SQL} AND patient_id IN (SELECT id FROM patients WHERE whatsapp_opt_in = 1)`;
 const CONFIRM_WITHIN_MS = 4 * 3600_000;
 const CONFIRM_BEFORE_SLOT_MS = 2 * 3600_000;
 /** A booking made close to its slot still gets this long to be confirmed. */
@@ -523,7 +528,7 @@ const CONFIRM_GRACE_MS = 30 * 60_000;
 export async function sweepUnconfirmedBookings(env: Env) {
   const db = env.DB;
   const { results } = await db
-    .prepare(`SELECT id, date, slot_start, created_at FROM appointments WHERE ${UNVERIFIED_SQL}`)
+    .prepare(`SELECT id, date, slot_start, created_at FROM appointments WHERE ${SWEEP_SQL}`)
     .all<{ id: string; date: string; slot_start: string; created_at: string }>();
   const now = Date.now();
   let cancelled = 0;
@@ -533,7 +538,7 @@ export async function sweepUnconfirmedBookings(env: Env) {
     if (now < deadline) continue;
     const ts = nowIso();
     const res = await db
-      .prepare(`UPDATE appointments SET status = 'cancelled', cancelled_reason = 'Not confirmed', status_changed_at = ?, updated_at = ? WHERE id = ? AND ${UNVERIFIED_SQL}`)
+      .prepare(`UPDATE appointments SET status = 'cancelled', cancelled_reason = 'Not confirmed', status_changed_at = ?, updated_at = ? WHERE id = ? AND ${SWEEP_SQL}`)
       .bind(ts, ts, a.id)
       .run();
     if (!res.meta.changes) continue;
