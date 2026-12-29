@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * End-to-end smoke test against a running local API (wrangler dev).
- *   ADMIN_PHONE=98... ADMIN_PASSWORD=... node scripts/smoke.mjs
+ *   ADMIN_USER=name ADMIN_PASSWORD=... node scripts/smoke.mjs
  */
 const B = process.env.API ?? "http://localhost:8787/api";
 let cookie = "";
@@ -94,9 +94,11 @@ const me = await call("GET", "/public/me/bookings");
 check("patient bookings need a login", me.status === 401);
 
 console.log("staff");
-const bad = await call("POST", "/auth/login", { phone: process.env.ADMIN_PHONE, password: "wrong-pass1" }, { staff: true });
+const byPhone = await call("POST", "/auth/login", { phone: "9876543299", password: process.env.ADMIN_PASSWORD }, { staff: true });
+check("mobile number no longer logs in", byPhone.status === 422 || byPhone.status === 401, byPhone.data);
+const bad = await call("POST", "/auth/login", { username: process.env.ADMIN_USER, password: "wrong-pass1" }, { staff: true });
 check("wrong password rejected", bad.status === 401);
-const login = await call("POST", "/auth/login", { phone: process.env.ADMIN_PHONE, password: process.env.ADMIN_PASSWORD }, { staff: true });
+const login = await call("POST", "/auth/login", { username: process.env.ADMIN_USER.toUpperCase(), password: process.env.ADMIN_PASSWORD }, { staff: true });
 check("admin login", login.status === 200, login.data);
 if (login.data.user?.mustChangePassword) {
   const blocked = await call("GET", `/appointments?date=${day.date}`, null, { staff: true });
@@ -138,7 +140,7 @@ const badRules = await call("PUT", "/settings/slot_rules", { slotMinutes: 2, pat
 check("invalid slot rules rejected", badRules.status === 422);
 await call("PUT", "/settings/slot_rules", { slotMinutes: 15, patientsPerSlot: 3, bookingWindowDays: 14, minLeadMinutes: 30 }, { staff: true });
 
-const newStaff = await call("POST", "/staff", { name: "Reception Desk", phone: "9822222222", role: "staff", staffType: "reception", permissions: ["bookings.view", "bookings.manage", "records.vitals", "records.clinical", "staff.manage"] }, { staff: true });
+const newStaff = await call("POST", "/staff", { name: "Reception Desk", username: "rec.desk", phone: "9822222222", role: "staff", staffType: "reception", permissions: ["bookings.view", "bookings.manage", "records.vitals", "records.clinical", "staff.manage"] }, { staff: true });
 check("staff account created with temp password", newStaff.status === 201 && newStaff.data.temporaryPassword, newStaff.data);
 const staffList = await call("GET", "/staff", null, { staff: true });
 const rec = staffList.data.users.find((u) => u.phone === "919822222222");
@@ -153,13 +155,15 @@ const prof = await call("GET", `/patients/${pid}`, null, { staff: true });
 check("patient profile has visit, vitals, appointments", prof.data.visits?.length === 1 && prof.data.vitals?.length === 1 && prof.data.appointments?.length >= 1, prof.data);
 
 // Staff login and permission boundaries.
+const dupUser = await call("POST", "/staff", { name: "Again", username: "rec.desk", phone: "9822222299", role: "staff" }, { staff: true });
+check("duplicate username rejected", dupUser.status === 409, dupUser.data);
 const staffCookie = cookie;
 cookie = "";
-await call("POST", "/auth/login", { phone: "9822222222", password: newStaff.data.temporaryPassword }, { staff: true });
+await call("POST", "/auth/login", { username: "rec.desk", password: newStaff.data.temporaryPassword }, { staff: true });
 await call("POST", "/auth/password", { current: newStaff.data.temporaryPassword, next: "Desk2026pass" }, { staff: true });
 const denied = await call("POST", `/patients/${pid}/visits`, { diagnosis: "x" }, { staff: true });
 check("staff cannot write diagnosis", denied.status === 403, denied.data);
-const denied2 = await call("POST", "/staff", { name: "Other", phone: "9833333333", role: "staff" }, { staff: true });
+const denied2 = await call("POST", "/staff", { name: "Other", username: "other", phone: "9833333333", role: "staff" }, { staff: true });
 check("staff cannot create users", denied2.status === 403, denied2.data);
 const allowed = await call("POST", `/patients/${pid}/vitals`, { pulse: 80 }, { staff: true });
 check("reception can add vitals", allowed.status === 201, allowed.data);

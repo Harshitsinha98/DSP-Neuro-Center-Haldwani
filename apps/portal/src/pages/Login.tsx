@@ -7,7 +7,7 @@ export default function Login() {
   const { user, login } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
-  const [phone, setPhone] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,7 +30,7 @@ export default function Login() {
             setBusy(true);
             setError(null);
             try {
-              const u = await login(phone, password);
+              const u = await login(username, password);
               nav(u.mustChangePassword ? "/change-password" : ((loc.state as { from?: string })?.from ?? "/"), { replace: true });
             } catch (err) {
               setError(err instanceof Error ? err.message : String(err));
@@ -41,10 +41,10 @@ export default function Login() {
         >
           <img src="/icon.svg" alt="" className="size-11 rounded-xl" />
           <h1 className="mt-6 text-3xl font-semibold tracking-tight">Staff login</h1>
-          <p className="mt-2 text-muted">Use the mobile number your admin registered.</p>
+          <p className="mt-2 text-muted">Use the username and password your admin gave you.</p>
           <div className="mt-8 space-y-4">
-            <Field label="Mobile number">
-              <input className="input num" inputMode="tel" autoComplete="username" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+            <Field label="Username">
+              <input className="input" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} required />
             </Field>
             <Field label="Password">
               <input className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />

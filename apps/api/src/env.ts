@@ -24,6 +24,7 @@ export type AuthUser = {
   id: string;
   name: string;
   phone: string;
+  username: string;
   role: Role;
   staffType: string | null;
   permissions: Permission[];

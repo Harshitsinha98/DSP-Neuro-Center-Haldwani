@@ -28,8 +28,8 @@ function session() {
   };
   return {
     call,
-    async login(phone, password, next = "Clinic2026pass") {
-      const r = await call("POST", "/auth/login", { phone, password });
+    async login(username, password, next = "Clinic2026pass") {
+      const r = await call("POST", "/auth/login", { username, password });
       if (r.data.user?.mustChangePassword) await call("POST", "/auth/password", { current: password, next });
       return r;
     },
@@ -37,19 +37,19 @@ function session() {
 }
 
 const admin = session();
-await admin.login(process.env.ADMIN_PHONE, "Clinic2026pass");
+await admin.login(process.env.ADMIN_USER, "Clinic2026pass");
 
 // Team: a reception desk, a technician and a pharmacist.
-const mk = async (name, phone, staffType) => (await admin.call("POST", "/staff", { name, phone, role: "staff", staffType })).data.temporaryPassword;
+const mk = async (name, phone, staffType) => (await admin.call("POST", "/staff", { name, username: name.toLowerCase().replace(/\s+/g, "."), phone, role: "staff", staffType })).data.temporaryPassword;
 const recPass = await mk("Desk One", "9800000001", "reception");
 const techPass = await mk("Tech One", "9800000002", "technician");
 const pharmPass = await mk("Pharma One", "9800000003", "pharmacy");
 const desk = session();
 const tech = session();
 const pharm = session();
-await desk.login("9800000001", recPass);
-await tech.login("9800000002", techPass);
-await pharm.login("9800000003", pharmPass);
+await desk.login("desk.one", recPass);
+await tech.login("tech.one", techPass);
+await pharm.login("pharma.one", pharmPass);
 const team = (await desk.call("GET", "/team")).data.team;
 const techUser = team.find((u) => u.name === "Tech One");
 check("team list shows departments", techUser?.departments.includes("triage") && techUser.departments.includes("xray"), techUser);

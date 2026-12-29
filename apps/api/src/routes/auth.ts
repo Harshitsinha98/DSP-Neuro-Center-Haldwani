@@ -1,4 +1,3 @@
-import { normalizeIndianMobile } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -9,7 +8,7 @@ import { ApiError, clientIp, readJson } from "../lib/http";
 
 export const authRoutes = new Hono<AppEnv>();
 
-// A real hash, so unknown phones cost the same time as wrong passwords.
+// A real hash, so unknown usernames cost the same time as wrong passwords.
 const DUMMY_HASH = "pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 export const passwordSchema = z
@@ -20,19 +19,19 @@ export const passwordSchema = z
 
 authRoutes.post("/login", async (c) => {
   if (c.req.header("X-Requested-With") !== "dsp-portal") throw new ApiError(403, "Missing request header");
-  const body = await readJson(c, z.object({ phone: z.string().min(10).max(16), password: z.string().min(1).max(128) }));
-  const phone = normalizeIndianMobile(body.phone);
+  const body = await readJson(c, z.object({ username: z.string().trim().min(1).max(40), password: z.string().min(1).max(128) }));
+  const username = body.username.toLowerCase();
   const db = c.env.DB;
   const ip = clientIp(c);
   if (!(await hitRateLimit(db, `login:ip:${ip}`, 30, 15))) throw new ApiError(429, "Too many attempts. Wait 15 minutes.");
-  if (phone && !(await hitRateLimit(db, `login:phone:${phone}`, 6, 15))) throw new ApiError(429, "Too many attempts for this number. Wait 15 minutes.");
+  if (!(await hitRateLimit(db, `login:user:${username}`, 6, 15))) throw new ApiError(429, "Too many attempts for this username. Wait 15 minutes.");
 
-  const row = phone ? await db.prepare("SELECT * FROM users WHERE phone = ?").bind(phone).first<any>() : null;
+  const row = await db.prepare("SELECT * FROM users WHERE username = ?").bind(username).first<any>();
   const ok = await verifyPassword(body.password, row?.password_hash ?? DUMMY_HASH);
-  if (!row || !ok) throw new ApiError(401, "Wrong mobile number or password");
+  if (!row || !ok) throw new ApiError(401, "Wrong username or password");
   if (row.active !== 1) throw new ApiError(403, "This account is disabled. Contact the admin.");
 
-  await clearRateLimit(db, `login:phone:${phone}`);
+  await clearRateLimit(db, `login:user:${username}`);
   await startSession(c, row.id);
   await db.batch([
     db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(nowIso(), row.id),

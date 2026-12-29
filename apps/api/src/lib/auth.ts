@@ -13,6 +13,7 @@ type UserRow = {
   id: string;
   name: string;
   phone: string;
+  username: string;
   role: Role;
   staff_type: string | null;
   permissions: string;
@@ -25,6 +26,7 @@ export function toAuthUser(row: UserRow): AuthUser {
     id: row.id,
     name: row.name,
     phone: row.phone,
+    username: row.username,
     role: row.role,
     staffType: row.staff_type,
     permissions: effectivePermissions(row.role, JSON.parse(row.permissions || "[]")),
@@ -66,7 +68,7 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!token) throw new ApiError(401, "Please log in");
   const id = await sha256Hex(token);
   const row = await c.env.DB.prepare(
-    `SELECT s.expires_at, u.id, u.name, u.phone, u.role, u.staff_type, u.permissions, u.active, u.must_change_password
+    `SELECT s.expires_at, u.id, u.name, u.phone, u.username, u.role, u.staff_type, u.permissions, u.active, u.must_change_password
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`,
   )
     .bind(id)

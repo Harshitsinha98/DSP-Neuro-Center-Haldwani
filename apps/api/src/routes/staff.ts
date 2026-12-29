@@ -21,6 +21,17 @@ function tempPassword() {
   return `Neuro-${digits}-${letters[b[2]! % letters.length]}${letters[b[3]! % letters.length]}`;
 }
 
+/** Login name: 3-30 lowercase letters, digits, dot, dash or underscore, starting with a letter. */
+const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z][a-z0-9._-]{2,29}$/, "Username: 3-30 letters or numbers, starting with a letter (dot, dash and underscore allowed)");
+
+async function usernameTaken(db: D1Database, username: string, exceptId?: string) {
+  return Boolean(await db.prepare("SELECT 1 FROM users WHERE username = ? AND id != ?").bind(username, exceptId ?? "").first());
+}
+
 function cleanStaffPermissions(perms: Permission[], granter: Permission[]): Permission[] {
   // Staff can't receive restricted rights, and nobody can grant what they don't have.
   return [...new Set(perms)].filter((p) => !STAFF_FORBIDDEN.includes(p) && granter.includes(p));
@@ -28,7 +39,7 @@ function cleanStaffPermissions(perms: Permission[], granter: Permission[]): Perm
 
 staffRoutes.get("/", async (c) => {
   const { results } = await c.env.DB.prepare(
-    "SELECT id, name, phone, email, role, staff_type, permissions, departments, active, must_change_password, created_at, last_login_at FROM users ORDER BY active DESC, role, name",
+    "SELECT id, name, username, phone, email, role, staff_type, permissions, departments, active, must_change_password, created_at, last_login_at FROM users ORDER BY active DESC, role, name",
   ).all<any>();
   return c.json({
     users: results.map((u) => ({ ...u, permissions: JSON.parse(u.permissions), departments: JSON.parse(u.departments || "[]"), active: u.active === 1, must_change_password: u.must_change_password === 1 })),
@@ -44,6 +55,7 @@ staffRoutes.post("/", async (c) => {
     c,
     z.object({
       name: z.string().trim().min(2).max(80),
+      username: usernameSchema,
       phone: z.string().min(10).max(16),
       email: z.string().email().optional().nullable(),
       role: z.enum(ROLES),
@@ -56,6 +68,7 @@ staffRoutes.post("/", async (c) => {
   const phone = normalizeIndianMobile(body.phone);
   if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
   const db = c.env.DB;
+  if (await usernameTaken(db, body.username)) throw new ApiError(409, "This username is already taken");
   if (await db.prepare("SELECT 1 FROM users WHERE phone = ?").bind(phone).first()) throw new ApiError(409, "An account with this mobile number already exists");
 
   const staffType = body.role === "staff" ? (body.staffType ?? "reception") : null;
@@ -67,14 +80,14 @@ staffRoutes.post("/", async (c) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO users (id, name, phone, email, password_hash, role, staff_type, permissions, departments, active, must_change_password, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+        `INSERT INTO users (id, name, username, phone, email, password_hash, role, staff_type, permissions, departments, active, must_change_password, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
       )
-      .bind(id, body.name, phone, body.email ?? null, await hashPassword(password), body.role, staffType, JSON.stringify(permissions), JSON.stringify(departments), me.id, ts, ts),
+      .bind(id, body.name, body.username, phone, body.email ?? null, await hashPassword(password), body.role, staffType, JSON.stringify(permissions), JSON.stringify(departments), me.id, ts, ts),
     auditStmt(db, me.id, "create", "user", id, { role: body.role, staffType, permissions }),
   ]);
   // The temporary password is shown once to the creator and never stored in plain text.
-  return c.json({ id, temporaryPassword: password }, 201);
+  return c.json({ id, username: body.username, temporaryPassword: password }, 201);
 });
 
 async function loadTarget(c: any, id: string) {
@@ -93,6 +106,8 @@ staffRoutes.patch("/:id", async (c) => {
     c,
     z.object({
       name: z.string().trim().min(2).max(80).optional(),
+      username: usernameSchema.optional(),
+      phone: z.string().min(10).max(16).optional(),
       email: z.string().email().nullable().optional(),
       staffType: z.enum(STAFF_TYPES).optional(),
       permissions: permissionList.optional(),
@@ -104,6 +119,18 @@ staffRoutes.patch("/:id", async (c) => {
   const sets: string[] = [];
   const values: unknown[] = [];
   if (body.name !== undefined) (sets.push("name = ?"), values.push(body.name));
+  if (body.username !== undefined) {
+    if (await usernameTaken(db, body.username, target.id)) throw new ApiError(409, "This username is already taken");
+    sets.push("username = ?");
+    values.push(body.username);
+  }
+  if (body.phone !== undefined) {
+    const phone = normalizeIndianMobile(body.phone);
+    if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
+    if (await db.prepare("SELECT 1 FROM users WHERE phone = ? AND id != ?").bind(phone, target.id).first()) throw new ApiError(409, "An account with this mobile number already exists");
+    sets.push("phone = ?");
+    values.push(phone);
+  }
   if (body.email !== undefined) (sets.push("email = ?"), values.push(body.email));
   if (target.role === "staff" && body.staffType !== undefined) (sets.push("staff_type = ?"), values.push(body.staffType));
   if (target.role === "staff" && body.permissions !== undefined) (sets.push("permissions = ?"), values.push(JSON.stringify(cleanStaffPermissions(body.permissions, me.permissions))));

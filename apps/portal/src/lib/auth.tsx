@@ -5,7 +5,7 @@ import { get, onAuthError, post, type User } from "./api";
 type AuthState = {
   user: User | null;
   loading: boolean;
-  login: (phone: string, password: string) => Promise<User>;
+  login: (username: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
   can: (p: Permission) => boolean;
@@ -39,8 +39,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
-  const login = async (phone: string, password: string) => {
-    const r = await post<{ user: User }>("/auth/login", { phone, password });
+  const login = async (username: string, password: string) => {
+    const r = await post<{ user: User }>("/auth/login", { username: username.trim(), password });
     setUser(r.user);
     return r.user;
   };

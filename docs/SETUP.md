@@ -106,7 +106,7 @@ npx wrangler secret put META_ES_CONFIG_ID
 
 # Uncomment `routes` in wrangler.toml, then:
 npx wrangler deploy
-node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --phone 94101XXXXX --role doctor --remote
+node scripts/create-admin.mjs --name "Dr. Deepak Singh Panwar" --username drdeepak --phone 94101XXXXX --role doctor --remote
 cd ../..
 
 # Websites (Cloudflare Pages)
