@@ -52,9 +52,11 @@ export async function loadDayPlan(
 export type PatientInput = { name: string; phone: string; age?: number | null; gender?: Gender | null; address?: string | null };
 
 export async function nextPatientUid(db: D1Database): Promise<string> {
-  const row = await db
-    .prepare("UPDATE counters SET value = value + 1 WHERE name = 'patient_uid' RETURNING value")
-    .first<{ value: number }>();
+  // If the counter row is missing (e.g. after clearing test data), restart it after the highest number in use.
+  await db
+    .prepare("INSERT OR IGNORE INTO counters (name, value) SELECT 'patient_uid', COALESCE(MAX(CAST(substr(uid, -5) AS INTEGER)), 0) FROM patients")
+    .run();
+  const row = await db.prepare("UPDATE counters SET value = value + 1 WHERE name = 'patient_uid' RETURNING value").first<{ value: number }>();
   if (!row) throw new Error("patient_uid counter missing");
   const yy = istNow().date.slice(2, 4);
   return `DSP-${yy}-${String(row.value).padStart(5, "0")}`;

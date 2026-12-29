@@ -471,5 +471,28 @@ let physio;
   check("sets are per doctor", r.status === 200 && r.data.templates.length === 0, r.data);
 }
 
+// ─── Razorpay keys from the admin panel; bookings survive a missing counter ──
+{
+  const { execFileSync } = await import("node:child_process");
+  let rz = (await admin.call("GET", "/settings/razorpay")).data;
+  check("payment keys read (from worker secrets in tests)", rz.source === "env" && rz.hasSecret, rz);
+  r = await admin.call("PUT", "/settings/razorpay", { keyId: "bad", keySecret: "x" });
+  check("wrong Key ID format rejected", r.status === 422, r.data);
+  r = await admin.call("PUT", "/settings/razorpay", { keyId: "rzp_test_Abc123XyZ456", keySecret: "mock_key_secret", webhookSecret: "mock_webhook_secret" });
+  check("admin saves test keys", r.status === 200 && r.data.mode === "test", r.data);
+  rz = (await admin.call("GET", "/settings/razorpay")).data;
+  check("keys now come from settings, secret never returned", rz.source === "settings" && rz.keyId === "rzp_test_Abc123XyZ456" && rz.keySecret === undefined && rz.hasWebhookSecret, rz);
+  const cfg = await (await fetch(`${B}/public/config`)).json();
+  check("website gets the saved Key ID", !cfg.onlinePayment || cfg.onlinePayment.keyId === "rzp_test_Abc123XyZ456", cfg.onlinePayment);
+  r = await physio.call("GET", "/settings/razorpay");
+  check("only the admin sees payment keys", r.status === 403);
+  execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--command", "DELETE FROM counters WHERE name = 'patient_uid'"], { encoding: "utf8" });
+  const days = (await (await fetch(`${B}/public/services/consultation/days`)).json()).days.filter((d) => d.open && d.free > 0);
+  const d = days[1] ?? days[0];
+  const sl = (await (await fetch(`${B}/public/services/consultation/slots?date=${d.date}`)).json()).sessions.flatMap((x) => x.slots).filter((x) => x.available > 0).at(-1);
+  const bk = await fetch(`${B}/public/bookings`, { method: "POST", headers: { "Content-Type": "application/json", "CF-Connecting-IP": "10.9.9.9" }, body: JSON.stringify({ service: "consultation", date: d.date, slot: sl.start, name: "Counter Gone", phone: "9822299911", consent: true }) });
+  check("booking works even if the patient number counter was cleared", bk.status === 201, await bk.text());
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

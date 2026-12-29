@@ -153,7 +153,7 @@ Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`).
    - URL: `https://<website domain>/api/razorpay/webhook` (now `https://dsp-website-ds4.pages.dev/api/razorpay/webhook`)
    - Secret: any long random string
    - Events: `payment.captured`, `order.paid`, `payment.failed`
-4. Set the worker secrets:
+4. Enter the keys in Portal → Settings → Services & fees → Razorpay keys (admin only; saved encrypted and checked with Razorpay before saving). Test mode keys (`rzp_test_…`) take no real money. Alternatively set the worker secrets (used only when nothing is saved in Settings):
    ```
    cd apps/api
    npx wrangler secret put RAZORPAY_KEY_ID

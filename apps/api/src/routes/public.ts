@@ -9,7 +9,7 @@ import { createAppointment, findOrCreatePatient, getAppointment, getService, loa
 import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
 import { markPaid, paidOnline, payableOnline } from "../services/payments";
-import { checkoutSignatureOk, createOrder, fetchPaymentMethod, razorpayReady, webhookSignatureOk } from "../services/razorpay";
+import { checkoutSignatureOk, createOrder, fetchPaymentMethod, razorpayKeys, webhookSignatureOk } from "../services/razorpay";
 import { newId } from "../lib/crypto";
 import { rxDocument } from "./prescriptions";
 import { loadDay, queueForAppointment } from "../services/queue";
@@ -46,6 +46,7 @@ publicRoutes.get("/config", async (c) => {
     .bind(today, addDays(today, 60))
     .all();
   c.header("Cache-Control", "public, max-age=60");
+  const rzKeys = await razorpayKeys(c.env);
   return c.json({
     clinic: {
       ...s.clinic,
@@ -54,7 +55,7 @@ publicRoutes.get("/config", async (c) => {
     schedule: s.schedule,
     bookingWindowDays: s.slot_rules.bookingWindowDays,
     closures,
-    onlinePayment: s.display.onlinePayment && razorpayReady(c.env) ? { keyId: c.env.RAZORPAY_KEY_ID } : null,
+    onlinePayment: s.display.onlinePayment && rzKeys.keySecret ? { keyId: rzKeys.keyId } : null,
     whatsappVerification: s.whatsapp.connected ? { phone: (s.whatsapp.displayPhone ?? "").replace(/\D/g, "") } : null,
     services: services.map((svc) => publicService(svc, s.display.showFees)),
   });
@@ -344,7 +345,7 @@ publicRoutes.post("/bookings/:code/pay", async (c) => {
     .bind(newId("pay"), appt.id, appt.patient_id, order.id, amount, ts, ts)
     .run();
   return c.json({
-    keyId: c.env.RAZORPAY_KEY_ID,
+    keyId: (await razorpayKeys(c.env)).keyId,
     orderId: order.id,
     amount: amount * 100,
     description: `${appt.service_name_en} · ${tokenLabel(appt)}`,

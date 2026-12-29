@@ -6,7 +6,7 @@ import { razorpayReady } from "./razorpay";
 /** Amount the patient can pay online for this booking, or null if online payment does not apply. */
 export async function payableOnline(env: Env, a: AppointmentView): Promise<number | null> {
   const { display } = await getSettings(env.DB, ["display"]);
-  if (!display.onlinePayment || !razorpayReady(env)) return null;
+  if (!display.onlinePayment || !(await razorpayReady(env))) return null;
   if (!["booked", "confirmed", "arrived"].includes(a.status) || a.is_followup) return null;
   const svc = await env.DB.prepare("SELECT category, fee FROM services WHERE id = ?").bind(a.service_id).first<Pick<ServiceRow, "category" | "fee">>();
   if (!svc || svc.category !== "consultation" || !svc.fee) return null;

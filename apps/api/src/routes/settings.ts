@@ -1,4 +1,5 @@
 import { SERVICE_CATEGORIES, isDate, isTime, istNow, normalizeIndianMobile, validateSchedule, validateSlotRules } from "@dsp/shared";
+import { keyMode, razorpayKeys, razorpayReady, removeRazorpayKeys, saveRazorpayKeys, testRazorpayKeys } from "../services/razorpay";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -9,13 +10,71 @@ import { ApiError, readJson } from "../lib/http";
 
 export const settingsRoutes = new Hono<AppEnv>();
 
+// ─── Online payment keys (Razorpay). Admin only: these move money. ─────────
+
+function adminOnly(c: { get(k: "user"): { role: string } }) {
+  if (c.get("user").role !== "admin") throw new ApiError(403, "Only the admin can change payment keys");
+}
+
+settingsRoutes.get("/razorpay", requirePermission("settings.manage"), async (c) => {
+  adminOnly(c);
+  const k = await razorpayKeys(c.env);
+  const row = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'razorpay'").first<{ value: string }>();
+  const saved = row ? (JSON.parse(row.value) as { updatedAt?: string }) : null;
+  return c.json({
+    keyId: k.keyId,
+    mode: k.keyId ? keyMode(k.keyId) : null,
+    hasSecret: Boolean(k.keySecret),
+    hasWebhookSecret: Boolean(k.webhookSecret),
+    source: k.source,
+    updatedAt: saved?.updatedAt ?? null,
+    webhookUrl: `${c.env.PUBLIC_SITE_URL}/api/razorpay/webhook`,
+  });
+});
+
+settingsRoutes.put("/razorpay", requirePermission("settings.manage"), async (c) => {
+  adminOnly(c);
+  const body = await readJson(
+    c,
+    z.object({
+      keyId: z.string().trim().regex(/^rzp_(test|live)_[A-Za-z0-9]{8,32}$/, "Key ID starts with rzp_test_ or rzp_live_"),
+      keySecret: z.string().trim().max(80).optional(),
+      webhookSecret: z.string().trim().max(120).optional(),
+    }),
+  );
+  // Check the pair with Razorpay before saving, when a new secret is given.
+  if (body.keySecret) {
+    const t = await testRazorpayKeys(c.env, { keyId: body.keyId, keySecret: body.keySecret });
+    if (!t.ok) throw new ApiError(422, `Razorpay did not accept these keys: ${t.message}`);
+  }
+  try {
+    await saveRazorpayKeys(c.env, body, c.get("user").id);
+  } catch (err) {
+    throw new ApiError(422, err instanceof Error ? err.message : String(err));
+  }
+  await auditStmt(c.env.DB, c.get("user").id, "update", "setting", "razorpay", { keyId: body.keyId, mode: keyMode(body.keyId), secret: Boolean(body.keySecret), webhook: Boolean(body.webhookSecret) }).run();
+  return c.json({ ok: true, mode: keyMode(body.keyId) });
+});
+
+settingsRoutes.post("/razorpay/test", requirePermission("settings.manage"), async (c) => {
+  adminOnly(c);
+  return c.json(await testRazorpayKeys(c.env));
+});
+
+settingsRoutes.delete("/razorpay", requirePermission("settings.manage"), async (c) => {
+  adminOnly(c);
+  await removeRazorpayKeys(c.env);
+  await auditStmt(c.env.DB, c.get("user").id, "delete", "setting", "razorpay").run();
+  return c.json({ ok: true });
+});
+
 settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const s = await getSettings(c.env.DB, ["clinic", "schedule", "slot_rules", "display", "reminders", "whatsapp"]);
   const pad = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'rx_pad'").first<{ value: string }>();
   const { results: services } = await c.env.DB.prepare("SELECT * FROM services ORDER BY sort_order").all();
   const { results: closures } = await c.env.DB.prepare("SELECT date, reason FROM closures WHERE date >= ? ORDER BY date").bind(istNow().date).all();
   const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
-  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: Boolean(c.env.RAZORPAY_KEY_ID && c.env.RAZORPAY_KEY_SECRET) });
+  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env) });
 });
 
 const sessionSchema = z.object({
@@ -207,3 +266,4 @@ settingsRoutes.post("/tv", requirePermission("settings.manage"), async (c) => {
   ]);
   return c.json({ key });
 });
+

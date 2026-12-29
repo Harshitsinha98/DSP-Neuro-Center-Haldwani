@@ -217,10 +217,11 @@ function Services({ data, onSaved }: { data: AllSettings; onSaved: () => void })
             hint={`After booking, patients see “Pay ${opd?.fee ? `₹${opd.fee}` : "fee"} online” (UPI, card, net banking). Paying is optional; they can still pay at the clinic. Follow-ups and tests are not charged online.`}
           />
           <p className={`mb-3 rounded-xl px-3 py-2 text-sm ${data.razorpayReady ? "bg-sage-soft text-sage" : "bg-amber-soft text-amber"}`}>
-            {data.razorpayReady ? "Razorpay keys are set. Payments go straight to the clinic's Razorpay account." : "Razorpay keys are not set yet, so the pay button stays hidden even when this is on. Add the Key ID, Key Secret and webhook secret (see docs/SETUP.md)."}
+            {data.razorpayReady ? "Razorpay keys are set. Payments go straight to the clinic's Razorpay account." : "Razorpay keys are not set yet, so the pay button stays hidden even when this is on. Add them below."}
           </p>
         </div>
       </div>
+      <RazorpayKeys onSaved={onSaved} />
       <ul className="card divide-y divide-rule">
         {data.services.map((s) => (
           <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
@@ -631,5 +632,97 @@ function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => vo
         <RxPaper doc={sample} />
       </div>
     </div>
+  );
+}
+
+type RzState = { keyId: string; mode: "test" | "live" | "unknown" | null; hasSecret: boolean; hasWebhookSecret: boolean; source: "settings" | "env" | "none"; updatedAt: string | null; webhookUrl: string };
+
+/** Razorpay keys, entered by the admin. Test keys (rzp_test_…) take no real money. */
+function RazorpayKeys({ onSaved }: { onSaved: () => void }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const st = useAsync(() => (user?.role === "admin" ? get<RzState>("/settings/razorpay") : Promise.resolve(null)), [user?.role]);
+  const [f, setF] = useState({ keyId: "", keySecret: "", webhookSecret: "" });
+  const [busy, setBusy] = useState(false);
+  if (user?.role !== "admin") return null;
+  if (!st.data) return <Skeleton className="h-40" />;
+  const d = st.data;
+  const keyId = f.keyId || d.keyId;
+  const mode = keyId.startsWith("rzp_live_") ? "live" : keyId.startsWith("rzp_test_") ? "test" : null;
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(ok);
+      setF({ keyId: "", keySecret: "", webhookSecret: "" });
+      st.reload();
+      onSaved();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold">Razorpay keys</h3>
+          <p className="mt-0.5 text-sm text-muted">Razorpay Dashboard › Account &amp; Settings › API Keys. Use Test mode keys to try it without real money.</p>
+        </div>
+        {d.hasSecret ? (
+          <span className={`chip ${d.mode === "live" ? "bg-sage text-white" : "bg-amber-soft text-amber"}`}>{d.mode === "live" ? "Live keys" : "Test keys"} · {d.source === "settings" ? "saved here" : "server secret"}</span>
+        ) : (
+          <span className="chip bg-paper-2 text-muted">Not set</span>
+        )}
+      </div>
+      <form
+        className="mt-4 grid gap-3 sm:grid-cols-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => put("/settings/razorpay", { keyId: keyId.trim(), keySecret: f.keySecret.trim() || undefined, webhookSecret: f.webhookSecret.trim() || undefined }), "Razorpay keys saved and checked");
+        }}
+      >
+        <Field label="Key ID" hint={mode ? `${mode === "test" ? "Test mode: no real money" : "Live mode: real payments"}` : "Starts with rzp_test_ or rzp_live_"}>
+          <input className="input font-mono text-sm" autoComplete="off" spellCheck={false} placeholder={d.keyId || "rzp_test_…"} value={f.keyId} onChange={(e) => setF({ ...f, keyId: e.target.value.trim() })} />
+        </Field>
+        <Field label="Key Secret" hint={d.hasSecret ? "Saved. Leave empty to keep it." : "Shown once when you generate the key"}>
+          <input className="input font-mono text-sm" type="password" autoComplete="new-password" placeholder={d.hasSecret ? "••••••••••••" : ""} value={f.keySecret} onChange={(e) => setF({ ...f, keySecret: e.target.value })} />
+        </Field>
+        <Field label="Webhook secret" hint={d.hasWebhookSecret ? "Saved. Leave empty to keep it." : "The secret you type when adding the webhook"}>
+          <input className="input font-mono text-sm" type="password" autoComplete="new-password" placeholder={d.hasWebhookSecret ? "••••••••••••" : ""} value={f.webhookSecret} onChange={(e) => setF({ ...f, webhookSecret: e.target.value })} />
+        </Field>
+        <div className="flex flex-wrap gap-2 sm:col-span-3">
+          <button type="submit" className="btn btn-primary" disabled={busy || !keyId || (!d.hasSecret && !f.keySecret)}>
+            {busy ? "Checking with Razorpay…" : "Save keys"}
+          </button>
+          {d.hasSecret && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => post<{ ok: boolean; message: string }>("/settings/razorpay/test").then((r) => toast(r.message, r.ok ? "ok" : "error"))}>
+              Test connection
+            </button>
+          )}
+          {d.source === "settings" && (
+            <button type="button" className="btn btn-ghost text-ember-deep" disabled={busy} onClick={() => confirm("Remove the saved Razorpay keys? Online payment stops until new keys are added.") && run(() => del("/settings/razorpay"), "Keys removed")}>
+              Remove keys
+            </button>
+          )}
+        </div>
+      </form>
+      <div className="mt-5 rounded-2xl bg-paper-2 p-4 text-sm">
+        <p className="font-semibold">Webhook (so payments are confirmed even if the patient closes the page)</p>
+        <ol className="mt-2 list-decimal space-y-1 pl-5 text-ink-2">
+          <li>Razorpay Dashboard › Account &amp; Settings › Webhooks › Add new webhook.</li>
+          <li>
+            URL:{" "}
+            <button type="button" className="num font-mono font-semibold underline" onClick={() => navigator.clipboard.writeText(d.webhookUrl).then(() => toast("Webhook URL copied"))}>
+              {d.webhookUrl}
+            </button>
+          </li>
+          <li>Secret: type any long password, and put the same here in “Webhook secret”.</li>
+          <li>Events: payment.captured, order.paid, payment.failed.</li>
+        </ol>
+        <p className="mt-2 text-xs text-faint">Test card for Test mode: 4111 1111 1111 1111, any future expiry, any CVV. Test UPI ID: success@razorpay.</p>
+      </div>
+    </section>
   );
 }
