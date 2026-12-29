@@ -10,7 +10,7 @@ export default defineConfig({
     react(),
     sitemap({
       i18n: { defaultLocale: "hi", locales: { hi: "hi-IN", en: "en-IN" } },
-      filter: (page) => !page.includes("/booking"),
+      filter: (page) => !page.includes("/booking") && !page.includes("/lab-bill"),
     }),
   ],
   vite: {

@@ -1,6 +1,6 @@
 import { DEPARTMENTS, STATUS_LABELS, formatDateLong, formatTime12, istNow, type AppointmentStatus } from "@dsp/shared";
 import { CalendarCheck, CurrencyInr, FileText, Flask, Heartbeat, Note, Pill, Prescription, Receipt, Stethoscope } from "@phosphor-icons/react";
-import type { RxData } from "@dsp/ui";
+import { investigationLabel, type RxData } from "@dsp/ui";
 import { motion } from "motion/react";
 import { Fragment, useMemo, type ReactNode } from "react";
 import type { Appointment } from "../lib/api";
@@ -110,7 +110,7 @@ export default function Timeline({ profile, onOpenFile, limitDays }: { profile: 
               </p>
             )}
             {r.data.medicines.length > 0 && <p>{r.data.medicines.map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ""}`).join(" · ")}</p>}
-            {r.data.investigations.length > 0 && <p className="text-muted">Tests: {r.data.investigations.map((t) => t.name).join(", ")}</p>}
+            {r.data.investigations.length > 0 && <p className="text-muted">Tests: {r.data.investigations.map(investigationLabel).join(", ")}</p>}
             <a href={`/rx/${r.id}`} target="_blank" rel="noopener" className="mt-1 inline-block text-xs font-semibold text-ember hover:underline">
               View / print
             </a>

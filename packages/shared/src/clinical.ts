@@ -63,7 +63,7 @@ export const COMMON_MEDICINES: string[] = [
   "Inj. Methylcobalamin 1500 mcg",
 ];
 
-export type PhraseField = "complaints" | "history" | "examination" | "diagnosis" | "advice" | "investigation";
+export type PhraseField = "complaints" | "history" | "medicationHistory" | "allergies" | "personalHistory" | "examination" | "diagnosis" | "advice" | "investigation";
 
 export const COMMON_PHRASES: Record<PhraseField, string[]> = {
   complaints: [
@@ -108,7 +108,35 @@ export const COMMON_PHRASES: Record<PhraseField, string[]> = {
     "On antiepileptic medicines",
     "Smoker",
     "Alcohol intake",
+  ],
+  medicationHistory: [
+    "On antihypertensives",
+    "On oral hypoglycaemics",
+    "On insulin",
+    "On thyroxine",
+    "On antiepileptics",
+    "On blood thinners (aspirin / clopidogrel)",
+    "On painkillers from outside",
+    "No regular medicines",
+  ],
+  allergies: [
     "No known drug allergy",
+    "Allergic to sulpha drugs",
+    "Allergic to penicillin",
+    "Allergic to NSAIDs (painkillers)",
+    "Allergic to contrast dye",
+  ],
+  personalHistory: [
+    "Non-smoker, no alcohol",
+    "Smoker",
+    "Alcohol intake occasionally",
+    "Tobacco chewing",
+    "Vegetarian",
+    "Sedentary work",
+    "Heavy manual work",
+    "Family history of diabetes",
+    "Family history of hypertension",
+    "Family history of epilepsy",
   ],
   examination: [
     "SLR positive at 40° on left",

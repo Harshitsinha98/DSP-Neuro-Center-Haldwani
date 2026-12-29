@@ -25,8 +25,11 @@ export const STAGE_LABELS: Record<Stage, { en: string; hi: string }> = {
 export const DEPARTMENTS = {
   triage: { en: "Vitals & reports", hi: "वाइटल्स और रिपोर्ट" },
   xray: { en: "X-ray", hi: "एक्स-रे" },
+  ct: { en: "CT scan", hi: "सीटी स्कैन" },
+  mri: { en: "MRI", hi: "एमआरआई" },
+  usg: { en: "Ultrasound", hi: "अल्ट्रासाउंड" },
   neuro: { en: "NCV / EMG / EEG", hi: "NCV / EMG / EEG" },
-  pathology: { en: "Pathology / Lab", hi: "पैथोलॉजी" },
+  pathology: { en: "Lab (Lotus Diagnostic)", hi: "लैब (लोटस डायग्नोस्टिक)" },
   physio: { en: "Physiotherapy", hi: "फ़िज़ियोथेरेपी" },
   daycare: { en: "Day-care / Injection", hi: "डे-केयर" },
   pharmacy: { en: "Pharmacy", hi: "फ़ार्मेसी" },
@@ -37,12 +40,15 @@ export type Department = keyof typeof DEPARTMENTS;
 export const DEPARTMENT_KEYS = Object.keys(DEPARTMENTS) as Department[];
 
 /** Departments a doctor can send a patient to after the consultation. */
-export const ORDERABLE: Department[] = ["xray", "neuro", "pathology", "physio", "daycare", "pharmacy"];
+export const ORDERABLE: Department[] = ["xray", "ct", "mri", "usg", "neuro", "pathology", "physio", "daycare", "pharmacy"];
+
+/** Departments whose tests are billed by Lotus Diagnostic (the clinic's lab and imaging). */
+export const LAB_DEPARTMENTS: Department[] = ["pathology", "xray", "ct", "mri", "usg", "neuro"];
 
 /** Default departments for each staff job. Admins can change them per person. */
 export const STAFF_TYPE_DEPARTMENTS: Record<string, Department[]> = {
   reception: ["reception"],
-  technician: ["triage", "xray", "neuro"],
+  technician: ["triage", "xray", "ct", "mri", "usg", "neuro"],
   nurse: ["triage", "daycare"],
   physio: ["physio"],
   pharmacy: ["pharmacy"],

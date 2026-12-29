@@ -21,7 +21,7 @@ export function fy(date = istNow().date) {
 }
 
 /** Next number in a series, e.g. PH/26-27/0001. Counters reset every financial year. */
-export async function nextNumber(db: D1Database, prefix: "PH" | "CN" | "PO") {
+export async function nextNumber(db: D1Database, prefix: "PH" | "CN" | "PO" | "LD") {
   const f = fy();
   const name = `${prefix.toLowerCase()}_${f}`;
   await db.prepare("INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)").bind(name).run();

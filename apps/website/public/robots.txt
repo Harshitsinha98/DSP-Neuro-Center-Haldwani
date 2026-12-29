@@ -4,6 +4,8 @@ Disallow: /booking
 Disallow: /rx
 Disallow: /bill
 Disallow: /en/bill
+Disallow: /lab-bill
+Disallow: /en/lab-bill
 Disallow: /en/rx
 Disallow: /en/booking
 Sitemap: https://dspneurocenter.in/sitemap-index.xml

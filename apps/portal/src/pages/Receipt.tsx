@@ -28,6 +28,7 @@ type Bill = {
   patient_gender: string | null;
   created_name: string | null;
   token: string;
+  pay_ref?: string | null;
 };
 
 const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
@@ -36,7 +37,7 @@ const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 export default function Receipt() {
   const { id = "" } = useParams();
   const { user, loading } = useAuth();
-  const r = useAsync(() => get<{ bill: Bill; clinic: Record<string, any> }>(`/bills/${id}`), [id]);
+  const r = useAsync(() => get<{ bill: Bill; clinic: Record<string, any>; labInvoice: { id: string; number: string; total: number; status: string } | null }>(`/bills/${id}`), [id]);
   useEffect(() => {
     if (r.data && new URLSearchParams(location.search).get("print")) setTimeout(() => print(), 400);
   }, [r.data]);
@@ -50,6 +51,11 @@ export default function Receipt() {
     <div className="min-h-dvh bg-paper-2 py-8 print:bg-white print:py-0">
       <style>{`@page { size: A5; margin: 10mm } @media print { .no-print { display: none !important } }`}</style>
       <div className="no-print mx-auto mb-4 flex max-w-[148mm] justify-end gap-2 px-4">
+        {r.data.labInvoice && (
+          <a href={`/lab-invoice/${r.data.labInvoice.id}`} className="btn btn-ghost">
+            Lotus Diagnostic bill {r.data.labInvoice.number}
+          </a>
+        )}
         <button type="button" className="btn btn-primary" onClick={() => print()}>
           <Printer size={18} /> Print
         </button>
@@ -114,8 +120,12 @@ export default function Receipt() {
             <span>Paid</span>
             <span>{rupee(b.total)}</span>
           </p>
-          <p className="text-right text-xs text-muted">{paidBy}</p>
+          <p className="text-right text-xs text-muted">
+            {paidBy}
+            {b.pay_ref ? ` · ${b.pay_ref}` : ""}
+          </p>
         </div>
+        {r.data.labInvoice && <p className="mt-3 text-xs text-muted">Tests included above are also on Lotus Diagnostic bill {r.data.labInvoice.number}.</p>}
         {b.cancelled && b.cancelled_reason && <p className="mt-4 text-sm text-ember-deep">Cancelled: {b.cancelled_reason}</p>}
         <footer className="mt-10 flex items-end justify-between text-xs text-muted">
           <span>Received by {b.created_name ?? "reception"}</span>

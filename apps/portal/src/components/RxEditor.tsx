@@ -5,17 +5,18 @@
  * sends it to the patient on WhatsApp and (optionally) prints at reception.
  */
 import { addDays, istNow, type Department } from "@dsp/shared";
-import { RxLabel, RxPaper, RxSymbol, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
+import { RxLabel, RxPaper, RxSymbol, allergyIsAlert, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
 import { ArrowCounterClockwise, CheckCircle, Copy, Plus, Printer, SealCheck, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import { del, get, post, put } from "../lib/api";
 import { Toggle } from "./ui";
+import { SideChips, TestSearch, useTests } from "./TestPicker";
 
 type PastRx = { id: string; number: string | null; signedAt: string | null; date?: string; doctorName?: string; data: RxData };
 type Loaded = { rx: RxDoc & { updatedAt?: string }; liveVitals: Record<string, string>; previous: PastRx | null; history?: PastRx[]; sameVisit?: PastRx[] };
 type Suggestion = { name: string; dose: string | null; timing: string | null; duration: string | null; itemId?: string | null; stock?: number | null; generic?: string; source?: "mine" | "stock" | "clinic" | "common" };
 type Phrase = { text: string; source: "mine" | "common" };
-type PhraseField = "complaints" | "history" | "examination" | "diagnosis" | "advice" | "investigation";
+type PhraseField = "complaints" | "history" | "medicationHistory" | "allergies" | "personalHistory" | "examination" | "diagnosis" | "advice" | "investigation";
 
 /** Same medicine? Compares names without "Tab."/"Cap." and spacing. */
 export const medKey = (n: string) => n.toLowerCase().replace(/^(tab|cap|syp|syr|inj|susp|oint|gel|drops?)\.?\s+/, "").replace(/\s+/g, " ").trim();
@@ -24,21 +25,27 @@ export const DOSES = ["1-0-1", "1-0-0", "0-0-1", "1-1-1", "0-1-0", "½-0-½", "S
 export const TIMINGS = ["After food", "Before food", "Empty stomach", "At bedtime"];
 export const DURATIONS = ["5 days", "7 days", "10 days", "15 days", "1 month", "3 months"];
 const TEST_DEPTS: { key: Department | ""; label: string }[] = [
+  { key: "pathology", label: "Lab · Lotus (here)" },
   { key: "xray", label: "X-ray (here)" },
-  { key: "pathology", label: "Lab (here)" },
+  { key: "ct", label: "CT (here)" },
+  { key: "mri", label: "MRI (here)" },
+  { key: "usg", label: "USG (here)" },
   { key: "neuro", label: "NCV/EMG/EEG (here)" },
   { key: "physio", label: "Physio (here)" },
   { key: "daycare", label: "Day-care (here)" },
   { key: "", label: "Outside" },
 ];
-const VITAL_KEYS = ["BP", "Pulse", "SpO2", "Temp", "Wt", "Sugar"];
+const VITAL_KEYS = ["BP", "Pulse", "SpO2", "Temp", "Wt", "Ht", "Sugar"];
 
 /** Best guess of which in-house department does a test, from its name. */
 export function guessDept(name: string): Department | null {
   const n = name.toLowerCase();
   if (/x-?ray|\bxr\b|skiagram/.test(n)) return "xray";
   if (/\bncv\b|\bemg\b|\beeg\b|nerve conduction|\bvep\b|\bbera\b/.test(n)) return "neuro";
-  if (/\bmri\b|\bct\b|\bpet\b|usg|ultra|doppler|angio/.test(n)) return null;
+  if (/\bmri\b|\bmr\b/.test(n)) return "mri";
+  if (/\bn?ct\b|\bcect\b|\bncct\b|\bhrct\b/.test(n)) return "ct";
+  if (/usg|ultra|sonograph|doppler/.test(n)) return "usg";
+  if (/\bpet\b|angio/.test(n)) return null;
   if (/physio|traction|ift|tens|exercise/.test(n)) return "physio";
   if (/inj|infusion|drip|nebul/.test(n)) return "daycare";
   return "pathology";
@@ -357,13 +364,9 @@ function AddMedicine({ onAdd }: { onAdd: (m: RxMedicine) => void }) {
 }
 
 function Investigations({ list, onChange }: { list: RxInvestigation[]; onChange: (l: RxInvestigation[]) => void }) {
-  const [q, setQ] = useState("");
-  const add = () => {
-    const name = q.trim();
-    if (!name) return;
-    onChange([...list, { name, department: guessDept(name) as RxInvestigation["department"] }]);
-    setQ("");
-  };
+  const tests = useTests();
+  const sided = new Set(tests.filter((t) => t.sided).map((t) => t.id));
+  const setAt = (i: number, patch: Partial<RxInvestigation>) => onChange(list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <div>
       <RxLabel>Investigations</RxLabel>
@@ -371,27 +374,37 @@ function Investigations({ list, onChange }: { list: RxInvestigation[]; onChange:
         {list.map((t, i) => (
           <li key={i} className="group grid grid-cols-[0.8em_1fr_auto] items-center gap-x-[0.3em]">
             <span className="text-[#5b6478]">•</span>
-            <input className="rx-in min-w-0" value={t.name} onChange={(e) => onChange(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} aria-label={`Investigation ${i + 1}`} />
-            <select
-              className="no-print col-start-2 row-start-2 justify-self-start rounded-md border-0 bg-[#eef1f8] py-[0.1em] pr-[1.4em] pl-[0.4em] text-[0.72em] font-semibold text-[#2b3f6c]"
-              value={t.department ?? ""}
-              onChange={(e) => onChange(list.map((x, j) => (j === i ? { ...x, department: (e.target.value || null) as RxInvestigation["department"] } : x)))}
-              aria-label="Where"
-            >
-              {TEST_DEPTS.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
+            <span className="flex min-w-0 items-baseline gap-[0.3em]">
+              <input className="rx-in min-w-0" value={t.name} onChange={(e) => setAt(i, { name: e.target.value, testId: undefined })} aria-label={`Investigation ${i + 1}`} />
+              {t.side && <span className="shrink-0 font-semibold">({t.side})</span>}
+            </span>
+            <span className="no-print col-start-2 row-start-2 flex flex-wrap items-center gap-[0.4em]">
+              {t.testId && sided.has(t.testId) && <SideChips value={t.side} onChange={(side) => setAt(i, { side })} />}
+              <select
+                className="rounded-md border-0 bg-[#eef1f8] py-[0.1em] pr-[1.4em] pl-[0.4em] text-[0.72em] font-semibold text-[#2b3f6c]"
+                value={t.department ?? ""}
+                onChange={(e) => setAt(i, { department: (e.target.value || null) as RxInvestigation["department"] })}
+                aria-label="Where"
+              >
+                {TEST_DEPTS.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </span>
             <button type="button" tabIndex={-1} onClick={() => onChange(list.filter((_, j) => j !== i))} className="no-print col-start-3 row-start-1 text-[#9aa3b5] opacity-60 hover:text-[#c9432a] group-hover:opacity-100" aria-label={`Remove ${t.name}`}>
               <Trash size={13} />
             </button>
           </li>
         ))}
       </ul>
-      <div className="no-print mt-[0.3em]">
-        <SuggestText field="investigation" single className="rx-add text-[0.9em]" placeholder="+ Add test, Enter" value={q} onChange={setQ} onEnter={add} aria-label="Add investigation" />
+      <div className="no-print mt-[0.4em] text-[0.9em]">
+        <TestSearch
+          exclude={list.filter((t) => t.testId && !sided.has(t.testId)).map((t) => t.testId!)}
+          onPick={(t) => onChange([...list, { name: t.name, department: t.department as RxInvestigation["department"], testId: t.id }])}
+          onFree={(name) => onChange([...list, { name, department: guessDept(name) as RxInvestigation["department"] }])}
+        />
       </div>
     </div>
   );
@@ -422,17 +435,28 @@ function EditBody({ ed }: { ed: RxEditorState }) {
     const r = await post<{ data: RxData }>(`/prescriptions/templates/${id}/use`);
     ed.update((x) => applyTemplate(x, r.data));
   };
-  const field = (label: string, k: "complaints" | "history" | "examination" | "diagnosis", ph: string) => (
+  type TextKey = "complaints" | "history" | "medicationHistory" | "allergies" | "personalHistory" | "examination" | "diagnosis";
+  const field = (label: string, k: TextKey, ph: string, alert = false) => (
     <div>
       <RxLabel>{label}</RxLabel>
-      <SuggestText field={k} className="mt-[0.2em] text-[0.9em]" placeholder={ph} value={d[k]} onChange={(v) => set(k)(v)} onTemplate={k === "diagnosis" ? (id) => applySet(id) : undefined} aria-label={label} />
+      <SuggestText field={k} className={`mt-[0.2em] text-[0.9em] ${alert ? "font-semibold !text-[#c0262d]" : ""}`} placeholder={ph} value={d[k] ?? ""} onChange={(v) => set(k)(v)} onTemplate={k === "diagnosis" ? (id) => applySet(id) : undefined} aria-label={label} />
     </div>
   );
+  // BMI follows weight and height as they are typed.
+  const setVital = (k: string, v: string) => {
+    const next = { ...d.vitals, [k]: v };
+    if (k === "Wt" || k === "Ht") {
+      const b = bmiOf(next);
+      if (b) next.BMI = b;
+      else delete next.BMI;
+    }
+    set("vitals")(next);
+  };
+  const bmi = d.vitals.BMI || bmiOf(d.vitals);
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em]">
       <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
-        {field("Chief complaints", "complaints", "Low back pain × 3 months…")}
-        {field("History", "history", "DM, HTN, past surgery…")}
+        {field("Diagnosis", "diagnosis", "PIVD L4-L5…")}
         <div>
           <div className="flex items-center justify-between">
             <RxLabel>Vitals</RxLabel>
@@ -446,17 +470,29 @@ function EditBody({ ed }: { ed: RxEditorState }) {
             {VITAL_KEYS.map((k) => (
               <label key={k} className="flex items-baseline gap-[0.3em]">
                 <span className="shrink-0 text-[#5b6478]">{k}</span>
-                <input className="rx-in min-w-0 font-semibold" value={d.vitals[k] ?? ""} onChange={(e) => set("vitals")({ ...d.vitals, [k]: e.target.value })} />
+                <input className="rx-in min-w-0 font-semibold" value={d.vitals[k] ?? ""} placeholder={k === "Ht" ? "cm" : k === "Wt" ? "kg" : undefined} onChange={(e) => setVital(k, e.target.value)} />
               </label>
             ))}
+            <p className="flex items-baseline gap-[0.3em]" title="From weight and height">
+              <span className="shrink-0 text-[#5b6478]">BMI</span>
+              <span className="font-semibold">{bmi || <span className="text-[0.85em] font-normal text-[#9aa3b5]">Wt + Ht</span>}</span>
+            </p>
           </div>
         </div>
         {field("Examination", "examination", "SLR +ve at 40° (L)…")}
-        {field("Diagnosis", "diagnosis", "PIVD L4-L5…")}
         <Investigations list={d.investigations} onChange={set("investigations")} />
       </aside>
       <section className="min-w-0">
-        <RxSymbol />
+        <div className="space-y-[0.8em] border-b border-[#d9dde6] pb-[1em]">
+          {field("Chief complaints", "complaints", "Low back pain × 3 months…")}
+          {field("Past history", "history", "DM, HTN, past surgery…")}
+          {field("Medication history", "medicationHistory", "On antihypertensives, thyroxine…")}
+          {field("Drug allergy", "allergies", "No known drug allergy / allergic to…", allergyIsAlert(d.allergies))}
+          {field("Personal / family history", "personalHistory", "Non-smoker, family h/o DM…")}
+        </div>
+        <div className="mt-[1em]">
+          <RxSymbol />
+        </div>
         <ol className="mt-[0.6em] space-y-[0.5em]">
           {d.medicines.map((m, i) => (
             <MedicineRow

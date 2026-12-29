@@ -4,9 +4,10 @@
  * walk-in it starts empty. Batches are picked automatically (first expiry
  * first) by the server.
  */
-import { MagnifyingGlass, Plus, Printer, Trash, WhatsappLogo } from "@phosphor-icons/react";
+import { MagnifyingGlass, Plus, Printer, QrCode, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
 import { get, post } from "../lib/api";
+import { QrCollect, usePayOptions } from "./QrCollect";
 import { Field, Sheet, Skeleton, useToast } from "./ui";
 
 export type PhItem = { id: string; name: string; generic: string; strength: string; form: string; packSize: number; unit: string; hsn: string; gstRate: number; mrp: number | null; schedule: string; stock: number; nextExpiry: string | null; reorderLevel: number; manufacturer: string; rack: string; active: boolean };
@@ -81,8 +82,13 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   const [lines, setLines] = useState<Line[]>([]);
   const [missing, setMissing] = useState<Draft["lines"]>([]);
   const [customer, setCustomer] = useState({ name: "", phone: "", doctor: "" });
-  const [payMode, setPayMode] = useState<"checkout" | "cash" | "upi" | "card">(appointmentId ? "checkout" : "cash");
+  const [payMode, setPayMode] = useState<"checkout" | "cash" | "upi_qr" | "rzp_qr" | "upi" | "card">(appointmentId ? "checkout" : "cash");
   const [busy, setBusy] = useState(false);
+  const opts = usePayOptions();
+  // Exact bill total from the server while the QR is on screen; lines are locked meanwhile.
+  const [qrAmount, setQrAmount] = useState<number | null>(null);
+  const [paidQr, setPaidQr] = useState<string | null>(null);
+  const isQr = payMode === "upi_qr" || payMode === "rzp_qr";
   const [done, setDone] = useState<{ id: string; number: string; total: number } | null>(null);
 
   useEffect(() => {
@@ -101,19 +107,33 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   const short = lines.filter((l) => l.qty > l.item.stock);
   const needsDoctor = lines.some((l) => l.item.schedule === "H1") && !customer.doctor.trim() && !draft?.prescriptions.length;
 
-  async function save() {
+  const saleBody = () => ({
+    appointmentId,
+    taskId: draft?.task && ["pending", "in_progress"].includes(draft.task.status) ? draft.task.id : undefined,
+    customerName: customer.name.trim(),
+    customerPhone: customer.phone.trim() || undefined,
+    doctorName: customer.doctor.trim() || undefined,
+    prescriptionIds: draft?.prescriptions.map((p) => p.id) ?? [],
+    payMode: isQr ? ("upi" as const) : payMode,
+    lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, discountPct: l.discountPct })),
+  });
+
+  async function showQr() {
     setBusy(true);
     try {
-      const r = await post<{ id: string; number: string; total: number }>("/pharmacy/sales", {
-        appointmentId,
-        taskId: draft?.task && ["pending", "in_progress"].includes(draft.task.status) ? draft.task.id : undefined,
-        customerName: customer.name.trim(),
-        customerPhone: customer.phone.trim() || undefined,
-        doctorName: customer.doctor.trim() || undefined,
-        prescriptionIds: draft?.prescriptions.map((p) => p.id) ?? [],
-        payMode,
-        lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, discountPct: l.discountPct })),
-      });
+      const q = await post<{ total: number }>("/pharmacy/sales/quote", saleBody());
+      setQrAmount(q.total);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(collectId?: string) {
+    setBusy(true);
+    try {
+      const r = await post<{ id: string; number: string; total: number }>("/pharmacy/sales", { ...saleBody(), ...(collectId ? { collectId } : {}) });
       setDone(r);
       toast(`Bill ${r.number} · ${rupee(r.total)}`);
     } catch (e) {
@@ -129,7 +149,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
         <div className="rounded-3xl bg-ink p-6 text-paper">
           <p className="num text-sm text-paper/60">{done.number}</p>
           <p className="num display mt-1 text-5xl">{rupee(done.total)}</p>
-          <p className="mt-2 text-paper/70">{payMode === "checkout" ? "Added to the visit bill at reception" : `Collected by ${payMode.toUpperCase()}`}</p>
+          <p className="mt-2 text-paper/70">{payMode === "checkout" ? "Added to the visit bill at reception" : isQr ? "Received by UPI QR" : `Collected by ${payMode.toUpperCase()}`}</p>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <a href={`/pharmacy/bill/${done.id}?print=1`} target="_blank" rel="noopener" className="btn btn-primary">
@@ -170,7 +190,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
             </Field>
           </div>
 
-          <div>
+          <fieldset disabled={qrAmount != null} className="min-w-0">
             <p className="label">Medicines</p>
             <ul className="space-y-2">
               {lines.map((l, i) => (
@@ -221,18 +241,41 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
                 </ul>
               </div>
             )}
-          </div>
+          </fieldset>
 
           <div>
             <p className="label">Payment</p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {(appointmentId ? (["checkout", "cash", "upi", "card"] as const) : (["cash", "upi", "card"] as const)).map((m) => (
-                <button key={m} type="button" aria-pressed={payMode === m} onClick={() => setPayMode(m)} className={`btn ${payMode === m ? "btn-primary" : "btn-ghost"}`}>
-                  {m === "checkout" ? "Add to visit bill" : m.toUpperCase()}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  ...(appointmentId ? (["checkout"] as const) : []),
+                  "cash",
+                  ...(opts.data?.upiOwn ? (["upi_qr"] as const) : []),
+                  ...(opts.data?.razorpayQr ? (["rzp_qr"] as const) : []),
+                  "upi",
+                  "card",
+                ] as const
+              ).map((m) => (
+                <button key={m} type="button" disabled={qrAmount != null && payMode !== m} aria-pressed={payMode === m} onClick={() => setPayMode(m)} className={`btn ${payMode === m ? "btn-primary" : "btn-ghost"}`}>
+                  {(m === "upi_qr" || m === "rzp_qr") && <QrCode size={16} />}
+                  {m === "checkout" ? "Add to visit bill" : m === "upi_qr" ? "UPI QR" : m === "rzp_qr" ? "Razorpay QR" : m === "upi" && (opts.data?.upiOwn || opts.data?.razorpayQr) ? "UPI (other)" : m.toUpperCase()}
                 </button>
               ))}
             </div>
             {payMode === "checkout" && <p className="mt-1 text-xs text-faint">Patient pays at reception together with the consultation and tests.</p>}
+            {isQr && qrAmount != null && !paidQr && (
+              <div className="mt-3">
+                <QrCollect
+                  purpose="pharmacy"
+                  amount={qrAmount}
+                  method={payMode === "upi_qr" ? "upi_own" : "razorpay_qr"}
+                  upiId={opts.data?.upiId}
+                  note={`Pharmacy ${customer.name}`}
+                  onPaid={(id) => (setPaidQr(id), save(id))}
+                  onCancel={() => setQrAmount(null)}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-4">
@@ -240,9 +283,21 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               About <b className="text-2xl text-ink">{rupee(total)}</b> incl. GST
               {short.length > 0 && <span className="ml-2 font-semibold text-ember-deep">· not enough stock for {short.map((l) => l.item.name).join(", ")}</span>}
             </p>
-            <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={save}>
-              <Plus size={18} /> {busy ? "Saving…" : "Save GST bill"}
-            </button>
+            {paidQr ? (
+              <button type="button" className="btn btn-ember h-12 px-6" disabled={busy} onClick={() => save(paidQr)}>
+                {busy ? "Saving…" : "Payment received · save bill"}
+              </button>
+            ) : isQr ? (
+              qrAmount == null && (
+                <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={showQr}>
+                  <QrCode size={18} /> {busy ? "Working…" : "Show QR"}
+                </button>
+              )
+            ) : (
+              <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={() => save()}>
+                <Plus size={18} /> {busy ? "Saving…" : "Save GST bill"}
+              </button>
+            )}
           </div>
         </div>
       )}

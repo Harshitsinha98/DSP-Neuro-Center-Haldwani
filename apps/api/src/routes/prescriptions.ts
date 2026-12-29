@@ -39,7 +39,20 @@ export const rxSchema = z.object({
     )
     .max(30)
     .default([]),
-  investigations: z.array(z.object({ name: z.string().trim().min(1).max(160), department: z.enum(TEST_DEPTS).nullable().default(null) })).max(20).default([]),
+  investigations: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(160),
+        department: z.enum(TEST_DEPTS).nullable().default(null),
+        testId: z.string().max(60).optional(), // from the test list
+        side: z.enum(["Rt", "Lt", "Both"]).optional(),
+      }),
+    )
+    .max(30)
+    .default([]),
+  medicationHistory: s(2000),
+  allergies: s(500),
+  personalHistory: s(1000),
   advice: s(2000),
   followupDate: z.string().refine(isDate).nullable().default(null),
   pharmacy: z.boolean().default(true),
@@ -73,6 +86,8 @@ function vitalsSnapshot(v: Record<string, number | null> | null): Record<string,
   if (v.spo2 != null) out.SpO2 = `${v.spo2}%`;
   if (v.temperature_f != null) out.Temp = `${v.temperature_f}°F`;
   if (v.weight_kg != null) out.Wt = `${v.weight_kg} kg`;
+  if (v.height_cm != null) out.Ht = `${v.height_cm} cm`;
+  if (v.weight_kg != null && v.height_cm) out.BMI = (v.weight_kg / (v.height_cm / 100) ** 2).toFixed(1);
   if (v.sugar_mgdl != null) out.Sugar = `${v.sugar_mgdl}`;
   return out;
 }
@@ -178,7 +193,16 @@ prescriptionRoutes.get("/visits/:id/prescription", requirePermission("patients.v
     .all<{ id: string; number: string; signed_at: string; data: string; doctor_name: string }>();
   if (!rx) {
     // Not saved yet: hand back an unsaved pad pre-filled with today's complaint and vitals.
-    const blank: RxData = rxSchema.parse({ complaints: appt.complaint ?? "", vitals });
+    // History, medicines being taken and allergies rarely change: carry them over from the last prescription.
+    const last = history[0]?.data;
+    const blank: RxData = rxSchema.parse({
+      complaints: appt.complaint ?? "",
+      vitals,
+      history: last?.history ?? "",
+      medicationHistory: last?.medicationHistory ?? "",
+      allergies: last?.allergies ?? "",
+      personalHistory: last?.personalHistory ?? "",
+    });
     rx = { id: "", number: null, appointment_id: appt.id, patient_id: appt.patient_id, doctor_id: await writerFor(c), data: JSON.stringify(blank), status: "new", version: 0, share_token: "", created_at: nowIso(), updated_at: nowIso(), signed_at: null };
   }
   const doc = await rxDocument(db, rx, appt);

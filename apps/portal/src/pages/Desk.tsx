@@ -1,5 +1,5 @@
 import { DEPARTMENTS, ORDERABLE, STAGE_LABELS, addDays, formatDateLong, formatTime12, istNow, type Department, type Stage } from "@dsp/shared";
-import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Plus, Stethoscope, Warning } from "@phosphor-icons/react";
+import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Plus, Stethoscope, Trash, Warning } from "@phosphor-icons/react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -10,6 +10,7 @@ import { Sheet, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post, type Service } from "../lib/api";
 import { useOnLive } from "../lib/live";
 import { OPEN, TASK_TONE, since, type TeamMember, type Visit } from "../lib/workflow";
+import { SideChips, TestSearch, testLabel, type LabTest, type Side } from "../components/TestPicker";
 
 type Col = { key: string; title: string; icon: typeof Bell; tone: string; match: (v: Visit) => boolean };
 
@@ -560,6 +561,8 @@ function RxStatus({ v, onChanged }: { v: Visit; onChanged: () => void }) {
   );
 }
 
+const ROUTE_CATS: Partial<Record<Department, LabTest["category"][]>> = { xray: ["xray"], ct: ["ct"], mri: ["mri"], usg: ["usg"], neuro: ["neuro"], pathology: ["blood"] };
+
 export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [dep, setDep] = useState<Department>("xray");
@@ -567,6 +570,10 @@ export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: 
   const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string }[] }>("/doctors"), []);
   const others = (doctors.data?.doctors ?? []).filter((d) => d.id !== visit.doctor_id);
   const [note, setNote] = useState(visit.tasks.find((t) => t.kind === "note" && t.status === "pending")?.instructions ?? "");
+  // Tests from the list for lab and imaging, so the technician gets one amount box per test.
+  const [picked, setPicked] = useState<{ testId?: string; name: string; side?: Side; sided?: boolean; department: Department }[]>([]);
+  const cats = ROUTE_CATS[dep];
+  const items = picked.filter((p) => p.department === dep).map(({ testId, name, side }) => ({ name, ...(testId ? { testId } : {}), ...(side ? { side } : {}) }));
   return (
     <Sheet open onClose={onClose} title={`Send ${visit.patient_name} to`}>
       <div className="grid grid-cols-2 gap-2">
@@ -583,13 +590,36 @@ export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: 
           </button>
         ))}
       </div>
+      {!doctorId && cats && (
+        <div className="mt-4">
+          <span className="label">Tests (optional)</span>
+          {items.length > 0 && (
+            <ul className="mb-2 space-y-1.5">
+              {picked.map((p, n) =>
+                p.department !== dep ? null : (
+                  <li key={n} className="flex items-center justify-between gap-2 rounded-xl bg-paper px-3 py-2 text-sm">
+                    <span className="min-w-0 font-semibold">{testLabel(p)}</span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {p.sided && <SideChips value={p.side} onChange={(side) => setPicked(picked.map((x, j) => (j === n ? { ...x, side } : x)))} />}
+                      <button type="button" className="text-faint hover:text-ember" onClick={() => setPicked(picked.filter((_, j) => j !== n))} aria-label={`Remove ${p.name}`}>
+                        <Trash size={15} />
+                      </button>
+                    </span>
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          <TestSearch inputClass="input" placeholder="Type a test name" onlyCategories={cats} exclude={picked.filter((p) => !p.sided && p.testId).map((p) => p.testId!)} onPick={(t) => setPicked([...picked, { testId: t.id, name: t.name, sided: t.sided, department: dep }])} onFree={(name) => setPicked([...picked, { name, department: dep }])} />
+        </div>
+      )}
       <textarea className="input mt-4 min-h-20" placeholder="What to do (from the doctor's note)" value={note} onChange={(e) => setNote(e.target.value)} />
       <button
         type="button"
         className="btn btn-ember mt-4 w-full"
         onClick={async () => {
           try {
-            await post(`/visits/${visit.id}/route`, doctorId ? { doctorId, instructions: note || undefined } : { department: dep, instructions: note || undefined });
+            await post(`/visits/${visit.id}/route`, doctorId ? { doctorId, instructions: note || undefined } : { department: dep, instructions: note || undefined, ...(items.length ? { items } : {}) });
             toast(`File sent to ${doctorId ? others.find((d) => d.id === doctorId)?.name : DEPARTMENTS[dep].en}`);
             onDone();
           } catch (e) {

@@ -184,15 +184,17 @@ function Audit() {
 
 type Coll = {
   date: string;
-  totals: { bills: number; total: number; cash: number; upi: number; card: number; online: number; discount: number };
+  totals: { bills: number; total: number; cash: number; upi: number; card: number; online: number; discount: number; lab?: number };
   payments: { id: string; amount: number; status: "paid" | "refund_due" | "refunded"; method: string | null; payment_id: string | null; paid_at: string | null; patient_name: string; token: string; visit_date: string; visit_status: string }[];
-  bills: { id: string; number: string; total: number; cash: number; upi: number; card: number; online: number; discount: number; cancelled: boolean; cancelled_reason: string | null; created_at: string; patient_name: string; patient_uid: string; created_name: string | null }[];
+  bills: { id: string; number: string; total: number; cash: number; upi: number; card: number; online: number; discount: number; cancelled: boolean; cancelled_reason: string | null; created_at: string; patient_name: string; patient_uid: string; created_name: string | null; pay_ref?: string | null }[];
 };
+type LabReport = { invoices: { id: string; number: string; total: number; cgst: number; sgst: number; status: string; patient_name: string }[]; totals: { count: number; total: number; taxable: number; cgst: number; sgst: number } };
 
 function Collections() {
   const { can } = useAuth();
   const [date, setDate] = useState(istNow().date);
   const r = useAsync(() => get<Coll>(`/reports/collections?date=${date}`), [date]);
+  const lab = useAsync(() => get<LabReport>(`/reports/lab?from=${date}&to=${date}`), [date, r.data]);
   const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
   return (
     <div className="print:text-black">
@@ -257,7 +259,9 @@ function Collections() {
                     <td className="px-4 py-2.5">
                       {b.patient_name} <span className="text-faint">{b.patient_uid}</span>
                     </td>
-                    <td className="px-4 py-2.5 text-muted">{[b.online && `Online ${rupee(b.online)}`, b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ") || "—"}</td>
+                    <td className="px-4 py-2.5 text-muted">{[b.online && `Online ${rupee(b.online)}`, b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ") || "—"}
+                      {b.pay_ref && <span className="block text-xs text-faint">{b.pay_ref}</span>}
+                    </td>
                     <td className="px-4 py-2.5 text-right font-semibold">{rupee(b.total)}</td>
                     <td className="px-4 py-2.5 text-right print:hidden">
                       {can("settings.manage") && !b.cancelled && (
@@ -279,6 +283,25 @@ function Collections() {
                 ))}
               </tbody>
             </table>
+          )}
+          {(lab.data?.invoices.length ?? 0) > 0 && (
+            <section className="mt-8">
+              <p className="display text-xl">Lotus Diagnostic · {rupee(lab.data!.totals.total)}</p>
+              <p className="text-sm text-muted">
+                {lab.data!.totals.count} bill{lab.data!.totals.count === 1 ? "" : "s"} for tests, already counted in the total above{lab.data!.totals.cgst + lab.data!.totals.sgst > 0 ? ` · GST ${rupee(lab.data!.totals.cgst + lab.data!.totals.sgst)}` : " · no GST"}
+              </p>
+              <ul className="num card mt-3 divide-y divide-rule text-sm">
+                {lab.data!.invoices.map((l) => (
+                  <li key={l.id} className={`flex items-center justify-between gap-3 px-4 py-2.5 ${l.status === "cancelled" ? "text-faint line-through" : ""}`}>
+                    <a href={`/lab-invoice/${l.id}`} target="_blank" rel="noopener" className="font-semibold hover:underline">
+                      {l.number}
+                    </a>
+                    <span className="min-w-0 flex-1 truncate">{l.patient_name}</span>
+                    <span className="font-semibold">{rupee(l.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {(r.data.payments?.length ?? 0) > 0 && <OnlinePayments list={r.data.payments} canRefund={can("settings.manage")} onChanged={r.reload} />}
         </>

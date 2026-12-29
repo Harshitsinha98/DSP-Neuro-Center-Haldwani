@@ -268,7 +268,10 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
 
   // Tests written on the pad for an in-house department go to that department;
   // medicines go to the pharmacy. The doctor can still untick any of them.
-  const rxOrderKey = rx ? JSON.stringify([rx.investigations.map((t) => [t.department, t.name]), rx.medicines.length > 0, rx.pharmacy]) : "";
+  const rxOrderKey = rx ? JSON.stringify([rx.investigations.map((t) => [t.department, t.name, t.side]), rx.medicines.length > 0, rx.pharmacy]) : "";
+  // The tests for each department, sent as items so the technician enters an amount per test.
+  const itemsFor = (d: Department) => (rx?.investigations ?? []).filter((t) => t.department === d).map((t) => ({ name: t.name, ...(t.testId ? { testId: t.testId } : {}), ...(t.side ? { side: t.side } : {}) }));
+  const autoText = (d: Department) => itemsFor(d).map((t) => (t.side ? `${t.name} (${t.side})` : t.name)).join(", ");
   useEffect(() => {
     if (!rx) return;
     setOrders((o) => {
@@ -276,7 +279,7 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
       const byDept = new Map<Department, string[]>();
       for (const t of rx.investigations) {
         const d = t.department as Department | null;
-        if (d) byDept.set(d, [...(byDept.get(d) ?? []), t.name]);
+        if (d) byDept.set(d, [...(byDept.get(d) ?? []), t.side ? `${t.name} (${t.side})` : t.name]);
       }
       for (const [d, names] of byDept) next[d] = names.join(", ");
       if (rx.medicines.length && rx.pharmacy && !("pharmacy" in next)) next.pharmacy = "As per prescription";
@@ -303,7 +306,11 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
     try {
       if (ed.needsSign) await ed.sign();
       else if (ed.save === "dirty") await ed.flush();
-      const orderList = Object.entries(orders).map(([department, instructions]) => ({ department, instructions: instructions || undefined }));
+      const orderList = (Object.entries(orders) as [Department, string][]).map(([department, instructions]) => {
+        const items = department === "pharmacy" ? [] : itemsFor(department);
+        // Typed text goes as a note; if it is just the list of tests, the items say it already.
+        return { department, instructions: instructions && instructions !== autoText(department) ? instructions : items.length ? undefined : instructions || undefined, ...(items.length ? { items } : {}) };
+      });
       const r = consult
         ? await post<{ next: string; fee: number | null }>(`/consults/${consult.id}/finish`, { orders: orderList, noteForReception: note || undefined, returnToReferrer: returnToMe, waiveFee: waive })
         : await post<{ next: string; fee?: number | null }>(`/visits/${visit.id}/finish`, {
@@ -562,7 +569,7 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
                 {(Object.keys(orders) as Department[]).map((d) => (
                   <motion.label key={d} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mt-3 block overflow-hidden">
                     <span className="label">{DEPARTMENTS[d].en} · what to do</span>
-                    <input className="input" placeholder={d === "xray" ? "e.g. LS spine AP/Lat" : d === "pathology" ? "e.g. CBC, Vit B12, HbA1c" : d === "pharmacy" ? "As per prescription" : ""} value={orders[d] ?? ""} onChange={(e) => setOrders({ ...orders, [d]: e.target.value })} />
+                    <input className="input" placeholder={d === "xray" ? "e.g. LS spine AP/Lat" : d === "pathology" ? "e.g. CBC, Vit B12, HbA1c" : d === "mri" ? "e.g. MRI LS Spine" : d === "pharmacy" ? "As per prescription" : ""} value={orders[d] ?? ""} onChange={(e) => setOrders({ ...orders, [d]: e.target.value })} />
                   </motion.label>
                 ))}
               </AnimatePresence>

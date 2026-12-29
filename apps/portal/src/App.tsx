@@ -21,6 +21,7 @@ import RxView from "./pages/RxView";
 import RxEdit, { RxWrite } from "./pages/RxEdit";
 import Pharmacy from "./pages/Pharmacy";
 import PharmacyBill from "./pages/PharmacyBill";
+import LabInvoicePage from "./pages/LabInvoice";
 import Tv from "./pages/Tv";
 
 function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
@@ -67,6 +68,7 @@ export default function App() {
       <Route path="/rx/:id/edit" element={<Guard perm="records.clinical"><RxEdit /></Guard>} />
       <Route path="/visits/:id/rx" element={<Guard perm="records.clinical"><RxWrite /></Guard>} />
       <Route path="/pharmacy/bill/:id" element={<PharmacyBill />} />
+      <Route path="/lab-invoice/:id" element={<LabInvoicePage />} />
       <Route path="/pharmacy" element={<Guard perm="pharmacy.manage"><Pharmacy /></Guard>} />
       <Route path="/" element={<Home />} />
       <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />

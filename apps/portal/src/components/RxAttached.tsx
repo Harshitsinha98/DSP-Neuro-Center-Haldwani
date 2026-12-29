@@ -1,6 +1,6 @@
 /** The signed digital prescription as departments see it: the part they act on, plus the full page. */
 import { DEPARTMENTS, type Department } from "@dsp/shared";
-import { RxPaper, doseHi, type RxDoc } from "@dsp/ui";
+import { RxPaper, allergyIsAlert, doseHi, investigationLabel, type RxDoc } from "@dsp/ui";
 import { ArrowSquareOut, Prescription, Printer } from "@phosphor-icons/react";
 import { useState } from "react";
 import { get } from "../lib/api";
@@ -58,13 +58,14 @@ export function RxAttached({ rxId, department }: { rxId: string; department: Dep
         <ul className="mt-3 space-y-1.5">
           {tests.map((t, i) => (
             <li key={i} className="rounded-xl bg-card px-3 py-2 font-semibold">
-              {t.name}
+              {investigationLabel(t)}
             </li>
           ))}
           {tests.length === 0 && <li className="text-sm text-faint">No {DEPARTMENTS[department].en} test written on the prescription. Follow the doctor's instruction above.</li>}
         </ul>
       )}
       {d?.diagnosis && <p className="mt-3 text-sm text-muted">Diagnosis: {d.diagnosis}</p>}
+      {allergyIsAlert(d?.allergies) && <p className="mt-2 rounded-xl bg-ember-soft px-3 py-2 text-sm font-semibold text-ember-deep">Drug allergy: {d!.allergies}</p>}
       <RxSheet rxId={rxId} open={open} onClose={() => setOpen(false)} />
     </div>
   );

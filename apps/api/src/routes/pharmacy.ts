@@ -16,6 +16,7 @@ import { getAppointment } from "../services/booking";
 import { allocate, currentMonth, lineTax, nextNumber, notExpired, r2, suggestedQty, type BatchRow } from "../services/pharmacy";
 import { maybeSendPrescriptions } from "../services/rxsend";
 import { advance } from "./workflow";
+import { useCollect } from "./collect";
 
 export const pharmacyRoutes = new Hono<AppEnv>();
 const manage = requirePermission("pharmacy.manage");
@@ -481,11 +482,36 @@ const saleSchema = z.object({
   doctorName: z.string().trim().max(160).optional(),
   prescriptionIds: z.array(z.string()).max(10).default([]),
   payMode: z.enum(["checkout", "cash", "upi", "card"]),
+  payRef: z.string().trim().max(60).optional(),
+  collectId: z.string().max(60).optional(),
   lines: z
     .array(z.object({ itemId: z.string(), qty: z.number().int().min(1).max(10_000), discountPct: z.number().min(0).max(100).default(0), batchId: z.string().optional() }))
     .min(1)
     .max(60),
 });
+
+/** Exact bill total before saving (for showing the amount on a payment QR). Writes nothing. */
+pharmacyRoutes.post("/sales/quote", manage, async (c) => {
+  const body = await readJson(c, saleSchema);
+  const { total } = await priceSale(c.env.DB, body);
+  return c.json({ total });
+});
+
+async function priceSale(db: D1Database, body: z.infer<typeof saleSchema>) {
+  type Out = { item: ItemRow; batch: BatchRow; qty: number; discountPct: number; tax: ReturnType<typeof lineTax> };
+  const out: Out[] = [];
+  for (const l of body.lines) {
+    const item = await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(l.itemId).first<ItemRow>();
+    if (!item) throw new ApiError(422, "Medicine not found");
+    if (item.schedule === "X") throw new ApiError(422, `${item.name} is Schedule X and can't be billed here`);
+    const { results: batches } = await db.prepare("SELECT * FROM pharmacy_batches WHERE item_id = ?").bind(item.id).all<BatchRow>();
+    const { picks, short } = allocate(batches, l.qty, l.batchId);
+    if (short > 0) throw new ApiError(409, `Only ${l.qty - short} ${item.unit} of ${item.name} in stock (not expired)`);
+    for (const p of picks) out.push({ item, batch: p.batch, qty: p.qty, discountPct: l.discountPct, tax: lineTax(p.batch.mrp_unit, p.qty, l.discountPct, p.batch.gst_rate) });
+  }
+  const gross = r2(out.reduce((s, o) => s + o.tax.amount, 0));
+  return { out, gross, total: Math.round(gross) };
+}
 
 pharmacyRoutes.post("/sales", manage, async (c) => {
   const body = await readJson(c, saleSchema);
@@ -498,23 +524,13 @@ pharmacyRoutes.post("/sales", manage, async (c) => {
   } else if (body.payMode === "checkout") {
     throw new ApiError(422, "A counter sale must be paid at the pharmacy");
   }
-  type Out = { item: ItemRow; batch: BatchRow; qty: number; discountPct: number; tax: ReturnType<typeof lineTax> };
-  const out: Out[] = [];
-  for (const l of body.lines) {
-    const item = await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(l.itemId).first<ItemRow>();
-    if (!item) throw new ApiError(422, "Medicine not found");
-    if (item.schedule === "X") throw new ApiError(422, `${item.name} is Schedule X and can't be billed here`);
-    const { results: batches } = await db.prepare("SELECT * FROM pharmacy_batches WHERE item_id = ?").bind(item.id).all<BatchRow>();
-    const { picks, short } = allocate(batches, l.qty, l.batchId);
-    if (short > 0) throw new ApiError(409, `Only ${l.qty - short} ${item.unit} of ${item.name} in stock (not expired)`);
-    for (const p of picks) out.push({ item, batch: p.batch, qty: p.qty, discountPct: l.discountPct, tax: lineTax(p.batch.mrp_unit, p.qty, l.discountPct, p.batch.gst_rate) });
-  }
+  const { out, gross, total } = await priceSale(db, body);
   if (out.some((o) => o.item.schedule === "H1") && !body.prescriptionIds.length && !body.doctorName) {
     throw new ApiError(422, "Schedule H1 medicines need the doctor's name or prescription");
   }
-  const sum = (k: keyof Out["tax"]) => r2(out.reduce((s, o) => s + o.tax[k], 0));
-  const gross = sum("amount");
-  const total = Math.round(gross);
+  const sum = (k: "amount" | "taxable" | "cgst" | "sgst") => r2(out.reduce((s, o) => s + o.tax[k], 0));
+  const qr = body.collectId ? await useCollect(db, body.collectId, "pharmacy", null, total) : null;
+  if (qr && body.payMode !== "upi") throw new ApiError(422, "A QR payment is a UPI payment");
   const mrpValue = r2(out.reduce((s, o) => s + o.batch.mrp_unit * o.qty, 0));
   const id = newId("sal");
   const number = await nextNumber(db, "PH");
@@ -523,10 +539,11 @@ pharmacyRoutes.post("/sales", manage, async (c) => {
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO pharmacy_sales (id, number, date, appointment_id, patient_id, customer_name, customer_phone, doctor_name, prescription_ids, taxable, cgst, sgst, discount, round_off, total, pay_mode, share_token, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pharmacy_sales (id, number, date, appointment_id, patient_id, customer_name, customer_phone, doctor_name, prescription_ids, taxable, cgst, sgst, discount, round_off, total, pay_mode, pay_ref, share_token, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id, number, today, body.appointmentId ?? null, patientId, body.customerName, body.customerPhone ?? null, body.doctorName ?? null, JSON.stringify(body.prescriptionIds), sum("taxable"), sum("cgst"), sum("sgst"), r2(mrpValue - gross), r2(total - gross), total, body.payMode, randomToken(18), me.id, ts),
+      .bind(id, number, today, body.appointmentId ?? null, patientId, body.customerName, body.customerPhone ?? null, body.doctorName ?? null, JSON.stringify(body.prescriptionIds), sum("taxable"), sum("cgst"), sum("sgst"), r2(mrpValue - gross), r2(total - gross), total, body.payMode, qr?.ref ?? body.payRef ?? null, randomToken(18), me.id, ts),
+    ...(qr ? [qr.stmt] : []),
   ];
   for (const o of out) {
     stmts.push(

@@ -6,10 +6,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export type RxMedicine = { name: string; dose: string; timing: string; duration: string; instructions: string; itemId?: string };
-export type RxInvestigation = { name: string; department: string | null };
+export type RxSide = "Rt" | "Lt" | "Both";
+export type RxInvestigation = { name: string; department: string | null; testId?: string; side?: RxSide };
 export type RxData = {
   complaints: string;
   history: string;
+  /** Older prescriptions don't have these three. */
+  medicationHistory?: string;
+  allergies?: string;
+  personalHistory?: string;
   examination: string;
   vitals: Record<string, string>;
   diagnosis: string;
@@ -177,22 +182,41 @@ export function RxSymbol() {
   );
 }
 
-const Block = ({ label, text }: { label: string; text?: string }) =>
+const Block = ({ label, text, alert }: { label: string; text?: string; alert?: boolean }) =>
   text?.trim() ? (
     <div>
       <RxLabel>{label}</RxLabel>
-      <p className="mt-[0.2em] text-[0.9em] whitespace-pre-wrap">{text}</p>
+      <p className={`mt-[0.2em] text-[0.9em] whitespace-pre-wrap ${alert ? "font-semibold text-[#c0262d]" : ""}`}>{text}</p>
     </div>
   ) : null;
 
-/** Read-only body: clinical notes on the left, ℞ and medicines on the right. */
+/** "X-ray Knee AP/Lat" + "Rt" → "X-ray Knee AP/Lat (Rt)" */
+export const investigationLabel = (t: RxInvestigation) => (t.side ? `${t.name} (${t.side})` : t.name);
+
+/** Height and weight → BMI with one decimal, or "" if either is missing. */
+export function bmiOf(vitals: Record<string, string>) {
+  const wt = parseFloat(vitals.Wt ?? "");
+  const ht = parseFloat(vitals.Ht ?? "");
+  if (!(wt > 0) || !(ht > 30)) return "";
+  return (wt / (ht / 100) ** 2).toFixed(1);
+}
+
+/** "No known drug allergy" and friends aren't an alert. */
+export const allergyIsAlert = (a?: string) => !!a?.trim() && !/^\s*(no|nil|none|nkda)\b/i.test(a);
+
+/**
+ * Read-only body. Left: diagnosis, vitals, examination, tests.
+ * Right: complaints and history, then a line, then ℞ and the medicines.
+ */
 export function RxReadBody({ data }: { data: RxData }) {
-  const vit = Object.entries(data.vitals ?? {}).filter(([, v]) => v);
+  const vitals = { ...(data.vitals ?? {}) };
+  if (!vitals.BMI && bmiOf(vitals)) vitals.BMI = bmiOf(vitals);
+  const vit = Object.entries(vitals).filter(([, v]) => v);
+  const hasHistory = [data.complaints, data.history, data.medicationHistory, data.allergies, data.personalHistory].some((x) => x?.trim());
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em] text-[#1c1c1c]">
       <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
-        <Block label="Chief complaints" text={data.complaints} />
-        <Block label="History" text={data.history} />
+        <Block label="Diagnosis" text={data.diagnosis} />
         {vit.length > 0 && (
           <div>
             <RxLabel>Vitals</RxLabel>
@@ -207,18 +231,27 @@ export function RxReadBody({ data }: { data: RxData }) {
           </div>
         )}
         <Block label="Examination" text={data.examination} />
-        <Block label="Diagnosis" text={data.diagnosis} />
         {data.investigations.length > 0 && (
           <div>
             <RxLabel>Investigations</RxLabel>
             <ul className="mt-[0.2em] list-disc space-y-[0.1em] pl-[1.1em] text-[0.9em]">
               {data.investigations.map((t, i) => (
-                <li key={i}>{t.name}</li>
+                <li key={i}>{investigationLabel(t)}</li>
               ))}
             </ul>
           </div>
         )}
       </aside>
+      <div>
+        {hasHistory && (
+          <div className="mb-[1em] space-y-[0.8em] border-b border-[#d9dde6] pb-[1em]">
+            <Block label="Chief complaints" text={data.complaints} />
+            <Block label="Past history" text={data.history} />
+            <Block label="Medication history" text={data.medicationHistory} />
+            <Block label="Drug allergy" text={data.allergies} alert={allergyIsAlert(data.allergies)} />
+            <Block label="Personal / family history" text={data.personalHistory} />
+          </div>
+        )}
       <section>
         <RxSymbol />
         <ol className="mt-[0.6em] space-y-[0.8em]">
@@ -252,6 +285,7 @@ export function RxReadBody({ data }: { data: RxData }) {
           </p>
         )}
       </section>
+      </div>
     </div>
   );
 }

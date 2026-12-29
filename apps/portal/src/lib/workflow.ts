@@ -15,6 +15,8 @@ export type Task = {
   status: "waiting" | "pending" | "in_progress" | "done" | "verified" | "cancelled";
   result_note: string | null;
   amount: number | null;
+  /** JSON list of tests with the amount for each (test tasks only). */
+  items?: string | null;
   created_at: string;
   started_at: string | null;
   done_at: string | null;
@@ -43,3 +45,16 @@ export const TASK_TONE: Record<Task["status"], string> = {
   verified: "bg-sage-soft text-sage",
   cancelled: "bg-paper-2 text-faint line-through",
 };
+
+export type TaskItem = { testId?: string; name: string; side?: "Rt" | "Lt" | "Both"; amount?: number | null };
+/** The tests on a task, or [] for older tasks and non-test work. */
+export function taskItems(t: Pick<Task, "items">): TaskItem[] {
+  if (!t.items) return [];
+  try {
+    const v = JSON.parse(t.items);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+export const itemLabel = (i: { name: string; side?: string | null }) => (i.side ? `${i.name} (${i.side})` : i.name);

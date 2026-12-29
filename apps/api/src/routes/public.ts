@@ -1,4 +1,6 @@
 import { GENDERS, addDays, isDate, isTime, istNow, normalizeIndianMobile, planDay, type Slot } from "@dsp/shared";
+import { loadLabInvoice } from "../services/lab";
+import { markCollectPaid } from "./collect";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -372,7 +374,11 @@ razorpayWebhook.post("/", async (c) => {
   if (!(await webhookSignatureOk(c.env, raw, c.req.header("X-Razorpay-Signature") ?? ""))) return c.text("Bad signature", 401);
   const evt = JSON.parse(new TextDecoder().decode(raw)) as any;
   const p = evt?.payload?.payment?.entity;
-  if (p?.order_id && (evt.event === "payment.captured" || evt.event === "order.paid")) {
+  const qr = evt?.payload?.qr_code?.entity;
+  if (evt.event === "qr_code.credited" && qr?.id) {
+    // Counter QR (reception / pharmacy) paid.
+    await markCollectPaid(c.env.DB, String(qr.id), p?.id ? String(p.id) : null);
+  } else if (p?.order_id && (evt.event === "payment.captured" || evt.event === "order.paid")) {
     await markPaid(c.env.DB, String(p.order_id), String(p.id), p.method ?? null);
   } else if (p?.order_id && evt.event === "payment.failed") {
     await c.env.DB.prepare("UPDATE payments SET status = 'failed', updated_at = ? WHERE order_id = ? AND status = 'created'").bind(nowIso(), String(p.order_id)).run();
@@ -395,4 +401,14 @@ publicRoutes.get("/prescriptions/:id", async (c) => {
   const others = await Promise.all(siblings.map(async (r) => strip(await rxDocument(db, r, appt))));
   c.header("Cache-Control", "no-store");
   return c.json({ rx: strip(doc), others });
+});
+
+/** Patient's copy of the Lotus Diagnostic invoice (link sent on WhatsApp). */
+publicRoutes.get("/lab-bills/:id", async (c) => {
+  const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
+  const enc = new TextEncoder();
+  if (!r || !timingSafeEqual(enc.encode(r.invoice.share_token), enc.encode(c.req.query("t") ?? ""))) throw new ApiError(404, "Bill not found");
+  const { share_token: _t, patient_phone: _p, created_by: _c, ...invoice } = r.invoice;
+  c.header("Cache-Control", "no-store");
+  return c.json({ ...r, invoice });
 });

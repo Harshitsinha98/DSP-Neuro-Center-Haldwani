@@ -28,6 +28,26 @@ import { maybeSendPrescriptions, rxSendState, sendVisitPrescriptions } from "../
 
 export const workflowRoutes = new Hono<AppEnv>();
 
+/** One test on a department task. Amount is filled in by the department. */
+const taskItem = z.object({ testId: z.string().max(60).optional(), name: z.string().trim().min(1).max(160), side: z.enum(["Rt", "Lt", "Both"]).optional(), amount: z.number().int().min(0).max(1_000_000).nullable().optional() });
+export type TaskItem = z.infer<typeof taskItem>;
+const orderList = z
+  .array(z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]), instructions: z.string().max(500).optional(), items: z.array(taskItem).max(30).optional() }))
+  .max(12);
+/** "X-ray Knee AP/Lat (Rt)" */
+export const itemLabel = (i: { name: string; side?: string | null }) => (i.side ? `${i.name} (${i.side})` : i.name);
+/** Items with the rate (or last amount used) filled in as a suggestion. */
+async function withRates(db: D1Database, items?: TaskItem[]) {
+  if (!items?.length) return null;
+  const ids = items.map((i) => i.testId).filter((x): x is string => Boolean(x));
+  const rates = new Map<string, number | null>();
+  if (ids.length) {
+    const { results } = await db.prepare(`SELECT id, COALESCE(rate, last_amount) AS r FROM lab_tests WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<{ id: string; r: number | null }>();
+    for (const r of results) rates.set(r.id, r.r);
+  }
+  return JSON.stringify(items.map((i) => ({ ...i, amount: i.amount ?? (i.testId ? rates.get(i.testId) ?? null : null) })));
+}
+
 type Row = AppointmentView & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null };
 const BOARD_SELECT = APPOINTMENT_SELECT.replace(
   "a.verified_at, a.created_at, a.updated_at",
@@ -268,7 +288,7 @@ workflowRoutes.post("/visits/:id/send-to-doctor", desk, async (c) => {
 workflowRoutes.post("/visits/:id/route", desk, async (c) => {
   const me = c.get("user");
   const db = c.env.DB;
-  const body = await readJson(c, z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]).optional(), doctorId: z.string().optional(), instructions: z.string().max(500).optional() }));
+  const body = await readJson(c, z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]).optional(), doctorId: z.string().optional(), instructions: z.string().max(500).optional(), items: z.array(taskItem).max(30).optional() }));
   const a = await loadVisit(db, c.req.param("id"));
   if (!a.stage || a.stage === "done") throw new ApiError(409, "This visit is closed");
   if (body.doctorId) {
@@ -291,10 +311,10 @@ workflowRoutes.post("/visits/:id/route", desk, async (c) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        `INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, items, status, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
-      .bind(newId("tsk"), a.id, a.patient_id, kind, department, DEPARTMENTS[department].en, body.instructions ?? null, me.id, ts, ts),
+      .bind(newId("tsk"), a.id, a.patient_id, kind, department, DEPARTMENTS[department].en, body.instructions ?? (body.items?.length ? body.items.map(itemLabel).join(", ") : null), kind === "test" ? await withRates(db, body.items) : null, me.id, ts, ts),
     auditStmt(db, me.id, "route", "appointment", a.id, body),
   ]);
   if (["checkout", "tests", "pharmacy"].includes(a.stage)) {
@@ -330,7 +350,7 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   const body = await readJson(
     c,
     z.object({
-      orders: z.array(z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]), instructions: z.string().max(500).optional() })).max(10),
+      orders: orderList,
       noteForReception: z.string().max(1000).optional(),
       diagnosis: z.string().max(4000).optional(),
       advice: z.string().max(4000).optional(),
@@ -360,8 +380,8 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   for (const o of tests) {
     stmts.push(
       db
-        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'test', ?, ?, ?, 'pending', ?, ?, ?)`)
-        .bind(newId("tsk"), a.id, a.patient_id, o.department, DEPARTMENTS[o.department].en, o.instructions ?? null, me.id, ts, ts),
+        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, items, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'test', ?, ?, ?, ?, 'pending', ?, ?, ?)`)
+        .bind(newId("tsk"), a.id, a.patient_id, o.department, DEPARTMENTS[o.department].en, o.instructions ?? (o.items?.length ? o.items.map(itemLabel).join(", ") : null), await withRates(db, o.items), me.id, ts, ts),
     );
   }
   for (const o of pharmacy) {
@@ -489,7 +509,7 @@ workflowRoutes.post("/tasks/:id/start", async (c) => {
 workflowRoutes.post("/tasks/:id/done", async (c) => {
   const me = c.get("user");
   const db = c.env.DB;
-  const body = await readJson(c, z.object({ note: z.string().max(1000).optional(), amount: z.number().int().min(0).max(1_000_000).optional() }));
+  const body = await readJson(c, z.object({ note: z.string().max(1000).optional(), amount: z.number().int().min(0).max(1_000_000).optional(), items: z.array(taskItem).max(30).optional() }));
   const t = await loadTaskFor(c, c.req.param("id"));
   if (!["pending", "in_progress"].includes(t.status)) throw new ApiError(409, `Task is ${t.status}`);
   if (t.kind === "vitals") {
@@ -498,13 +518,18 @@ workflowRoutes.post("/tasks/:id/done", async (c) => {
     if (!v?.n) throw new ApiError(409, "Record the vitals before marking this done");
   }
   if (t.kind === "pharmacy" && body.amount === undefined) throw new ApiError(422, "Enter the bill amount");
+  // Per-test amounts: the task amount is their sum, and each amount is remembered as the next suggestion.
+  const items = body.items?.length ? body.items : null;
+  if (items && items.some((i) => i.amount == null)) throw new ApiError(422, "Enter the amount for every test (0 if free)");
+  const amount = items ? items.reduce((s, i) => s + (i.amount ?? 0), 0) : body.amount ?? null;
   const ts = nowIso();
   await db.batch([
     db
-      .prepare("UPDATE tasks SET status = 'done', result_note = ?, amount = ?, done_at = ?, done_by = ?, assigned_to = COALESCE(assigned_to, ?), updated_at = ? WHERE id = ?")
-      .bind(body.note ?? null, body.amount ?? null, ts, me.id, me.id, ts, t.id),
+      .prepare("UPDATE tasks SET status = 'done', result_note = ?, amount = ?, items = COALESCE(?, items), done_at = ?, done_by = ?, assigned_to = COALESCE(assigned_to, ?), updated_at = ? WHERE id = ?")
+      .bind(body.note ?? null, amount, items ? JSON.stringify(items) : null, ts, me.id, me.id, ts, t.id),
+    ...(items ?? []).filter((i) => i.testId && i.amount).map((i) => db.prepare("UPDATE lab_tests SET last_amount = ? WHERE id = ? AND rate IS NULL").bind(i.amount, i.testId)),
     db.prepare("UPDATE appointments SET updated_at = ? WHERE id = ?").bind(ts, t.appointment_id),
-    auditStmt(db, me.id, "task_done", "task", t.id, { kind: t.kind, department: t.department, amount: body.amount }),
+    auditStmt(db, me.id, "task_done", "task", t.id, { kind: t.kind, department: t.department, amount, items: items?.length }),
   ]);
   if (t.kind === "vitals") await setStage(db, t.appointment_id, "vitals_done").run();
   else {
@@ -570,7 +595,7 @@ workflowRoutes.post("/consults/:id/finish", requirePermission("records.clinical"
   const body = await readJson(
     c,
     z.object({
-      orders: z.array(z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]), instructions: z.string().max(500).optional() })).max(10).default([]),
+      orders: orderList.default([]),
       noteForReception: z.string().max(1000).optional(),
       returnToReferrer: z.boolean().default(false),
       waiveFee: z.boolean().default(false),
@@ -595,8 +620,8 @@ workflowRoutes.post("/consults/:id/finish", requirePermission("records.clinical"
     if (pharmacy && (await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND kind = 'pharmacy' AND status IN ('waiting','pending','in_progress')").bind(a.id).first())) continue;
     stmts.push(
       db
-        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(newId("tsk"), a.id, a.patient_id, pharmacy ? "pharmacy" : "test", o.department, pharmacy ? "Give medicines as prescribed" : DEPARTMENTS[o.department].en, o.instructions ?? null, pharmacy && tests.length ? "waiting" : "pending", me.id, ts, ts),
+        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, items, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(newId("tsk"), a.id, a.patient_id, pharmacy ? "pharmacy" : "test", o.department, pharmacy ? "Give medicines as prescribed" : DEPARTMENTS[o.department].en, o.instructions ?? (o.items?.length ? o.items.map(itemLabel).join(", ") : null), pharmacy ? null : await withRates(db, o.items), pharmacy && tests.length ? "waiting" : "pending", me.id, ts, ts),
     );
   }
   if (body.noteForReception?.trim()) {

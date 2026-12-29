@@ -211,3 +211,175 @@ export const INVOICE_PRINT_CSS = `
   .invoice { position: absolute; inset: 0; max-width: none !important; box-shadow: none !important; }
   .no-print { display: none !important; }
 }`;
+
+// ─── Lotus Diagnostic (tests) ───────────────────────────────────────────────
+
+export type LabStore = { name: string; tagline?: string; address: string; phone: string; phone2?: string; gstin: string; stateCode: string; stateName: string; terms: string };
+export type LabInvoiceLine = { name: string; sac: string; gstRate: number; amount: number; taxable: number; cgst: number; sgst: number };
+export type LabInvoiceData = {
+  number: string;
+  date: string;
+  created_at: string;
+  status: string;
+  patient_name: string;
+  patient_uid: string;
+  patient_age?: number | null;
+  patient_gender?: string | null;
+  doctor_name: string | null;
+  bill_number?: string | null;
+  lines: LabInvoiceLine[];
+  gross: number;
+  discount: number;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  total: number;
+  cash?: number;
+  upi?: number;
+  card?: number;
+  online?: number;
+  pay_ref?: string | null;
+  created_name?: string | null;
+};
+
+const ph = (n?: string) => (n ? `+91 ${String(n).replace(/^\+?91/, "")}` : "");
+
+/**
+ * The tests of a visit on Lotus Diagnostic's own bill. All tests at 0% GST
+ * (the usual case for diagnostic services) print as a "Bill of Supply";
+ * if any test carries GST it prints as a "Tax Invoice" with CGST/SGST.
+ */
+export function LabInvoice({ store, invoice: inv }: { store: LabStore; invoice: LabInvoiceData }) {
+  const taxed = inv.lines.some((l) => l.gstRate > 0);
+  const time = new Date(inv.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  const paidBy = [
+    inv.cash ? "Cash" : null,
+    // "UPI QR · 4521" or "Razorpay QR · pay_…" says it already.
+    inv.upi ? (inv.pay_ref && /QR/.test(inv.pay_ref) ? inv.pay_ref : "UPI") : null,
+    inv.card ? "Card" : null,
+    inv.online ? "Online (Razorpay)" : null,
+  ].filter(Boolean);
+  const th = "border-b border-black px-1.5 py-1 text-left font-semibold";
+  const td = "px-1.5 py-1 align-top";
+  return (
+    <article className="invoice relative mx-auto w-full max-w-[190mm] bg-white p-[5mm] text-[11px] leading-snug text-black ring-1 ring-black/10 print:ring-0">
+      {inv.status === "cancelled" && (
+        <span className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -rotate-12 border-4 border-red-600/40 px-4 text-5xl font-bold text-red-600/40">CANCELLED</span>
+      )}
+      <header className="flex items-start justify-between gap-4 border-b-2 border-black pb-2">
+        <div>
+          <p className="text-[18px] font-bold tracking-tight">{store.name}</p>
+          {store.tagline && <p className="font-semibold">{store.tagline}</p>}
+          <p>{store.address}</p>
+          <p>Phone: {[ph(store.phone), ph(store.phone2)].filter(Boolean).join(", ")}</p>
+        </div>
+        <div className="text-right">
+          <p className="text-[14px] font-bold">{taxed ? "TAX INVOICE" : "BILL OF SUPPLY"}</p>
+          {store.gstin && <p>GSTIN: {store.gstin}</p>}
+          <p>
+            State: {store.stateName} ({store.stateCode})
+          </p>
+        </div>
+      </header>
+      <section className="grid grid-cols-2 gap-x-6 border-b border-black py-2">
+        <div>
+          <p>
+            <b>Patient:</b> {inv.patient_name}
+          </p>
+          <p>
+            {[inv.patient_age ? `${inv.patient_age} y` : null, inv.patient_gender?.[0]?.toUpperCase(), `ID ${inv.patient_uid}`].filter(Boolean).join(" / ")}
+          </p>
+          {inv.doctor_name && (
+            <p>
+              <b>Referred by:</b> {inv.doctor_name}
+            </p>
+          )}
+        </div>
+        <div className="text-right">
+          <p>
+            <b>Bill No.:</b> {inv.number}
+          </p>
+          <p>
+            <b>Date:</b> {inv.date.split("-").reverse().join("-")} {time}
+          </p>
+          {inv.bill_number && <p>Clinic bill: {inv.bill_number}</p>}
+        </div>
+      </section>
+      <table className="mt-1 w-full border-collapse tabular-nums">
+        <thead>
+          <tr>
+            <th className={th}>#</th>
+            <th className={th}>Test</th>
+            <th className={th}>SAC</th>
+            {taxed && <th className={`${th} text-right`}>GST%</th>}
+            {taxed && <th className={`${th} text-right`}>Taxable</th>}
+            <th className={`${th} text-right`}>Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {inv.lines.map((l, i) => (
+            <tr key={i} className="border-b border-black/20">
+              <td className={td}>{i + 1}</td>
+              <td className={td}>{l.name}</td>
+              <td className={td}>{l.sac}</td>
+              {taxed && <td className={`${td} text-right`}>{l.gstRate}</td>}
+              {taxed && <td className={`${td} text-right`}>{inr(l.taxable)}</td>}
+              <td className={`${td} text-right`}>{inr(l.amount)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <section className="mt-2 grid grid-cols-[1fr_auto] gap-6">
+        <div>
+          <p className="font-semibold">{amountInWords(inv.total)}</p>
+          <p className="mt-1">
+            Paid{paidBy.length ? ` by ${paidBy.join(" + ")}` : ""}
+            {inv.pay_ref && !/QR/.test(inv.pay_ref) ? ` · ${inv.pay_ref}` : ""}
+            {inv.bill_number ? `, with clinic bill ${inv.bill_number}` : ""}
+          </p>
+          {!taxed && <p className="mt-1 text-[10px]">Health care services (SAC 9993), exempt from GST. No tax charged.</p>}
+        </div>
+        <dl className="min-w-[48mm] tabular-nums">
+          <div className="flex justify-between gap-4">
+            <dt>Total of tests</dt>
+            <dd>{inr(inv.gross)}</dd>
+          </div>
+          {inv.discount > 0 && (
+            <div className="flex justify-between gap-4">
+              <dt>Discount</dt>
+              <dd>−{inr(inv.discount)}</dd>
+            </div>
+          )}
+          {taxed && (
+            <>
+              <div className="flex justify-between gap-4">
+                <dt>Taxable value</dt>
+                <dd>{inr(inv.taxable)}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt>CGST</dt>
+                <dd>{inr(inv.cgst)}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt>SGST</dt>
+                <dd>{inr(inv.sgst)}</dd>
+              </div>
+            </>
+          )}
+          <div className="mt-1 flex justify-between gap-4 border-t-2 border-black pt-1 text-[14px] font-bold">
+            <dt>Total</dt>
+            <dd>₹{inr(inv.total)}</dd>
+          </div>
+        </dl>
+      </section>
+      <footer className="mt-4 flex items-end justify-between gap-6 border-t border-black pt-2 text-[10px]">
+        <p className="max-w-[60%]">{store.terms}</p>
+        <div className="text-right">
+          <p className="mb-6">For {store.name}</p>
+          <p>Authorised signatory</p>
+          {inv.created_name && <p>Billed by {inv.created_name}</p>}
+        </div>
+      </footer>
+    </article>
+  );
+}

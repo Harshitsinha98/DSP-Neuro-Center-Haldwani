@@ -573,5 +573,113 @@ let physio;
   check("a doctor limited to their own patients can't write for a patient not sent to them", r.status === 403, r.data);
 }
 
+// ─── Test list, per-test amounts, Lotus Diagnostic bill, QR payments ──────
+{
+  const { execFileSync } = await import("node:child_process");
+  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", q], { encoding: "utf8" }))[0].results;
+  let t = (await admin.call("GET", "/tests/search?q=knee xray")).data.tests;
+  check("test search: words in any order", t[0]?.name === "X-ray Both Knee AP/Lat", t.map((x) => x.name));
+  t = (await admin.call("GET", "/tests/search?q=mri ls")).data.tests;
+  const mriLs = t.find((x) => x.name === "MRI LS Spine");
+  check("MRI comes with its rate", mriLs?.rate === 6500 && mriLs.department === "mri", mriLs);
+  const cats = (await admin.call("GET", "/tests/search?category=ct")).data.tests;
+  check("CT list by category, SI joints both kinds", cats.some((x) => x.name === "NCCT SI Joints") && cats.some((x) => x.name === "CECT SI Joints"), cats.length);
+  const ecg = (await admin.call("GET", "/tests/search?q=ecg")).data.tests[0];
+  check("ECG goes to the Lotus lab", ecg?.department === "pathology", ecg);
+  const wrist = (await admin.call("GET", "/tests/search?q=wrist")).data.tests.find((x) => x.category === "xray");
+  const cbc = (await admin.call("GET", "/tests/search?q=cbc")).data.tests[0];
+  const b12 = (await admin.call("GET", "/tests/search?q=b12")).data.tests[0];
+
+  // Payments: clinic UPI ID and Razorpay QR switched on.
+  r = await admin.call("PUT", "/settings/payments", { upiId: "dspneuro@okhdfcbank", upiName: "DSP Neuro Center", razorpayQr: true });
+  check("payment settings saved", r.status === 200, r.data);
+  r = await admin.call("PUT", "/settings/payments", { upiId: "not a upi", upiName: "X", razorpayQr: false });
+  check("bad UPI ID rejected", r.status === 422);
+
+  const pv = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "Lotus Patient", phone: "9811122299", age: 35 }, source: "phone", overbook: true })).data.appointment;
+  await desk.call("POST", `/visits/${pv.id}/arrive`);
+  await admin.call("POST", `/patients/${pv.patient_id}/vitals`, { pulse: 72, weightKg: 70, heightCm: 175 });
+  await desk.call("POST", `/visits/${pv.id}/verify`);
+  await desk.call("POST", `/visits/${pv.id}/send-to-doctor`);
+  const pad = (await admin.call("GET", `/visits/${pv.id}/prescription`)).data;
+  check("BMI on the pad from height and weight", pad.rx.data.vitals.BMI === "22.9" && pad.rx.data.vitals.Ht === "175 cm", pad.rx.data.vitals);
+  const inv = [
+    { name: mriLs.name, department: "mri", testId: mriLs.id },
+    { name: wrist.name, department: "xray", testId: wrist.id, side: "Rt" },
+    { name: cbc.name, department: "pathology", testId: cbc.id },
+    { name: b12.name, department: "pathology", testId: b12.id },
+  ];
+  await admin.call("PUT", `/visits/${pv.id}/prescription`, { diagnosis: "Lumbar radiculopathy", history: "Known case of hypertension", medicationHistory: "On antihypertensives", allergies: "No known drug allergy", personalHistory: "Non-smoker, no alcohol", investigations: inv, medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1" }] });
+  await admin.call("POST", `/visits/${pv.id}/prescription/sign`, { whatsapp: "off" });
+  const byDept = (d) => inv.filter((i) => i.department === d).map((i) => ({ testId: i.testId, name: i.name, side: i.side }));
+  r = await admin.call("POST", `/visits/${pv.id}/finish`, { orders: ["mri", "xray", "pathology"].map((d) => ({ department: d, items: byDept(d) })) });
+  check("doctor sends tests to MRI, X-ray and lab", r.status === 200 && r.data.next === "tests", r.data);
+  const techTasks = (await tech.call("GET", "/tasks/mine")).data.tasks.filter((x) => x.appointment_id === pv.id);
+  check("technician gets the MRI and X-ray tasks (new departments)", techTasks.some((x) => x.department === "mri") && techTasks.some((x) => x.department === "xray"), techTasks.map((x) => x.department));
+  const mriTask = techTasks.find((x) => x.department === "mri");
+  const mriItems = JSON.parse(mriTask.items);
+  check("MRI task item has the rate filled in", mriItems[0].amount === 6500, mriItems);
+  await tech.call("POST", `/tasks/${mriTask.id}/start`);
+  r = await tech.call("POST", `/tasks/${mriTask.id}/done`, { items: [...mriItems, { testId: "tst_mri_contrast_add_on", name: "MRI Contrast (add-on)", amount: 2000 }] });
+  check("technician adds contrast; task amount = sum", r.status === 200, r.data);
+  const xr = techTasks.find((x) => x.department === "xray");
+  await tech.call("POST", `/tasks/${xr.id}/start`);
+  r = await tech.call("POST", `/tasks/${xr.id}/done`, { items: JSON.parse(xr.items) });
+  check("amount required for every test", r.status === 422, r.data);
+  r = await tech.call("POST", `/tasks/${xr.id}/done`, { items: JSON.parse(xr.items).map((i) => ({ ...i, amount: 350 })) });
+  check("X-ray done with amount", r.status === 200, r.data);
+  const sug = (await admin.call("GET", "/tests/search?q=wrist")).data.tests.find((x) => x.id === wrist.id);
+  check("amount remembered as the next suggestion", sug.suggested === 350 && sug.rate === null, sug);
+  const labTask = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((v) => v.id === pv.id).tasks.find((x) => x.department === "pathology");
+  sql(`UPDATE users SET departments = '["pathology"]' WHERE username = 'tech.one'`);
+  await tech.call("POST", `/tasks/${labTask.id}/start`);
+  r = await tech.call("POST", `/tasks/${labTask.id}/done`, { items: JSON.parse(labTask.items).map((i, n) => ({ ...i, amount: n ? 900 : 300 })) });
+  check("lab done", r.status === 200, r.data);
+  // Physiotherapy done on the same visit is the clinic's, not Lotus Diagnostic's.
+  sql(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, status, amount, created_by, created_at, updated_at, done_at) VALUES ('tsk_smoke_physio', '${pv.id}', '${pv.patient_id}', 'test', 'physio', 'Physiotherapy', 'done', 300, (SELECT id FROM users LIMIT 1), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`);
+  const draft = (await desk.call("GET", `/visits/${pv.id}/bill-draft`)).data;
+  check("physiotherapy stays on the clinic bill, not Lotus", draft.items.some((i) => i.label === "Physiotherapy" && i.source === "procedure"), draft.items.filter((i) => i.source !== "test"));
+  check("bill has one line per test with side", draft.items.some((i) => i.label === "X-ray Wrist AP/Lat (Rt)" && i.amount === 350 && i.source === "test") && draft.items.filter((i) => i.source === "test").length === 5, draft.items);
+  const total = draft.items.reduce((s2, i) => s2 + i.amount, 0);
+
+  // Reception: own UPI QR for the whole bill.
+  r = await desk.call("POST", "/collect", { purpose: "visit", refId: pv.id, amount: total, method: "upi_own", note: "Bill Lotus Patient" });
+  check("UPI QR with the exact amount", r.status === 201 && r.data.upiUrl.startsWith("upi://pay?pa=dspneuro%40okhdfcbank") && r.data.upiUrl.includes(`am=${total}.00`), r.data);
+  const col = r.data.id;
+  r = await desk.call("POST", `/visits/${pv.id}/bill`, { items: draft.items, upi: total, collectId: col });
+  check("bill can't use an unconfirmed QR", r.status === 409, r.data);
+  r = await desk.call("POST", `/collect/${col}/confirm`, { utr: "4521" });
+  check("reception confirms UPI received", r.status === 200, r.data);
+  r = await desk.call("POST", `/visits/${pv.id}/bill`, { items: draft.items, upi: total, collectId: col });
+  check("bill saved with the QR payment and a Lotus Diagnostic invoice", r.status === 201 && /^LD\/\d\d-\d\d\/\d{4}$/.test(r.data.labNumber ?? ""), r.data);
+  const li = (await desk.call("GET", `/lab-invoices/${r.data.labInvoiceId}`)).data;
+  check("Lotus invoice lists only the tests, GST 0% (bill of supply)", li.invoice.lines.length === 5 && li.invoice.total === 10050 && li.invoice.cgst === 0 && li.store.name === "Lotus Diagnostic", li.invoice);
+  const bl = (await desk.call("GET", `/bills/${r.data.id}`)).data;
+  check("visit bill notes the UPI QR and links the Lotus invoice", bl.bill.pay_ref.startsWith("UPI QR") && bl.labInvoice?.number === r.data.labNumber, bl.bill.pay_ref);
+  const sh = (await desk.call("GET", `/lab-invoices/${r.data.labInvoiceId}/share`)).data;
+  const tok = sql(`SELECT share_token FROM lab_invoices WHERE id = '${r.data.labInvoiceId}'`)[0].share_token;
+  const pub = await (await fetch(`${B}/public/lab-bills/${r.data.labInvoiceId}?t=${tok}`)).json();
+  check("Lotus invoice on WhatsApp link", sh.waUrl.includes("wa.me/91") && pub.invoice?.number === r.data.labNumber && pub.invoice.patient_phone === undefined, pub.invoice?.number);
+  const rep = (await admin.call("GET", "/reports/lab")).data;
+  check("Lotus Diagnostic report", rep.totals.total >= 10050, rep.totals);
+
+  // Pharmacy: Razorpay QR (mock confirms at once).
+  const quote = (await pharm.call("POST", "/pharmacy/sales/quote", { customerName: "QR Customer", payMode: "upi", lines: [{ itemId: (await pharm.call("GET", "/pharmacy/items")).data.items.find((i) => i.name === "Etoshine 90").id, qty: 2 }] })).data;
+  r = await pharm.call("POST", "/collect", { purpose: "pharmacy", amount: quote.total, method: "razorpay_qr", note: "Pharmacy" });
+  check("Razorpay QR made for the pharmacy bill", r.status === 201 && r.data.imageUrl, r.data);
+  const pc = r.data.id;
+  r = await desk.call("GET", `/collect/${pc}`);
+  check("reception can't see pharmacy payments", r.status === 403);
+  r = await pharm.call("GET", `/collect/${pc}`);
+  check("Razorpay QR shows as paid", r.data.status === "paid" && r.data.paymentId, r.data);
+  const etor = (await pharm.call("GET", "/pharmacy/items")).data.items.find((i) => i.name === "Etoshine 90").id;
+  r = await pharm.call("POST", "/pharmacy/sales", { customerName: "QR Customer", payMode: "upi", collectId: pc, lines: [{ itemId: etor, qty: 3 }] });
+  check("QR amount must match the bill", r.status === 409, r.data);
+  r = await pharm.call("POST", "/pharmacy/sales", { customerName: "QR Customer", payMode: "upi", collectId: pc, lines: [{ itemId: etor, qty: 2 }] });
+  check("pharmacy bill saved with Razorpay QR", r.status === 201, r.data);
+  r = await pharm.call("POST", "/pharmacy/sales", { customerName: "QR Customer", payMode: "upi", collectId: pc, lines: [{ itemId: etor, qty: 2 }] });
+  check("a QR payment can't be used twice", r.status === 409, r.data);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

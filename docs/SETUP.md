@@ -152,7 +152,7 @@ Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`).
 3. Dashboard → Account & Settings → Webhooks → Add:
    - URL: `https://<website domain>/api/razorpay/webhook` (now `https://dsp-website-ds4.pages.dev/api/razorpay/webhook`)
    - Secret: any long random string
-   - Events: `payment.captured`, `order.paid`, `payment.failed`
+   - Events: `payment.captured`, `order.paid`, `payment.failed`, `qr_code.credited` (for the Razorpay QR at the counter)
 4. Enter the keys in Portal → Settings → Services & fees → Razorpay keys (admin only; saved encrypted and checked with Razorpay before saving). Test mode keys (`rzp_test_…`) take no real money. Alternatively set the worker secrets (used only when nothing is saved in Settings):
    ```
    cd apps/api
@@ -184,6 +184,21 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 4. Patients sent by the doctor appear on Counter → Make bill. Medicines come from the signed prescriptions, quantity from dose × days, batch first-to-expire. "Add to visit bill" puts the amount on the reception bill; or collect cash/UPI/card at the counter.
 5. Order list → tick → purchase order → "Send to supplier" (WhatsApp) → "Goods received" opens purchase entry.
 6. Reports: sales, GST (HSN-wise, credit notes deducted), expiry, stock value, Schedule H1 register.
+
+## 4h. Tests and Lotus Diagnostic
+
+- **Test list:** Settings → Tests & rates. 116 tests (Blood/Lab, X-ray, CT, MRI, USG, NCV/EMG/EEG; ECG is under Lab). Rates from the MRI rate card are filled in; the rest are blank, so the technician enters the amount and the last amount is suggested next time. "Ask Rt / Lt / Both" is on for one-side X-rays and joints. GST is 0% with SAC 9993 unless the CA says otherwise.
+- **Doctor:** Investigations on the pad: type, or tap a group (Blood / X-ray / CT / MRI / USG / NCV) to tick through the whole list. Each test goes to its department when the doctor finishes.
+- **Technician:** My tasks shows each test with an amount box (fixed rate pre-filled). "Add a test done here" adds e.g. MRI Contrast. "Test done" needs an amount for every test (0 if free).
+- **Checkout:** the visit bill has one line per test. Saving it also makes the **Lotus Diagnostic bill** (`LD/26-27/0001`) for the test lines, with the visit discount shared in proportion. It prints as a *Bill of Supply* when all tests are at 0% GST, or a *Tax Invoice* with CGST/SGST otherwise. Print it, or send the patient a link on WhatsApp (`/lab-bill`). Physiotherapy and day-care stay on the clinic bill.
+- **Lotus details:** Settings → Lotus Diagnostic (name, address, phones, GSTIN, note at the bottom).
+- **Reports → Collections** lists the day's Lotus bills (already counted in the day total).
+
+## 4i. Payment at the counter (UPI QR, Razorpay QR, cash, card)
+
+- **Clinic UPI QR (no fee):** Settings → Payments → enter the clinic's UPI ID and check it with the ₹1 test QR. Reception and pharmacy then get **UPI QR**: a QR with the exact amount; tap **Received** once the soundbox or bank app shows the money (UTR optional).
+- **Razorpay QR (confirms by itself, ~2% fee):** needs Razorpay keys, the **QR Codes** feature turned on by Razorpay support (Dashboard → Support → ask to enable "QR Codes" on the account), and the `qr_code.credited` webhook event. Then turn on "Offer Razorpay QR" in Settings → Payments. The QR is single-use for the exact amount and closes after 20 minutes; the bill saves by itself when the patient pays.
+- **Cash, card, UPI (other):** as before. "UPI (other)" is for payments to the clinic's printed QR standee.
 
 ## 5. Things still to confirm with the clinic
 

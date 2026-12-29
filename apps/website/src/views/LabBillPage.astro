@@ -1,0 +1,17 @@
+---
+import LabBillPatient from "../components/islands/LabBillPatient.tsx";
+import Layout from "../layouts/Layout.astro";
+import type { Lang } from "../data/content";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const hi = lang === "hi";
+---
+<Layout lang={lang} title={hi ? "जाँच का बिल | Lotus Diagnostic" : "Test bill | Lotus Diagnostic"} description={hi ? "लोटस डायग्नोस्टिक (DSP Neuro Center) का जाँच बिल" : "Test bill from Lotus Diagnostic, DSP Neuro Center"} path="/lab-bill" noindex hideMobileBar>
+  <section class="container-x pt-28">
+    <h1 class="display no-print text-4xl sm:text-5xl">{hi ? "जाँच का बिल" : "Test bill"}</h1>
+    <div class="py-8">
+      <LabBillPatient client:only="react" lang={lang} />
+    </div>
+  </section>
+</Layout>

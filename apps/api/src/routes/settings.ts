@@ -74,7 +74,9 @@ settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const { results: services } = await c.env.DB.prepare("SELECT * FROM services ORDER BY sort_order").all();
   const { results: closures } = await c.env.DB.prepare("SELECT date, reason FROM closures WHERE date >= ? ORDER BY date").bind(istNow().date).all();
   const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
-  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env) });
+  const extra = await c.env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('lotus', 'payments')").all<{ key: string; value: string }>();
+  const ext = Object.fromEntries(extra.results.map((r) => [r.key, JSON.parse(r.value)]));
+  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env), lotus: ext.lotus ?? null, payments: ext.payments ?? { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false } });
 });
 
 const sessionSchema = z.object({
@@ -121,6 +123,22 @@ const settingSchemas = {
     footerNote: z.string().max(80),
   }),
   display: z.object({ showFees: z.boolean(), onlinePayment: z.boolean().default(false) }),
+  lotus: z.object({
+    name: z.string().trim().min(2).max(80),
+    tagline: z.string().trim().max(80).default(""),
+    address: z.string().trim().max(300),
+    phone: z.string().trim().max(20),
+    phone2: z.string().trim().max(20).default(""),
+    gstin: z.string().trim().toUpperCase().regex(/^$|^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, "GSTIN is 15 characters, e.g. 05ABCDE1234F1Z5"),
+    stateCode: z.string().trim().max(2),
+    stateName: z.string().trim().max(40),
+    terms: z.string().trim().max(400),
+  }),
+  payments: z.object({
+    upiId: z.string().trim().regex(/^$|^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, "UPI ID looks like clinicname@okhdfcbank"),
+    upiName: z.string().trim().min(2).max(50),
+    razorpayQr: z.boolean().default(false),
+  }),
   reminders: z.object({
     dayBeforeEnabled: z.boolean(),
     dayBeforeAt: z.string().refine(isTime),

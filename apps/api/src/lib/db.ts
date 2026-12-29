@@ -59,6 +59,8 @@ type SettingsMap = {
   reminders: ReminderSettings;
   whatsapp: WhatsAppSettings;
   rx_pad: Record<string, unknown>;
+  lotus: Record<string, unknown>;
+  payments: { upiId: string; upiName: string; razorpayQr: boolean };
 };
 
 const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
@@ -66,6 +68,7 @@ const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
   slot_rules: DEFAULT_SLOT_RULES,
   display: { showFees: false },
   whatsapp: { connected: false },
+  payments: { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false },
 };
 
 export async function getSetting<K extends keyof SettingsMap>(db: D1Database, key: K): Promise<SettingsMap[K]> {

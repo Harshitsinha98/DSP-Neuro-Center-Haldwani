@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { pharmacyPublic, pharmacyRoutes } from "./routes/pharmacy";
+import { testRoutes } from "./routes/tests";
+import { collectRoutes } from "./routes/collect";
 import { sweepPrescriptions } from "./services/rxsend";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv, Env } from "./env";
@@ -49,6 +51,8 @@ staff.route("/", workflowRoutes);
 staff.route("/", billingRoutes);
 staff.route("/", prescriptionRoutes);
 staff.route("/pharmacy", pharmacyRoutes);
+staff.route("/tests", testRoutes);
+staff.route("/collect", collectRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

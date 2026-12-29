@@ -3,7 +3,7 @@
  * collected at checkout in cash / UPI / card. Day-end collections report.
  */
 import { maybeSendPrescriptions } from "../services/rxsend";
-import { DEPARTMENTS, isDate, istNow, type Department } from "@dsp/shared";
+import { DEPARTMENTS, LAB_DEPARTMENTS, isDate, istNow, type Department } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -14,10 +14,13 @@ import { ApiError, readJson } from "../lib/http";
 import { getAppointment, tokenLabel } from "../services/booking";
 import { paidOnline } from "../services/payments";
 import { refundPayment } from "../services/razorpay";
+import { labInvoiceStmts, loadLabInvoice } from "../services/lab";
+import { useCollect } from "./collect";
+import { itemLabel, type TaskItem } from "./workflow";
 
 export const billingRoutes = new Hono<AppEnv>();
 
-type Item = { label: string; amount: number; source?: string };
+type Item = { label: string; amount: number; source?: string; testId?: string };
 type BillRow = {
   id: string;
   number: string;
@@ -63,14 +66,27 @@ async function draftItems(db: D1Database, apptId: string): Promise<Item[]> {
   const svc = await db.prepare("SELECT * FROM services WHERE id = ?").bind(a.service_id).first<ServiceRow>();
   const items: Item[] = [];
   if (a.is_followup) items.push({ label: `${a.service_name_en} (follow-up, no fee)`, amount: 0, source: "service" });
-  else items.push({ label: a.service_name_en, amount: svc?.fee ?? 0, source: "service" });
+  // A test booked directly (X-ray, NCV, …) is a Lotus Diagnostic service.
+  else items.push({ label: a.service_name_en, amount: svc?.fee ?? 0, source: svc?.category === "diagnostics" ? "lab" : "service" });
   const { results: tasks } = await db
-    .prepare("SELECT department, kind, title, instructions, result_note, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy','consult') ORDER BY done_at")
+    .prepare("SELECT department, kind, title, instructions, result_note, amount, items FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy','consult') ORDER BY done_at")
     .bind(apptId)
-    .all<{ department: Department; kind: string; title: string; instructions: string | null; result_note: string | null; amount: number }>();
+    .all<{ department: Department; kind: string; title: string; instructions: string | null; result_note: string | null; amount: number; items: string | null }>();
   for (const t of tasks) {
+    // Lab and imaging go on the Lotus Diagnostic bill; physio and day-care stay with the clinic.
+    const lotus = LAB_DEPARTMENTS.includes(t.department);
+    const list = t.kind === "test" && t.items ? (JSON.parse(t.items) as TaskItem[]) : null;
+    if (list?.length) {
+      // One line per test, each with its own amount.
+      for (const i of list) items.push({ label: itemLabel(i).slice(0, 120), amount: i.amount ?? 0, source: lotus ? "test" : "procedure", ...(i.testId && lotus ? { testId: i.testId } : {}) });
+      continue;
+    }
     if (t.kind === "consult") {
       items.push({ label: `Consultation · ${t.title}`.slice(0, 120), amount: t.amount, source: "consult" });
+      continue;
+    }
+    if (t.kind === "test") {
+      items.push({ label: (t.instructions ? `${DEPARTMENTS[t.department]?.en ?? t.department} · ${t.instructions}` : DEPARTMENTS[t.department]?.en ?? t.department).slice(0, 120), amount: t.amount, source: lotus ? "test" : "procedure" });
       continue;
     }
     const name = t.kind === "pharmacy" ? `Medicines (pharmacy)${t.result_note?.startsWith("PH/") ? ` · bill ${t.result_note}` : ""}` : DEPARTMENTS[t.department]?.en ?? t.department;
@@ -87,7 +103,9 @@ billingRoutes.get("/visits/:id/bill-draft", requirePermission("frontdesk.manage"
 });
 
 const billSchema = z.object({
-  items: z.array(z.object({ label: z.string().trim().min(1).max(120), amount: z.number().int().min(0).max(1_000_000) })).min(1).max(30),
+  items: z.array(z.object({ label: z.string().trim().min(1).max(120), amount: z.number().int().min(0).max(1_000_000), source: z.string().max(20).optional(), testId: z.string().max(60).optional() })).min(1).max(60),
+  payRef: z.string().trim().max(60).optional(),
+  collectId: z.string().max(60).optional(), // QR payment that paid this bill
   discount: z.number().int().min(0).max(1_000_000).default(0),
   cash: z.number().int().min(0).max(1_000_000).default(0),
   upi: z.number().int().min(0).max(1_000_000).default(0),
@@ -114,19 +132,26 @@ billingRoutes.post("/visits/:id/bill", requirePermission("frontdesk.manage"), as
   const id = newId("bil");
   const number = await nextBillNumber(db, today);
   const ts = nowIso();
+  let payRef = body.payRef ?? null;
+  // A QR payment counts as UPI and must match the UPI part of the bill.
+  const qr = body.collectId ? await useCollect(db, body.collectId, "visit", a.id, body.upi) : null;
+  if (qr) payRef = qr.ref;
+  const lab = await labInvoiceStmts(db, { id, appointmentId: a.id, patientId: a.patient_id, date: today, items: body.items, subtotal, discount: body.discount, doctorName: a.doctor_name, userId: me.id });
   await db.batch([
     db
       .prepare(
-        `INSERT INTO bills (id, number, appointment_id, patient_id, date, items, subtotal, discount, total, cash, upi, card, online, note, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bills (id, number, appointment_id, patient_id, date, items, subtotal, discount, total, cash, upi, card, online, note, pay_ref, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id, number, a.id, a.patient_id, today, JSON.stringify(body.items), subtotal, body.discount, total, body.cash, body.upi, body.card, body.online, body.note ?? null, me.id, ts),
+      .bind(id, number, a.id, a.patient_id, today, JSON.stringify(body.items), subtotal, body.discount, total, body.cash, body.upi, body.card, body.online, body.note ?? null, payRef, me.id, ts),
+    ...lab.stmts,
+    ...(qr ? [qr.stmt] : []),
     db.prepare("UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE appointment_id = ? AND status IN ('waiting','pending','in_progress')").bind(ts, a.id),
     db.prepare("UPDATE appointments SET status = 'completed', stage = 'done', stage_at = ?, status_changed_at = ?, updated_at = ? WHERE id = ?").bind(ts, ts, ts, a.id),
     auditStmt(db, me.id, "bill", "appointment", a.id, { number, total, cash: body.cash, upi: body.upi, card: body.card }),
   ]);
   await maybeSendPrescriptions(c.env, c.executionCtx, a.id);
-  return c.json({ id, number }, 201);
+  return c.json({ id, number, labInvoiceId: lab.id, labNumber: lab.number }, 201);
 });
 
 billingRoutes.get("/bills/:id", requirePermission("patients.view"), async (c) => {
@@ -142,7 +167,8 @@ billingRoutes.get("/bills/:id", requirePermission("patients.view"), async (c) =>
     .first<BillRow & { service_code: string; token_no: number }>();
   if (!b) throw new ApiError(404, "Bill not found");
   const { clinic } = await getSettings(db, ["clinic"]);
-  return c.json({ bill: { ...view(b), token: tokenLabel(b) }, clinic });
+  const lab = await db.prepare("SELECT id, number, total, status FROM lab_invoices WHERE bill_id = ?").bind(b.id).first();
+  return c.json({ bill: { ...view(b), token: tokenLabel(b) }, clinic, labInvoice: lab ?? null });
 });
 
 billingRoutes.post("/bills/:id/cancel", requirePermission("settings.manage"), async (c) => {
@@ -151,6 +177,7 @@ billingRoutes.post("/bills/:id/cancel", requirePermission("settings.manage"), as
   const db = c.env.DB;
   const res = await db.batch([
     db.prepare("UPDATE bills SET cancelled = 1, cancelled_reason = ?, cancelled_by = ? WHERE id = ? AND cancelled = 0").bind(body.reason, me.id, c.req.param("id")),
+    db.prepare("UPDATE lab_invoices SET status = 'cancelled' WHERE bill_id = ?").bind(c.req.param("id")),
     auditStmt(db, me.id, "cancel_bill", "bill", c.req.param("id"), body),
   ]);
   if (!res[0]!.meta.changes) throw new ApiError(404, "Bill not found or already cancelled");
@@ -162,7 +189,7 @@ billingRoutes.get("/reports/collections", requirePermission("reports.view"), asy
   const date = c.req.query("date") ?? istNow().date;
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const { results } = await c.env.DB.prepare(
-    `SELECT b.id, b.number, b.total, b.discount, b.cash, b.upi, b.card, b.online, b.cancelled, b.cancelled_reason, b.created_at, b.items,
+    `SELECT b.id, b.number, b.total, b.discount, b.cash, b.upi, b.card, b.online, b.cancelled, b.cancelled_reason, b.created_at, b.items, b.pay_ref,
             p.name AS patient_name, p.uid AS patient_uid, u.name AS created_name
      FROM bills b JOIN patients p ON p.id = b.patient_id LEFT JOIN users u ON u.id = b.created_by WHERE b.date = ? ORDER BY b.created_at`,
   )
@@ -177,9 +204,10 @@ billingRoutes.get("/reports/collections", requirePermission("reports.view"), asy
   )
     .bind(date, date)
     .all<{ service_code: string; token_no: number }>();
+  const labTotal = await c.env.DB.prepare("SELECT COALESCE(SUM(total), 0) AS n FROM lab_invoices WHERE date = ? AND status = 'paid'").bind(date).first<{ n: number }>();
   return c.json({
     date,
-    totals: { bills: live.length, total: sum("total"), cash: sum("cash"), upi: sum("upi"), card: sum("card"), online: sum("online"), discount: sum("discount") },
+    totals: { bills: live.length, total: sum("total"), cash: sum("cash"), upi: sum("upi"), card: sum("card"), online: sum("online"), discount: sum("discount"), lab: labTotal?.n ?? 0 },
     bills: results.map((b) => view(b)),
     payments: payments.map((p) => ({ ...p, token: tokenLabel(p) })),
   });
@@ -199,4 +227,35 @@ billingRoutes.post("/payments/:id/refund", requirePermission("settings.manage"),
     auditStmt(db, me.id, "refund", "payment", p.id, { amount: p.amount, refundId: r.id }),
   ]);
   return c.json({ ok: true, refundId: r.id });
+});
+
+// ─── Lotus Diagnostic invoices ─────────────────────────────────────────────
+
+billingRoutes.get("/lab-invoices/:id", requirePermission("patients.view"), async (c) => {
+  const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
+  if (!r) throw new ApiError(404, "Invoice not found");
+  const { share_token: _t, ...invoice } = r.invoice;
+  return c.json({ ...r, invoice });
+});
+
+billingRoutes.get("/lab-invoices/:id/share", requirePermission("patients.view"), async (c) => {
+  const r = await loadLabInvoice(c.env.DB, c.req.param("id"));
+  if (!r) throw new ApiError(404, "Invoice not found");
+  const url = `${c.env.PUBLIC_SITE_URL}/lab-bill?id=${r.invoice.id}&t=${r.invoice.share_token}`;
+  const text = `नमस्ते ${String(r.invoice.patient_name).split(" ")[0]}, ${r.store.name} (DSP Neuro Center) का बिल ${r.invoice.number}: ₹${r.invoice.total}\n${url}`;
+  return c.json({ url, text, waUrl: `https://wa.me/${r.invoice.patient_phone}?text=${encodeURIComponent(text)}` });
+});
+
+billingRoutes.get("/reports/lab", requirePermission("reports.view"), async (c) => {
+  const from = c.req.query("from") ?? istNow().date;
+  const to = c.req.query("to") ?? istNow().date;
+  if (!isDate(from) || !isDate(to)) throw new ApiError(422, "Dates must be YYYY-MM-DD");
+  const { results } = await c.env.DB.prepare(
+    "SELECT l.id, l.number, l.date, l.total, l.taxable, l.cgst, l.sgst, l.status, p.name AS patient_name FROM lab_invoices l JOIN patients p ON p.id = l.patient_id WHERE l.date BETWEEN ? AND ? ORDER BY l.created_at",
+  )
+    .bind(from, to)
+    .all<{ total: number; taxable: number; cgst: number; sgst: number; status: string }>();
+  const live = results.filter((r) => r.status === "paid");
+  const sum = (k: "total" | "taxable" | "cgst" | "sgst") => Math.round(live.reduce((s, r) => s + r[k], 0) * 100) / 100;
+  return c.json({ from, to, invoices: results, totals: { count: live.length, total: sum("total"), taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst") } });
 });

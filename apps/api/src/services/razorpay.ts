@@ -116,3 +116,37 @@ export async function refundPayment(env: Env, paymentId: string, amountRupees: n
   if (env.RAZORPAY_MOCK === "1") return { id: `rfnd_mock_${randomToken(6)}` };
   return rzp<{ id: string }>(await razorpayKeys(env), `payments/${paymentId}/refund`, { amount: amountRupees * 100, speed: "normal" });
 }
+
+// ─── UPI QR for the counter (Razorpay QR Codes API) ───────────────────────
+// Needs the QR Codes feature activated on the Razorpay account.
+
+type QrEntity = { id: string; image_url: string; status: string; payments_amount_received: number; payments_count_received: number };
+
+export async function createQr(env: Env, amountRupees: number, description: string, notes: Record<string, string>) {
+  if (env.RAZORPAY_MOCK === "1") return { id: `qr_mock_${randomToken(9)}`, image_url: "https://placehold.co/300x300?text=Razorpay+QR", status: "active", payments_amount_received: 0, payments_count_received: 0 } as QrEntity;
+  return rzp<QrEntity>(await razorpayKeys(env), "payments/qr_codes", {
+    type: "upi_qr",
+    name: "DSP Neuro Center",
+    usage: "single_use",
+    fixed_amount: true,
+    payment_amount: amountRupees * 100,
+    description: description.slice(0, 100),
+    close_by: Math.floor(Date.now() / 1000) + 20 * 60,
+    notes,
+  });
+}
+
+/** Paid amount (rupees) and the payment id, or null while unpaid. */
+export async function qrPaid(env: Env, qrId: string): Promise<{ amount: number; paymentId: string | null } | null> {
+  if (env.RAZORPAY_MOCK === "1") return { amount: Number.POSITIVE_INFINITY, paymentId: `pay_mockqr_${qrId.slice(-6)}` };
+  const keys = await razorpayKeys(env);
+  const q = await rzp<QrEntity>(keys, `payments/qr_codes/${qrId}`);
+  if (!q.payments_amount_received) return null;
+  const p = await rzp<{ items: { id: string; status: string }[] }>(keys, `payments/qr_codes/${qrId}/payments`).catch(() => ({ items: [] }));
+  return { amount: q.payments_amount_received / 100, paymentId: p.items.find((x) => x.status === "captured")?.id ?? p.items[0]?.id ?? null };
+}
+
+export async function closeQr(env: Env, qrId: string) {
+  if (env.RAZORPAY_MOCK === "1") return;
+  await rzp(await razorpayKeys(env), `payments/qr_codes/${qrId}/close`, {}).catch(() => {});
+}
