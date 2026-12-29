@@ -99,6 +99,11 @@ export default function BillSheet({ visit, onClose, onDone }: { visit: Visit; on
         <Skeleton className="h-60" />
       ) : (
         <div className="space-y-5">
+          {(visit.rx_drafts ?? 0) > 0 && (
+            <p className="rounded-2xl bg-amber-soft px-4 py-3 text-sm text-amber">
+              The doctor has not signed the prescription yet. Ask them to sign before the patient leaves, so it reaches the patient on WhatsApp.
+            </p>
+          )}
           <div>
             <p className="label">Bill</p>
             <ul className="space-y-2">

@@ -7,6 +7,7 @@ import { newId } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, nextPatientUid, tokenLabel, type AppointmentView } from "../services/booking";
+import { VISIT_DOCTOR_SQL, accessFor, assertPatientAccess } from "../services/doctors";
 import { scheduleVisitFollowups } from "../services/notifications";
 
 export const patientRoutes = new Hono<AppEnv>();
@@ -24,23 +25,34 @@ const ALLOWED_TYPES: Record<string, string> = {
 patientRoutes.get("/", requirePermission("patients.view"), async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   const db = c.env.DB;
+  const access = await accessFor(c);
+  const me = c.get("user");
+  // Doctors limited to their own patients only find patients sent to them.
+  const own =
+    access.scope === "assigned"
+      ? ` AND id IN (SELECT a.patient_id FROM appointments a JOIN services s ON s.id = a.service_id WHERE ${VISIT_DOCTOR_SQL} = ? UNION SELECT patient_id FROM tasks WHERE kind = 'consult' AND assigned_to = ?)`
+      : "";
+  const ownBinds = access.scope === "assigned" ? [me.id, me.id] : [];
+  const hidePhone = access.hide.includes("contact");
+  const strip = (rows: Record<string, unknown>[]) => (hidePhone ? rows.map((r) => ({ ...r, phone: null })) : rows);
   if (!q) {
     const { results } = await db
-      .prepare("SELECT id, uid, name, phone, age, gender, updated_at FROM patients WHERE archived = 0 ORDER BY updated_at DESC LIMIT 30")
+      .prepare(`SELECT id, uid, name, phone, age, gender, updated_at FROM patients WHERE archived = 0${own} ORDER BY updated_at DESC LIMIT 30`)
+      .bind(...ownBinds)
       .all();
-    return c.json({ patients: results });
+    return c.json({ patients: strip(results) });
   }
   const digits = q.replace(/\D/g, "");
   const like = `%${q.replace(/[%_]/g, "")}%`;
   const { results } = await db
     .prepare(
       `SELECT id, uid, name, phone, age, gender, updated_at FROM patients
-       WHERE archived = 0 AND (uid = upper(?) OR name LIKE ? ${digits.length >= 4 ? "OR phone LIKE ?" : ""})
+       WHERE archived = 0${own} AND (uid = upper(?) OR name LIKE ? ${digits.length >= 4 && !hidePhone ? "OR phone LIKE ?" : ""})
        ORDER BY updated_at DESC LIMIT 30`,
     )
-    .bind(...(digits.length >= 4 ? [q, like, `%${digits}%`] : [q, like]))
+    .bind(...ownBinds, ...(digits.length >= 4 && !hidePhone ? [q, like, `%${digits}%`] : [q, like]))
     .all();
-  return c.json({ patients: results });
+  return c.json({ patients: strip(results) });
 });
 
 const patientSchema = z.object({
@@ -79,6 +91,8 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
   const id = c.req.param("id");
   const patient = await db.prepare("SELECT * FROM patients WHERE id = ? OR uid = upper(?)").bind(id, id).first<any>();
   if (!patient) throw new ApiError(404, "Patient not found");
+  const access = await assertPatientAccess(c, patient.id);
+  const me = c.get("user");
   const [visits, vitals, attachments, appts, tasks, bills, rxs] = await Promise.all([
     db.prepare("SELECT * FROM visits WHERE patient_id = ? ORDER BY date DESC, created_at DESC LIMIT 100").bind(patient.id).all(),
     db.prepare("SELECT * FROM vitals WHERE patient_id = ? ORDER BY recorded_at DESC LIMIT 100").bind(patient.id).all(),
@@ -95,18 +109,29 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
       .bind(patient.id)
       .all(),
     db.prepare("SELECT id, number, appointment_id, date, total, cash, upi, card, online, discount, cancelled, created_at FROM bills WHERE patient_id = ? ORDER BY created_at DESC LIMIT 100").bind(patient.id).all(),
-    db.prepare("SELECT id, number, appointment_id, status, data, signed_at, updated_at FROM prescriptions WHERE patient_id = ? AND status = 'final' ORDER BY signed_at DESC LIMIT 100").bind(patient.id).all<{ data: string }>(),
+    db
+      .prepare("SELECT r.id, r.number, r.appointment_id, r.doctor_id, u.name AS doctor_name, r.status, r.data, r.signed_at, r.updated_at FROM prescriptions r JOIN users u ON u.id = r.doctor_id WHERE r.patient_id = ? AND r.status = 'final' ORDER BY r.signed_at DESC LIMIT 100")
+      .bind(patient.id)
+      .all<{ data: string; doctor_id: string; appointment_id: string }>(),
   ]);
+  // Sections the admin hid from this doctor. Their own work always stays visible.
+  const hide = new Set(access.hide);
+  const appointmentsOut = appts.results.map(({ manage_token: _s, ...a }) => ({ ...a, token: tokenLabel(a) }));
+  const mineAppt = new Set(appts.results.filter((a) => a.doctor_id === me.id).map((a) => a.id));
+  const tasksOut = (tasks.results as { id: string; appointment_id: string; kind: string; amount: number | null }[])
+    .filter((t) => !hide.has("tests") || t.kind !== "test" || mineAppt.has(t.appointment_id))
+    .map((t) => (hide.has("billing") ? { ...t, amount: null } : t));
   return c.json({
-    patient,
-    visits: visits.results,
-    vitals: vitals.results,
-    attachments: attachments.results,
-    appointments: appts.results.map(({ manage_token: _s, ...a }) => ({ ...a, token: tokenLabel(a) })),
-    tasks: tasks.results,
-    bills: bills.results,
-    prescriptions: rxs.results.map((r) => ({ ...r, data: JSON.parse(r.data) })),
+    patient: hide.has("contact") ? { ...patient, phone: null, address: null } : patient,
+    visits: hide.has("history") ? (visits.results as { appointment_id: string | null }[]).filter((v) => v.appointment_id && mineAppt.has(v.appointment_id)) : visits.results,
+    vitals: hide.has("vitals") ? [] : vitals.results,
+    attachments: hide.has("reports") ? [] : attachments.results,
+    appointments: appointmentsOut,
+    tasks: tasksOut,
+    bills: hide.has("billing") ? [] : bills.results,
+    prescriptions: rxs.results.filter((r) => !hide.has("history") || r.doctor_id === me.id).map((r) => ({ ...r, data: JSON.parse(r.data) })),
     canEditClinical: can(c, "records.clinical"),
+    hidden: [...hide],
   });
 });
 
@@ -297,6 +322,8 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
 });
 
 patientRoutes.get("/:id/attachments/:attId/file", requirePermission("patients.view"), async (c) => {
+  const access = await assertPatientAccess(c, c.req.param("id"));
+  if (access.hide.includes("reports")) throw new ApiError(403, "Reports are hidden for your account");
   const row = await c.env.DB.prepare("SELECT r2_key, content_type FROM attachments WHERE id = ? AND patient_id = ?")
     .bind(c.req.param("attId"), c.req.param("id"))
     .first<{ r2_key: string; content_type: string }>();

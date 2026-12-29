@@ -11,6 +11,7 @@ const COPY = {
 export default function RxPatient({ lang }: { lang: Lang }) {
   const c = COPY[lang];
   const [rx, setRx] = useState<RxDoc | null>(null);
+  const [others, setOthers] = useState<RxDoc[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
     const p = new URLSearchParams(location.search);
@@ -19,8 +20,9 @@ export default function RxPatient({ lang }: { lang: Lang }) {
     if (!id || !t) return setError(true);
     fetch(`/api/public/prescriptions/${encodeURIComponent(id)}?t=${encodeURIComponent(t)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((d: { rx: RxDoc }) => {
+      .then((d: { rx: RxDoc; others?: RxDoc[] }) => {
         setRx(d.rx);
+        setOthers(d.others ?? []);
         document.title = `${d.rx.number ?? "Prescription"} · ${d.rx.patient.name}`;
       })
       .catch(() => setError(true));
@@ -39,8 +41,16 @@ export default function RxPatient({ lang }: { lang: Lang }) {
           <p className="mt-1 text-xs text-faint">{c.tip}</p>
         </div>
       </div>
-      <div className="rx-print -mx-2 sm:mx-0">
-        <RxPaper doc={rx} />
+      {/* Every doctor seen at this visit; each prints on its own A4 page. */}
+      <div className="rx-print -mx-2 space-y-8 sm:mx-0 print:space-y-0">
+        {[...others, rx]
+          .sort((a, b) => String(a.signedAt).localeCompare(String(b.signedAt)))
+          .map((d, i) => (
+            <div key={d.id} style={i ? { breakBefore: "page" } : undefined}>
+              {others.length > 0 && <p className="no-print mb-2 text-sm font-semibold text-muted">{d.doctorName}</p>}
+              <RxPaper doc={d} />
+            </div>
+          ))}
       </div>
     </div>
   );

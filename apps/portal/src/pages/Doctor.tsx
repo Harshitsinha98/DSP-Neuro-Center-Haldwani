@@ -8,6 +8,7 @@ import { RxEditor, useRxEditor } from "../components/RxEditor";
 import Timeline from "../components/Timeline";
 import { Empty, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, post, type Appointment } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
 import { TASK_TONE, since, type Task, type Visit } from "../lib/workflow";
 
@@ -105,12 +106,21 @@ function CallAssistant({ attendingId }: { attendingId?: string }) {
 export default function Doctor() {
   const toast = useToast();
   const today = istNow().date;
-  const board = useAsync(() => get<{ visits: Visit[] }>(`/board?date=${today}`), [today]);
+  const { user, can } = useAuth();
+  const [allDoctors, setAllDoctors] = useState(false);
+  const board = useAsync(() => get<{ visits: Visit[] }>(`/board?date=${today}${allDoctors ? "" : "&mine=1"}`), [today, allDoctors]);
   useOnLive(() => board.reload());
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const visits = board.data?.visits ?? [];
-  const attending = visits.find((v) => v.stage === "with_doctor");
-  const current = (previewId && visits.find((v) => v.id === previewId)) || attending || null;
+  const all = board.data?.visits ?? [];
+  const consultOf = (v: Visit) => v.tasks.find((t) => t.kind === "consult" && t.assigned_to === user?.id && ["pending", "in_progress"].includes(t.status));
+  // Patients another doctor referred to me, and my own patients (or everyone's, when "All doctors" is on).
+  const referred = all.filter((v) => consultOf(v));
+  const visits = all.filter((v) => allDoctors || v.doctor_id === user?.id || (!v.doctor_id && !consultOf(v)));
+  const withMe = referred.find((v) => consultOf(v)?.status === "in_progress");
+  const attending = visits.find((v) => v.stage === "with_doctor" && (v.doctor_id === user?.id || !v.doctor_id)) ?? withMe;
+  // Nobody in the cabin: open the first patient referred to me so the file can be read before calling them in.
+  const current = (previewId && all.find((v) => v.id === previewId)) || attending || referred[0] || null;
+  const unsigned = all.filter((v) => (v.rx_drafts ?? 0) > 0 && v.doctor_id === user?.id);
   const queue = {
     ready: visits.filter((v) => v.stage === "ready" || v.stage === "review"),
     preparing: visits.filter((v) => ["arrived", "vitals", "vitals_done"].includes(v.stage ?? "") || (!v.stage && v.status === "arrived")),
@@ -144,6 +154,15 @@ export default function Doctor() {
         <div>
           <p className="text-sm text-muted">{formatDateLong(today, "en")}</p>
           <h1 className="display text-[2.4rem]">Doctor console</h1>
+          {(user?.role === "admin" || can("frontdesk.manage")) && (
+            <div className="mt-2 inline-flex rounded-full bg-paper-2 p-1 text-sm font-semibold">
+              {([false, true] as const).map((v) => (
+                <button key={String(v)} type="button" onClick={() => setAllDoctors(v)} className={`rounded-full px-3 py-1 ${allDoctors === v ? "bg-card shadow-sm" : "text-muted"}`}>
+                  {v ? "All doctors" : "My patients"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <CallAssistant attendingId={attending?.id} />
       </div>
@@ -165,10 +184,26 @@ export default function Doctor() {
               ))}
             </div>
           </div>
+          {unsigned.length > 0 && (
+            <div className="rounded-2xl bg-amber-soft p-3 text-sm text-amber">
+              <b>{unsigned.length} unsigned prescription{unsigned.length > 1 ? "s" : ""}</b> · {unsigned.map((v) => v.patient_name).join(", ")}. WhatsApp waits until you sign.
+            </div>
+          )}
+          {referred.length > 0 && (
+            <section>
+              <p className="mb-1.5 px-3 text-xs font-semibold text-ember">Referred to you</p>
+              <ul className="space-y-0.5">
+                {referred.map((v) => {
+                  const k = consultOf(v)!;
+                  return <QueueItem key={v.id} v={v} hint={`${k.status === "in_progress" ? "With you" : "Waiting"} · from ${v.doctor_name ?? "doctor"}${k.instructions ? ` · ${k.instructions}` : ""}`} />;
+                })}
+              </ul>
+            </section>
+          )}
           {[
             ["Waiting for you", queue.ready, (v: Visit) => (v.stage === "review" ? "Back with reports" : `Ready ${since(v.stage_at)}`)],
             ["Being prepared", queue.preparing, (v: Visit) => (v.stage ? STAGE_LABELS[v.stage].en : "Arrived")],
-            ["In tests / pharmacy", queue.tests, (v: Visit) => v.tasks.filter((t) => t.kind !== "note" && t.kind !== "vitals").map((t) => `${DEPARTMENTS[t.department].en}${t.status === "done" ? " (done)" : ""}`).join(", ")],
+            ["In tests / pharmacy", queue.tests, (v: Visit) => v.tasks.filter((t) => t.kind !== "note" && t.kind !== "vitals").map((t) => `${t.kind === "consult" ? t.title : DEPARTMENTS[t.department].en}${t.status === "done" ? " (done)" : ""}`).join(", ")],
             ["Expected", queue.expected, (v: Visit) => formatTime12(v.slot_start)],
           ].map(([title, list, hint]) =>
             (list as Visit[]).length ? (
@@ -189,7 +224,7 @@ export default function Doctor() {
           {!board.data ? (
             <Skeleton className="h-[32rem]" />
           ) : current ? (
-            <Attending key={current.id} visit={current} preview={current.id !== attending?.id} onChanged={() => { setPreviewId(null); board.reload(); }} toast={toast} />
+            <Attending key={current.id} visit={current} consult={consultOf(current) ?? null} preview={current.id !== attending?.id && consultOf(current)?.status !== "in_progress"} onChanged={() => { setPreviewId(null); board.reload(); }} toast={toast} />
           ) : (
             <div className="card flex flex-col items-center px-6 py-20 text-center">
               <span className="grid size-16 place-items-center rounded-full bg-paper-2 text-muted">
@@ -210,7 +245,13 @@ export default function Doctor() {
   );
 }
 
-function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview: boolean; onChanged: () => void; toast: ReturnType<typeof useToast> }) {
+function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit; consult: Task | null; preview: boolean; onChanged: () => void; toast: ReturnType<typeof useToast> }) {
+  const { user } = useAuth();
+  const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string; feeMode: string; fee: number | null }[] }>("/doctors"), []);
+  const [refer, setRefer] = useState<Record<string, string>>({});
+  const [waive, setWaive] = useState(false);
+  const otherDoctors = (doctors.data?.doctors ?? []).filter((d) => d.id !== user?.id);
+  const myFee = (doctors.data?.doctors ?? []).find((d) => d.id === user?.id);
   const prof = useAsync(() => get<Profile>(`/patients/${visit.patient_id}`), [visit.patient_id, visit.updated_at]);
   const [viewer, setViewer] = useState<Attachment | null>(null);
   const [orders, setOrders] = useState<Partial<Record<Department, string>>>({});
@@ -259,14 +300,18 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
     try {
       if (ed.needsSign) await ed.sign();
       else if (ed.save === "dirty") await ed.flush();
-      const r = await post<{ next: string }>(`/visits/${visit.id}/finish`, {
-        orders: Object.entries(orders).map(([department, instructions]) => ({ department, instructions: instructions || undefined })),
-        noteForReception: note || undefined,
-        diagnosis: rx?.diagnosis || undefined,
-        followupDate: rx?.followupDate ?? null,
-        returnToDoctor: returnToMe,
-      });
-      toast(r.next === "tests" ? "Sent to the departments" : r.next === "pharmacy" ? "Sent to the pharmacy" : "Consultation finished");
+      const orderList = Object.entries(orders).map(([department, instructions]) => ({ department, instructions: instructions || undefined }));
+      const r = consult
+        ? await post<{ next: string; fee: number | null }>(`/consults/${consult.id}/finish`, { orders: orderList, noteForReception: note || undefined, returnToReferrer: returnToMe, waiveFee: waive })
+        : await post<{ next: string; fee?: number | null }>(`/visits/${visit.id}/finish`, {
+            orders: orderList,
+            noteForReception: note || undefined,
+            diagnosis: rx?.diagnosis || undefined,
+            followupDate: rx?.followupDate ?? null,
+            returnToDoctor: returnToMe,
+            consults: Object.entries(refer).map(([doctorId, n]) => ({ doctorId, note: n || undefined })),
+          });
+      toast(r.next === "tests" ? "Sent on" : r.next === "pharmacy" ? "Sent to the pharmacy" : "Consultation finished");
       onChanged();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
@@ -285,7 +330,13 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="flex flex-wrap items-center gap-2 text-sm text-paper/60">
-              {preview ? <span className="chip bg-white/10 text-paper">Preview · {visit.stage ? STAGE_LABELS[visit.stage].en : "not arrived"}</span> : <span className="chip bg-ember text-white">Now attending</span>}
+              {consult ? (
+                <span className="chip bg-sky text-white">Referred by {visit.doctor_name ?? "doctor"}{consult.status === "pending" ? " · waiting" : ""}</span>
+              ) : preview ? (
+                <span className="chip bg-white/10 text-paper">Preview · {visit.stage ? STAGE_LABELS[visit.stage].en : "not arrived"}</span>
+              ) : (
+                <span className="chip bg-ember text-white">Now attending</span>
+              )}
               <span className="num">{visit.token}</span>·<span className="num">{p.patient.uid}</span>
             </p>
             <h2 className="display mt-3 text-[2.6rem] leading-none">{p.patient.name}</h2>
@@ -303,6 +354,11 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
             {visit.stage === "review" && <p className="chip mt-2 bg-amber text-white">Back with test results</p>}
           </div>
         </div>
+        {consult?.instructions && (
+          <p className="relative mt-4 rounded-2xl bg-sky/25 p-3.5 text-sm">
+            <b>Note from {visit.doctor_name}:</b> {consult.instructions}
+          </p>
+        )}
         {(visit.complaint || p.patient.notes) && (
           <div className="relative mt-5 grid gap-3 sm:grid-cols-2">
             {visit.complaint && (
@@ -433,7 +489,31 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
 
         {/* Orders */}
         <aside className="2xl:sticky 2xl:top-6 2xl:self-start">
-          {preview ? (
+          {consult?.status === "pending" ? (
+            <div className="card p-5">
+              <h3 className="display text-2xl">Referred to you</h3>
+              <p className="mt-1 text-sm text-muted">Read the file and the referring doctor's prescription. Call the patient in when ready; reception is buzzed to send them.</p>
+              <button
+                type="button"
+                className="btn btn-ember mt-4 h-12 w-full"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await post(`/consults/${consult.id}/start`);
+                    toast("Reception is sending the patient");
+                    onChanged();
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : String(e), "error");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Call patient in
+              </button>
+            </div>
+          ) : preview ? (
             <div className="card p-5 text-sm text-muted">
               <User size={20} className="mb-2" />
               This patient is not in your cabin yet. Orders open once reception sends them in.
@@ -483,11 +563,50 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
                   </motion.label>
                 ))}
               </AnimatePresence>
-              {Object.keys(orders).some((d) => d !== "pharmacy") && (
-                <div className="mt-3 rounded-2xl bg-paper-2 px-3">
-                  <Toggle checked={returnToMe} onChange={setReturnToMe} label="Send back to me with the reports" />
+              {!consult && otherDoctors.length > 0 && (
+                <div className="mt-4">
+                  <span className="label">Refer to another doctor</span>
+                  <div className="grid gap-2">
+                    {otherDoctors.map((d) => {
+                      const on = d.id in refer;
+                      return (
+                        <div key={d.id}>
+                          <button
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => {
+                              const next = { ...refer };
+                              if (on) delete next[d.id];
+                              else next[d.id] = "";
+                              setRefer(next);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2.5 text-left text-sm ring-1 transition ${on ? "bg-ink text-paper ring-ink" : "bg-card ring-rule hover:ring-ink"}`}
+                          >
+                            <span>
+                              <span className="block font-semibold">{d.name}</span>
+                              <span className={`block text-xs ${on ? "text-paper/60" : "text-muted"}`}>
+                                {d.speciality || "Doctor"} · {d.feeMode === "extra" && d.fee ? `₹${d.fee} added to bill` : "no extra fee"}
+                              </span>
+                            </span>
+                            <Stethoscope size={18} className={on ? "text-ember" : "text-muted"} />
+                          </button>
+                          {on && <input className="input mt-1.5" placeholder={`Note for ${d.name}, e.g. IFT + core exercises`} value={refer[d.id]} onChange={(e) => setRefer({ ...refer, [d.id]: e.target.value })} />}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
+              {(Object.keys(orders).some((d) => d !== "pharmacy") || Object.keys(refer).length > 0 || consult) && (
+                <div className="mt-3 rounded-2xl bg-paper-2 px-3">
+                  <Toggle checked={returnToMe} onChange={setReturnToMe} label={consult ? `Send back to ${visit.doctor_name ?? "the referring doctor"} afterwards` : "Send back to me afterwards"} />
+                </div>
+              )}
+              {consult && myFee?.feeMode === "extra" && myFee.fee ? (
+                <div className="mt-2 rounded-2xl bg-paper-2 px-3">
+                  <Toggle checked={!waive} onChange={(v) => setWaive(!v)} label={`Charge my fee ₹${myFee.fee}`} hint="Added to the patient's bill at checkout" />
+                </div>
+              ) : null}
 
               <label className="mt-4 block">
                 <span className="label flex items-center gap-1.5">
@@ -502,7 +621,7 @@ function Attending({ visit, preview, onChanged, toast }: { visit: Visit; preview
               {rx?.followupDate && <p className="mt-2 text-xs text-faint">Follow-up {formatDateLong(rx.followupDate, "en")}. WhatsApp reminder goes a day before.</p>}
 
               <button type="button" disabled={busy} onClick={finish} className="btn btn-ember mt-5 h-14 w-full text-base">
-                {busy ? "Saving…" : Object.keys(orders).length ? `Finish & send to ${Object.keys(orders).length} department${Object.keys(orders).length > 1 ? "s" : ""}` : "Finish consultation"}
+                {busy ? "Saving…" : Object.keys(orders).length + Object.keys(refer).length ? `Finish & send to ${Object.keys(orders).length + Object.keys(refer).length} place${Object.keys(orders).length + Object.keys(refer).length > 1 ? "s" : ""}` : "Finish consultation"}
               </button>
             </div>
           )}

@@ -268,5 +268,88 @@ check("department tasks do not go to doctor/admin", docTasks.tasks.length === 0,
 const rep = (await admin.call("GET", "/reports/summary")).data;
 check("reports include department charges", rep.charges?.some((c) => c.department === "pharmacy" && c.total === 640), rep.charges);
 
+// ─── Second doctor: referral, own prescription, fee, record access, WhatsApp timing ──
+{
+  const { execFileSync } = await import("node:child_process");
+  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", q], { encoding: "utf8" }))[0].results;
+  const mkDoc = await admin.call("POST", "/staff", {
+    name: "Dr Physio Sharma", username: "dr.physio", role: "doctor",
+    doctor: { specialityEn: "Physiotherapy", degreesEn: "BPT, MPT", regNo: "UKPC 123", feeMode: "extra", fee: 300, recordAccess: { scope: "assigned", hide: ["billing", "contact"] } },
+  });
+  check("admin creates a second doctor", mkDoc.status === 201, mkDoc.data);
+  const physio = session();
+  await physio.login("dr.physio", mkDoc.data.temporaryPassword);
+  const physioId = mkDoc.data.id;
+  const me = (await physio.call("GET", "/auth/me")).data.user;
+  check("visiting doctor gets limited rights", me.permissions.includes("records.clinical") && !me.permissions.includes("settings.manage") && !me.permissions.includes("staff.manage"), me.permissions);
+  r = await physio.call("PUT", "/settings/display", { showFees: true });
+  check("visiting doctor cannot open settings", r.status === 403);
+  const docs = (await desk.call("GET", "/doctors")).data.doctors;
+  check("doctor list has both doctors", docs.length >= 2 && docs[0].isPrimary && docs.some((d) => d.id === physioId && d.fee === 300), docs);
+
+  // New patient through to the primary doctor.
+  const p3 = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "Refer Patient", phone: "9811122255", age: 40 }, source: "phone", overbook: true })).data.appointment;
+  sql(`UPDATE patients SET whatsapp_opt_in = 1 WHERE id = '${p3.patient_id}'`);
+  await desk.call("POST", `/visits/${p3.id}/arrive`);
+  await admin.call("POST", `/patients/${p3.patient_id}/vitals`, { pulse: 72 });
+  await desk.call("POST", `/visits/${p3.id}/verify`);
+  await desk.call("POST", `/visits/${p3.id}/send-to-doctor`);
+  r = await physio.call("GET", `/patients/${p3.patient_id}`);
+  check("restricted doctor cannot open a patient not sent to them", r.status === 403, r.data);
+  let pb = (await physio.call("GET", `/board?date=${today}`)).data.visits;
+  check("visiting doctor's board is empty before referral", pb.length === 0, pb.map((v) => v.patient_name));
+
+  await admin.call("PUT", `/visits/${p3.id}/prescription`, { diagnosis: "Lumbar spondylosis", medicines: [{ name: "Tab. Etoricoxib 90 mg", dose: "1-0-0", timing: "After food", duration: "7 days" }] });
+  r = await admin.call("POST", `/visits/${p3.id}/prescription/sign`, { whatsapp: "auto" });
+  check("primary doctor signs; WhatsApp waits while patient is in the cabin", r.status === 200 && r.data.whatsapp === "waiting", r.data);
+  r = await admin.call("POST", `/visits/${p3.id}/finish`, { orders: [{ department: "pharmacy" }], consults: [{ doctorId: physioId, note: "IFT + core exercises" }] });
+  check("primary doctor refers to physio", r.status === 200 && r.data.next === "tests" && r.data.whatsapp === null, r.data);
+
+  pb = (await physio.call("GET", `/board?date=${today}`)).data.visits;
+  const ref = pb.find((v) => v.id === p3.id)?.tasks.find((t) => t.kind === "consult");
+  check("referral reaches the physio doctor's queue", ref && ref.assigned_to === physioId && ref.instructions === "IFT + core exercises", pb);
+  const pt = (await pharm.call("GET", "/tasks/mine")).data.tasks.find((t) => t.appointment_id === p3.id);
+  check("pharmacy waits until the referral is done", !pt, pt);
+  const prof3 = (await physio.call("GET", `/patients/${p3.patient_id}`)).data;
+  check("hidden sections are hidden (contact, billing)", prof3.patient.phone === null && prof3.bills.length === 0 && prof3.hidden.includes("contact"), prof3.patient);
+  check("referred doctor sees the referring doctor's prescription", prof3.prescriptions.length === 1, prof3.prescriptions);
+  r = await physio.call("POST", `/consults/${ref.id}/start`);
+  check("physio calls the patient in (reception buzzed)", r.status === 200, r.data);
+  const live = (await desk.call("GET", "/live")).data;
+  check("reception gets 'send patient to Dr Physio' buzz", live.buzzes.some((b) => b.message.includes("Dr Physio Sharma")), live.buzzes);
+  const pad = (await physio.call("GET", `/visits/${p3.id}/prescription`)).data;
+  check("physio gets their own pad with their letterhead", pad.rx.status === "new" && pad.rx.pad.doctorNameEn === "Dr Physio Sharma" && pad.rx.pad.regNo === "UKPC 123" && pad.sameVisit.length === 1, pad.rx.pad);
+  await physio.call("PUT", `/visits/${p3.id}/prescription`, { advice: "IFT 10 sessions, core strengthening", medicines: [] });
+  r = await physio.call("POST", `/visits/${p3.id}/prescription/sign`, { whatsapp: "auto" });
+  check("physio signs own prescription (separate number)", r.status === 200 && /^RX\/\d\d-\d\d\/0003$/.test(r.data.number), r.data);
+  r = await physio.call("POST", `/consults/${ref.id}/finish`, {});
+  check("physio finishes; fee 300 added; WhatsApp goes once all doctors are done", r.status === 200 && r.data.fee === 300 && r.data.next === "pharmacy" && r.data.whatsapp, r.data);
+  const n = sql(`SELECT status, last_error FROM notifications WHERE kind = 'prescription_ready' AND appointment_id = '${p3.id}'`);
+  check("one WhatsApp row for the visit", n.length === 1, n);
+  const sent = sql(`SELECT COUNT(*) AS n FROM prescriptions WHERE appointment_id = '${p3.id}' AND wa_sent_version = version`)[0].n;
+  check("both prescriptions marked as sent", sent === 2, sent);
+  const pt2 = (await pharm.call("GET", "/tasks/mine")).data.tasks.find((t) => t.appointment_id === p3.id);
+  check("pharmacy sees both prescriptions", pt2 && pt2.rx_ids.split(",").length === 2, pt2);
+  await pharm.call("POST", `/tasks/${pt2.id}/start`);
+  await pharm.call("POST", `/tasks/${pt2.id}/done`, { amount: 120 });
+  const d3 = (await desk.call("GET", `/visits/${p3.id}/bill-draft`)).data;
+  check("bill has OPD + Dr Physio fee + medicines", d3.items.some((i) => i.label.includes("Dr Physio Sharma") && i.amount === 300) && d3.items.some((i) => i.amount === 120), d3.items);
+
+  // Editing after sending sends the updated link again.
+  await physio.call("PUT", `/visits/${p3.id}/prescription`, { advice: "IFT 12 sessions", medicines: [] });
+  const st = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((v) => v.id === p3.id);
+  check("desk sees the unsigned edit", st.rx_drafts === 1, st);
+  r = await physio.call("POST", `/visits/${p3.id}/prescription/sign`, { whatsapp: "auto" });
+  check("re-signed after sending goes out again", r.status === 200 && r.data.whatsapp && r.data.whatsapp !== "waiting" && r.data.number.endsWith("0003"), r.data);
+  const share = (await desk.call("GET", `/visits/${p3.id}/prescriptions/share`)).data;
+  check("manual WhatsApp share link for reception", share.waUrl?.startsWith("https://wa.me/91"), share);
+  const tok = sql(`SELECT id, share_token FROM prescriptions WHERE appointment_id = '${p3.id}' ORDER BY signed_at DESC LIMIT 1`)[0];
+  const pub = await (await fetch(`${B}/public/prescriptions/${tok.id}?t=${tok.share_token}`)).json();
+  check("patient link shows both doctors' prescriptions", pub.others?.length === 1, pub.others?.length);
+  // Physio is restricted to assigned patients: the first flow patient stays hidden.
+  r = await physio.call("GET", `/patients/${patientId}`);
+  check("other patients stay hidden from the restricted doctor", r.status === 403);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

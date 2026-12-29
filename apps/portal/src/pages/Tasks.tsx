@@ -11,9 +11,9 @@ import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
 import { since, type Task } from "../lib/workflow";
 
-type MyTask = Task & { patient_name: string; patient_uid: string; patient_age: number | null; patient_gender: string | null; token: string; complaint: string | null; rx_id: string | null };
+type MyTask = Task & { patient_name: string; patient_uid: string; patient_age: number | null; patient_gender: string | null; token: string; complaint: string | null; rx_id: string | null; rx_ids: string | null };
 
-const ICON = { vitals: Heartbeat, test: Flask, pharmacy: Pill, note: CheckCircle } as const;
+const ICON = { vitals: Heartbeat, test: Flask, pharmacy: Pill, note: CheckCircle, consult: CheckCircle } as const;
 
 export default function Tasks() {
   const { user } = useAuth();
@@ -145,7 +145,7 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                 </>
               )}
 
-              {t.kind === "test" && t.rx_id && <RxAttached rxId={t.rx_id} department={t.department} />}
+              {t.kind === "test" && (t.rx_ids ?? "").split(",").filter(Boolean).map((id) => <RxAttached key={id} rxId={id} department={t.department} />)}
 
               {t.kind === "test" && t.status === "in_progress" && (
                 <div>
@@ -163,8 +163,8 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
 
               {t.kind === "pharmacy" && (
                 <>
-                  {t.rx_id ? (
-                    <RxAttached rxId={t.rx_id} department="pharmacy" />
+                  {t.rx_ids ? (
+                    (t.rx_ids ?? "").split(",").map((id) => <RxAttached key={id} rxId={id} department="pharmacy" />)
                   ) : (
                     <div>
                       <p className="label">Prescription</p>

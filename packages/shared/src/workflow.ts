@@ -31,6 +31,7 @@ export const DEPARTMENTS = {
   daycare: { en: "Day-care / Injection", hi: "डे-केयर" },
   pharmacy: { en: "Pharmacy", hi: "फ़ार्मेसी" },
   reception: { en: "Reception", hi: "रिसेप्शन" },
+  consult: { en: "Doctor consult", hi: "डॉक्टर परामर्श" },
 } as const;
 export type Department = keyof typeof DEPARTMENTS;
 export const DEPARTMENT_KEYS = Object.keys(DEPARTMENTS) as Department[];

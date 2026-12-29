@@ -49,7 +49,8 @@ export function useRxEditor(visitId: string) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const latest = useRef<RxData | null>(null);
   const inflight = useRef<Promise<unknown> | null>(null);
-  const [sendWhatsApp, setSendWhatsApp] = useState(true);
+  const [waMode, setWaMode] = useState<"auto" | "now" | "off">("auto");
+  const sendWhatsApp = waMode !== "off";
   const [printAtReception, setPrintAtReception] = useState(true);
 
   const load = useCallback(async () => {
@@ -115,18 +116,18 @@ export function useRxEditor(visitId: string) {
   const sign = useCallback(
     async () => {
       if (save === "dirty" || save === "saving" || status === "new") await flush();
-      const r = await post<{ id: string; number: string; whatsapp: string | null }>(`/visits/${visitId}/prescription/sign`, { sendWhatsApp, printAtReception });
+      const r = await post<{ id: string; number: string; whatsapp: string | null }>(`/visits/${visitId}/prescription/sign`, { whatsapp: waMode, printAtReception });
       setStatus("final");
       setNumber(r.number);
       setRxId(r.id);
       setSave("saved");
       return r;
     },
-    [flush, save, status, visitId, sendWhatsApp, printAtReception],
+    [flush, save, status, visitId, waMode, printAtReception],
   );
 
   const doc: RxDoc | null = loaded && data ? { ...loaded.rx, data, status, number, id: rxId } : null;
-  return { loaded, doc, data, update, status, number, rxId, save, error, sign, flush, isEmpty, needsSign, reload: load, sendWhatsApp, setSendWhatsApp, printAtReception, setPrintAtReception };
+  return { loaded, doc, data, update, status, number, rxId, save, error, sign, flush, isEmpty, needsSign, reload: load, sendWhatsApp, waMode, setWaMode, printAtReception, setPrintAtReception };
 }
 export type RxEditorState = ReturnType<typeof useRxEditor>;
 
@@ -394,7 +395,7 @@ function EditBody({ ed }: { ed: RxEditorState }) {
 const SAVE_TEXT = { idle: "", dirty: "Typing…", saving: "Saving…", saved: "Saved", error: "Not saved, retrying on next change" } as const;
 
 export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?: () => void; toast: (t: string, tone?: "ok" | "error" | "info") => void }) {
-  const { sendWhatsApp: sendWa, setSendWhatsApp: setSendWa, printAtReception: print, setPrintAtReception: setPrint } = ed;
+  const { sendWhatsApp: sendWa, waMode, setWaMode, printAtReception: print, setPrintAtReception: setPrint } = ed;
   const [busy, setBusy] = useState(false);
   if (ed.error) return <p className="card p-5 text-sm text-ember-deep">{ed.error}</p>;
   if (!ed.doc) return <div className="mx-auto aspect-[210/297] w-full max-w-[210mm] animate-pulse rounded bg-white/70" />;
@@ -404,7 +405,8 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
     setBusy(true);
     try {
       const r = await ed.sign();
-      toast(`Signed ${r.number}${print ? " · printing at reception" : ""}${sendWa ? (r.whatsapp === "sending" ? " · sent on WhatsApp" : ` · WhatsApp: ${r.whatsapp}`) : ""}`, r.whatsapp && r.whatsapp !== "sending" && sendWa ? "info" : "ok");
+      const wa = !sendWa ? "" : r.whatsapp === "sending" ? " · sent on WhatsApp" : r.whatsapp === "waiting" || !r.whatsapp ? " · WhatsApp goes when the visit is over" : ` · WhatsApp: ${r.whatsapp}`;
+      toast(`Signed ${r.number}${print ? " · printing at reception" : ""}${wa}`, r.whatsapp && !["sending", "waiting"].includes(r.whatsapp) && sendWa ? "info" : "ok");
       onSigned?.();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
@@ -453,7 +455,14 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
 
       <div className="no-print card mt-4 flex flex-wrap items-center justify-between gap-4 p-4">
         <div className="flex flex-wrap gap-x-6">
-          <Toggle checked={sendWa} onChange={setSendWa} label="Send to patient on WhatsApp" />
+          <label className="flex items-center gap-3 py-2">
+            <span className="font-medium">WhatsApp</span>
+            <select className="input !min-h-10 !w-auto !py-1.5 text-sm" value={waMode} onChange={(e) => setWaMode(e.target.value as "auto" | "now" | "off")} aria-label="When to send on WhatsApp">
+              <option value="auto">When the visit is over (auto)</option>
+              <option value="now">Send now</option>
+              <option value="off">Don't send</option>
+            </select>
+          </label>
           <Toggle checked={print} onChange={setPrint} label="Print at reception" />
         </div>
         <button type="button" className="btn btn-primary h-12 px-6" disabled={busy || ed.isEmpty || !ed.needsSign} onClick={sign}>

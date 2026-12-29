@@ -12,7 +12,8 @@ import { newId, randomToken } from "../lib/crypto";
 import { auditStmt, getSettings, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { getAppointment, tokenLabel, type AppointmentView } from "../services/booking";
-import { notifyPrescription } from "../services/notifications";
+import { assertPatientAccess, getProfile, padFor } from "../services/doctors";
+import { maybeSendPrescriptions, rxSendState, sendVisitPrescriptions } from "../services/rxsend";
 
 export const prescriptionRoutes = new Hono<AppEnv>();
 
@@ -33,6 +34,7 @@ export const rxSchema = z.object({
         timing: s(60),
         duration: s(40),
         instructions: s(200),
+        itemId: z.string().max(40).optional(), // pharmacy item, when picked from the stock list
       }),
     )
     .max(30)
@@ -44,7 +46,7 @@ export const rxSchema = z.object({
 });
 export type RxData = z.infer<typeof rxSchema>;
 
-type RxRow = { id: string; number: string | null; appointment_id: string; patient_id: string; doctor_id: string; data: string; status: string; version: number; share_token: string; created_at: string; updated_at: string; signed_at: string | null };
+type RxRow = { id: string; number: string | null; appointment_id: string; patient_id: string; doctor_id: string; data: string; status: string; version: number; share_token: string; created_at: string; updated_at: string; signed_at: string | null; wa_mode?: string; wa_sent_version?: number };
 
 function fy(date: string) {
   const y = Number(date.slice(0, 4));
@@ -80,6 +82,7 @@ export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentVie
   const { clinic } = await getSettings(db, ["clinic"]);
   const pad = await db.prepare("SELECT value FROM settings WHERE key = 'rx_pad'").first<{ value: string }>();
   const doctor = await db.prepare("SELECT name FROM users WHERE id = ?").bind(rx.doctor_id).first<{ name: string }>();
+  const profile = await getProfile(db, rx.doctor_id);
   return {
     id: rx.id,
     number: rx.number,
@@ -88,37 +91,63 @@ export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentVie
     signedAt: rx.signed_at,
     updatedAt: rx.updated_at,
     data: JSON.parse(rx.data) as RxData,
-    pad: pad ? JSON.parse(pad.value) : {},
-    clinic: { nameEn: clinic.nameEn, nameHi: clinic.nameHi, addressEn: clinic.addressEn, appointmentPhone: clinic.appointmentPhone, doctorPhone: clinic.doctorPhone },
+    pad: padFor(pad ? JSON.parse(pad.value) : {}, doctor?.name ?? "", profile),
+    doctorId: rx.doctor_id,
+    speciality: profile?.speciality_en ?? "",
+    waMode: rx.wa_mode ?? "auto",
+    sentVersion: rx.wa_sent_version ?? 0,
+    clinic: { nameEn: clinic.nameEn, nameHi: clinic.nameHi, addressEn: clinic.addressEn, appointmentPhone: clinic.appointmentPhone, doctorPhone: profile && !profile.is_primary ? undefined : clinic.doctorPhone },
     doctorName: doctor?.name ?? "",
     patient: { name: appt.patient_name, uid: appt.patient_uid, age: appt.patient_age, gender: appt.patient_gender, phone: appt.patient_phone },
     visit: { date: appt.date, token: tokenLabel(appt), service: appt.service_name_en },
   };
 }
 
-async function loadRxForVisit(db: D1Database, apptId: string) {
-  return db.prepare("SELECT * FROM prescriptions WHERE appointment_id = ?").bind(apptId).first<RxRow>();
+async function loadRxForVisit(db: D1Database, apptId: string, doctorId: string) {
+  return db.prepare("SELECT * FROM prescriptions WHERE appointment_id = ? AND doctor_id = ?").bind(apptId, doctorId).first<RxRow>();
+}
+
+/** Earlier signed prescriptions for the side panel. Doctors who may not see others' work only get their own. */
+async function historyFor(db: D1Database, patientId: string, exceptAppt: string, onlyDoctor: string | null) {
+  const { results } = await db
+    .prepare(
+      `SELECT r.id, r.number, r.signed_at, r.appointment_id, r.doctor_id, r.data, u.name AS doctor_name, a.date FROM prescriptions r
+       JOIN users u ON u.id = r.doctor_id JOIN appointments a ON a.id = r.appointment_id
+       WHERE r.patient_id = ? AND r.status = 'final' AND r.appointment_id != ? ${onlyDoctor ? "AND r.doctor_id = ?" : ""}
+       ORDER BY r.signed_at DESC LIMIT 6`,
+    )
+    .bind(patientId, exceptAppt, ...(onlyDoctor ? [onlyDoctor] : []))
+    .all<RxRow & { doctor_name: string; date: string }>();
+  return results.map((r) => ({ id: r.id, number: r.number, signedAt: r.signed_at, date: r.date, doctorId: r.doctor_id, doctorName: r.doctor_name, data: JSON.parse(r.data) as RxData }));
 }
 
 prescriptionRoutes.get("/visits/:id/prescription", requirePermission("patients.view"), async (c) => {
   const db = c.env.DB;
+  const me = c.get("user");
   const appt = await getAppointment(db, c.req.param("id"));
-  let rx = await loadRxForVisit(db, appt.id);
-  const vitals = vitalsSnapshot(await latestVitals(db, appt.patient_id));
-  const previous = await db
-    .prepare("SELECT * FROM prescriptions WHERE patient_id = ? AND appointment_id != ? AND status = 'final' ORDER BY signed_at DESC LIMIT 1")
-    .bind(appt.patient_id, appt.id)
-    .first<RxRow>();
+  const access = await assertPatientAccess(c, appt.patient_id);
+  const ownOnly = access.hide.includes("history") ? me.id : null;
+  let rx = await loadRxForVisit(db, appt.id, me.id);
+  const vitals = access.hide.includes("vitals") ? {} : vitalsSnapshot(await latestVitals(db, appt.patient_id));
+  const history = await historyFor(db, appt.patient_id, appt.id, ownOnly);
+  // Other doctors' prescriptions from this same visit (e.g. the referring doctor's).
+  const { results: sameVisit } = await db
+    .prepare("SELECT r.id, r.number, r.signed_at, r.data, u.name AS doctor_name FROM prescriptions r JOIN users u ON u.id = r.doctor_id WHERE r.appointment_id = ? AND r.doctor_id != ? AND r.status = 'final'")
+    .bind(appt.id, me.id)
+    .all<{ id: string; number: string; signed_at: string; data: string; doctor_name: string }>();
   if (!rx) {
     // Not saved yet: hand back an unsaved pad pre-filled with today's complaint and vitals.
     const blank: RxData = rxSchema.parse({ complaints: appt.complaint ?? "", vitals });
-    rx = { id: "", number: null, appointment_id: appt.id, patient_id: appt.patient_id, doctor_id: c.get("user").id, data: JSON.stringify(blank), status: "new", version: 0, share_token: "", created_at: nowIso(), updated_at: nowIso(), signed_at: null };
+    rx = { id: "", number: null, appointment_id: appt.id, patient_id: appt.patient_id, doctor_id: me.id, data: JSON.stringify(blank), status: "new", version: 0, share_token: "", created_at: nowIso(), updated_at: nowIso(), signed_at: null };
   }
   const doc = await rxDocument(db, rx, appt);
   return c.json({
     rx: doc,
     liveVitals: vitals,
-    previous: previous ? { id: previous.id, number: previous.number, signedAt: previous.signed_at, data: JSON.parse(previous.data) as RxData } : null,
+    previous: history[0] ?? null,
+    history,
+    sameVisit: ownOnly ? [] : sameVisit.map((r) => ({ id: r.id, number: r.number, signedAt: r.signed_at, doctorName: r.doctor_name, data: JSON.parse(r.data) as RxData })),
+    send: await rxSendState(db, appt.id),
   });
 });
 
@@ -127,7 +156,8 @@ prescriptionRoutes.put("/visits/:id/prescription", requirePermission("records.cl
   const db = c.env.DB;
   const data = await readJson(c, rxSchema);
   const appt = await getAppointment(db, c.req.param("id"));
-  const rx = await loadRxForVisit(db, appt.id);
+  await assertPatientAccess(c, appt.patient_id);
+  const rx = await loadRxForVisit(db, appt.id, me.id);
   const ts = nowIso();
   if (!rx) {
     const id = newId("rx");
@@ -148,9 +178,18 @@ prescriptionRoutes.put("/visits/:id/prescription", requirePermission("records.cl
 prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("records.clinical"), async (c) => {
   const me = c.get("user");
   const db = c.env.DB;
-  const body = await readJson(c, z.object({ sendWhatsApp: z.boolean().default(true), printAtReception: z.boolean().default(false) }));
+  const body = await readJson(
+    c,
+    z.object({
+      // auto: when every doctor has finished this visit (default); now: straight away; off: don't send.
+      whatsapp: z.enum(["auto", "now", "off"]).optional(),
+      sendWhatsApp: z.boolean().optional(), // older clients
+      printAtReception: z.boolean().default(false),
+    }),
+  );
+  const mode = body.whatsapp ?? (body.sendWhatsApp === false ? "off" : "auto");
   const appt = await getAppointment(db, c.req.param("id"));
-  const rx = await loadRxForVisit(db, appt.id);
+  const rx = await loadRxForVisit(db, appt.id, me.id);
   if (!rx) throw new ApiError(409, "Write the prescription first");
   const data = rxSchema.parse(JSON.parse(rx.data));
   if (!data.medicines.length && !data.investigations.length && !data.advice.trim() && !data.diagnosis.trim()) throw new ApiError(422, "The prescription is empty");
@@ -164,7 +203,11 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   }
   const visit = await db.prepare("SELECT id FROM visits WHERE appointment_id = ?").bind(appt.id).first<{ id: string }>();
   const text = rxText(data);
-  const visitStmt = visit
+  // The visit note belongs to the visit's own doctor; a referred doctor's notes live in their prescription.
+  const ownsVisit = !appt.doctor_id || appt.doctor_id === me.id;
+  const visitStmt = !ownsVisit
+    ? db.prepare("SELECT 1")
+    : visit
     ? db
         .prepare("UPDATE visits SET complaints = ?, diagnosis = ?, prescription = ?, advice = ?, followup_date = ?, updated_by = ?, updated_at = ? WHERE id = ?")
         .bind(data.complaints || null, data.diagnosis || null, text || null, data.advice || null, data.followupDate, me.id, ts, visit.id)
@@ -172,7 +215,7 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
         .prepare(`INSERT INTO visits (id, patient_id, appointment_id, date, complaints, diagnosis, prescription, advice, followup_date, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(newId("vis"), appt.patient_id, appt.id, appt.date, data.complaints || null, data.diagnosis || null, text || null, data.advice || null, data.followupDate, me.id, me.id, ts, ts);
   const stmts = [
-    db.prepare("UPDATE prescriptions SET number = ?, status = 'final', version = version + 1, doctor_id = ?, signed_at = ?, updated_at = ? WHERE id = ?").bind(number, me.id, ts, ts, rx.id),
+    db.prepare("UPDATE prescriptions SET number = ?, status = 'final', version = version + 1, wa_mode = ?, signed_at = ?, updated_at = ? WHERE id = ?").bind(number, mode, ts, ts, rx.id),
     visitStmt,
     db.prepare("UPDATE appointments SET updated_at = ? WHERE id = ?").bind(ts, appt.id),
     auditStmt(db, me.id, "sign_prescription", "prescription", rx.id, { number, version: rx.version + 1 }),
@@ -180,8 +223,9 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   if (body.printAtReception) stmts.push(db.prepare("INSERT INTO print_jobs (id, prescription_id, target, created_by, created_at) VALUES (?, ?, 'reception', ?, ?)").bind(newId("prt"), rx.id, me.id, ts));
   await db.batch(stmts);
   let whatsapp: string | null = null;
-  if (body.sendWhatsApp) whatsapp = await notifyPrescription(c.env, c.executionCtx, appt);
-  return c.json({ id: rx.id, number, whatsapp });
+  if (mode === "now") whatsapp = await sendVisitPrescriptions(c.env, c.executionCtx, appt.id);
+  else if (mode === "auto") whatsapp = (await maybeSendPrescriptions(c.env, c.executionCtx, appt.id)) ?? "waiting";
+  return c.json({ id: rx.id, number, whatsapp, send: await rxSendState(db, appt.id) });
 });
 
 prescriptionRoutes.get("/prescriptions/medicines", requirePermission("records.clinical"), async (c) => {
@@ -201,6 +245,13 @@ prescriptionRoutes.get("/prescriptions/:id", requirePermission("patients.view"),
   const db = c.env.DB;
   const rx = await db.prepare("SELECT * FROM prescriptions WHERE id = ?").bind(c.req.param("id")).first<RxRow>();
   if (!rx) throw new ApiError(404, "Prescription not found");
+  const me = c.get("user");
+  const access = await assertPatientAccess(c, rx.patient_id);
+  if (access.hide.includes("history") && rx.doctor_id !== me.id) {
+    // Departments and the referred doctor still need the prescriptions of a visit they are working on.
+    const working = await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND assigned_to = ? AND kind = 'consult'").bind(rx.appointment_id, me.id).first();
+    if (!working) throw new ApiError(403, "Other doctors' prescriptions are hidden for your account");
+  }
   return c.json({ rx: await rxDocument(db, rx, await getAppointment(db, rx.appointment_id)) });
 });
 

@@ -55,7 +55,8 @@ export default function Desk() {
 
   const visits = board.data?.visits ?? [];
   const notes = visits.flatMap((v) => v.tasks.filter((t) => t.kind === "note" && t.status === "pending").map((t) => ({ t, v })));
-  const doctorBusy = visits.some((v) => stageOf(v) === "with_doctor");
+  // Each doctor has their own cabin.
+  const cabinBusy = (v: Visit) => visits.some((x) => x.id !== v.id && stageOf(x) === "with_doctor" && (x.doctor_id ?? "") === (v.doctor_id ?? ""));
   const doneCount = visits.filter((v) => stageOf(v) === "done").length;
 
   async function act(v: Visit, path: string, body?: unknown, okMsg?: string) {
@@ -76,7 +77,7 @@ export default function Desk() {
   const renderCard = (v: Visit) => {
     const s = stageOf(v);
     const vit = v.tasks.find((t) => t.kind === "vitals" && t.status !== "cancelled");
-    const work = v.tasks.filter((t) => t.kind === "test" || t.kind === "pharmacy");
+    const work = v.tasks.filter((t) => t.kind === "test" || t.kind === "pharmacy" || t.kind === "consult");
     const charged = v.tasks.filter((t) => t.amount != null && t.status !== "cancelled");
     const bill = charged.length ? charged.reduce((sum, t) => sum + (t.amount ?? 0), 0) : null;
     const busy = busyId === v.id;
@@ -99,6 +100,7 @@ export default function Desk() {
             {s === "vitals" ? "Vitals in progress" : s === "vitals_done" ? "Vitals done · verify" : "At pharmacy"}
           </p>
         )}
+        <RxStatus v={v} onChanged={() => board.reload()} />
         {(v.complaint || v.is_followup === 1 || s === "review" || (v.paid_online ?? 0) > 0 || v.rx_id) && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {(v.paid_online ?? 0) > 0 && <span className="chip num bg-sage text-white">Paid online ₹{v.paid_online}</span>}
@@ -121,7 +123,7 @@ export default function Desk() {
           <div className="mt-2 flex flex-wrap gap-1">
             {work.map((t) => (
               <span key={t.id} className={`chip ${TASK_TONE[t.status]}`}>
-                {DEPARTMENTS[t.department].en}
+                {t.kind === "consult" ? t.title : DEPARTMENTS[t.department].en}
                 {t.amount != null ? ` ₹${t.amount}` : ""}
               </span>
             ))}
@@ -156,8 +158,8 @@ export default function Desk() {
             </button>
           )}
           {(s === "ready" || s === "review") && (
-            <button type="button" disabled={busy} className={`btn btn-sm flex-1 ${doctorBusy ? "btn-ghost" : "btn-ember"}`} onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent to the doctor`)}>
-              Send to doctor{doctorBusy ? " (cabin busy)" : ""}
+            <button type="button" disabled={busy} className={`btn btn-sm flex-1 ${cabinBusy(v) ? "btn-ghost" : "btn-ember"}`} onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent to ${v.doctor_name ?? "the doctor"}`)}>
+              Send to {shortDoctor(v.doctor_name)}{cabinBusy(v) ? " (cabin busy)" : ""}
             </button>
           )}
           {(s === "tests" || s === "pharmacy" || s === "checkout") && (
@@ -169,7 +171,7 @@ export default function Desk() {
             <div className="w-full rounded-xl bg-paper-2 px-3 py-2 text-xs">
               {charged.map((t) => (
                 <p key={t.id} className="num flex justify-between">
-                  <span>{DEPARTMENTS[t.department].en}</span>
+                  <span>{t.kind === "consult" ? `Consultation · ${t.title}` : DEPARTMENTS[t.department].en}</span>
                   <span>₹{t.amount}</span>
                 </p>
               ))}
@@ -495,17 +497,89 @@ function VerifySheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => 
   );
 }
 
+/**
+ * Prescription on WhatsApp, as reception sees it: unsigned, waiting for the
+ * visit to end, sent, or not sent (with a one-tap manual fallback).
+ */
+/** "Dr. Deepak Singh Panwar" → "Dr Deepak", so buttons stay on one line. */
+function shortDoctor(name?: string | null) {
+  if (!name) return "doctor";
+  const parts = name.replace(/^Dr\.?\s*/i, "").split(/\s+/);
+  return `Dr ${parts[0] ?? ""}`;
+}
+
+function RxStatus({ v, onChanged }: { v: Visit; onChanged: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (!v.rx_id && !(v.rx_drafts ?? 0)) return null;
+  const sendNow = async () => {
+    setBusy(true);
+    try {
+      const r = await post<{ result: string }>(`/visits/${v.id}/prescriptions/send`);
+      toast(r.result === "sending" ? "Prescription sent on WhatsApp" : `Not sent: ${r.result}`, r.result === "sending" ? "ok" : "info");
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const byHand = async () => {
+    try {
+      const r = await get<{ waUrl: string }>(`/visits/${v.id}/prescriptions/share`);
+      window.open(r.waUrl, "_blank", "noopener");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+  const failed = v.rx_wa_status === "failed" || v.rx_wa_status === "skipped";
+  let tone = "bg-paper-2 text-muted";
+  let text = "";
+  if ((v.rx_drafts ?? 0) > 0) [tone, text] = ["bg-amber-soft text-amber", "℞ not signed yet"];
+  else if (failed) [tone, text] = ["bg-ember-soft text-ember-deep", `℞ WhatsApp not sent${v.rx_wa_error ? `: ${v.rx_wa_error}` : ""}`];
+  else if ((v.rx_unsent ?? 0) > 0) [tone, text] = ["bg-sky-soft text-sky", v.rx_wa_status === "sent" ? "℞ updated, WhatsApp after visit" : "℞ WhatsApp after visit"];
+  else if (v.rx_wa_status === "sent" || v.rx_wa_status === "delivered" || v.rx_wa_status === "read") [tone, text] = ["bg-sage-soft text-sage", `℞ on WhatsApp ✓${v.rx_wa_status === "read" ? " read" : ""}`];
+  else if (v.rx_wa_status === "pending" || v.rx_wa_status === "sending") [tone, text] = ["bg-sky-soft text-sky", "℞ sending…"];
+  else [tone, text] = ["bg-paper-2 text-muted", "℞ not on WhatsApp"];
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      <span className={`chip max-w-full truncate ${tone}`} title={text}>
+        {text}
+      </span>
+      {v.rx_id && !(v.rx_drafts ?? 0) && (failed || (v.rx_unsent ?? 0) > 0 || !v.rx_wa_status) && (
+        <button type="button" disabled={busy} onClick={sendNow} className="text-xs font-semibold text-ink-2 hover:text-ember hover:underline">
+          Send now
+        </button>
+      )}
+      {v.rx_id && failed && (
+        <button type="button" onClick={byHand} className="text-xs font-semibold text-ink-2 hover:text-ember hover:underline">
+          Send by hand
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [dep, setDep] = useState<Department>("xray");
+  const [doctorId, setDoctorId] = useState<string | null>(null);
+  const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string }[] }>("/doctors"), []);
+  const others = (doctors.data?.doctors ?? []).filter((d) => d.id !== visit.doctor_id);
   const [note, setNote] = useState(visit.tasks.find((t) => t.kind === "note" && t.status === "pending")?.instructions ?? "");
   return (
     <Sheet open onClose={onClose} title={`Send ${visit.patient_name} to`}>
       <div className="grid grid-cols-2 gap-2">
         {ORDERABLE.map((d) => (
-          <button key={d} type="button" onClick={() => setDep(d)} aria-pressed={dep === d} className={`rounded-2xl px-4 py-3 text-left font-semibold ring-1 transition ${dep === d ? "bg-ink text-paper ring-ink" : "bg-card ring-rule hover:ring-ink"}`}>
+          <button key={d} type="button" onClick={() => (setDep(d), setDoctorId(null))} aria-pressed={!doctorId && dep === d} className={`rounded-2xl px-4 py-3 text-left font-semibold ring-1 transition ${!doctorId && dep === d ? "bg-ink text-paper ring-ink" : "bg-card ring-rule hover:ring-ink"}`}>
             {DEPARTMENTS[d].en}
-            <span className={`block text-xs font-normal ${dep === d ? "text-paper/60" : "text-muted"}`}>{DEPARTMENTS[d].hi}</span>
+            <span className={`block text-xs font-normal ${!doctorId && dep === d ? "text-paper/60" : "text-muted"}`}>{DEPARTMENTS[d].hi}</span>
+          </button>
+        ))}
+        {others.map((d) => (
+          <button key={d.id} type="button" onClick={() => setDoctorId(d.id)} aria-pressed={doctorId === d.id} className={`rounded-2xl px-4 py-3 text-left font-semibold ring-1 transition ${doctorId === d.id ? "bg-ink text-paper ring-ink" : "bg-card ring-rule hover:ring-ink"}`}>
+            {d.name}
+            <span className={`block text-xs font-normal ${doctorId === d.id ? "text-paper/60" : "text-muted"}`}>{d.speciality || "Doctor"}</span>
           </button>
         ))}
       </div>
@@ -515,15 +589,15 @@ export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: 
         className="btn btn-ember mt-4 w-full"
         onClick={async () => {
           try {
-            await post(`/visits/${visit.id}/route`, { department: dep, instructions: note || undefined });
-            toast(`File sent to ${DEPARTMENTS[dep].en}`);
+            await post(`/visits/${visit.id}/route`, doctorId ? { doctorId, instructions: note || undefined } : { department: dep, instructions: note || undefined });
+            toast(`File sent to ${doctorId ? others.find((d) => d.id === doctorId)?.name : DEPARTMENTS[dep].en}`);
             onDone();
           } catch (e) {
             toast(e instanceof Error ? e.message : String(e), "error");
           }
         }}
       >
-        Send file to {DEPARTMENTS[dep].en}
+        Send file to {doctorId ? others.find((d) => d.id === doctorId)?.name : DEPARTMENTS[dep].en}
       </button>
       <p className="mt-3 text-xs text-faint">Current step: {visit.stage ? STAGE_LABELS[visit.stage].en : "—"}</p>
     </Sheet>

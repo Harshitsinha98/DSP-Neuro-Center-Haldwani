@@ -125,10 +125,11 @@ const serviceSchema = z.object({
   patientsPerSlot: z.number().int().min(1).max(50).nullable(),
   active: z.boolean(),
   sortOrder: z.number().int().min(0).max(1000),
+  doctorId: z.string().max(40).nullable().default(null), // NULL = the clinic's primary doctor
 });
 
 function serviceValues(b: z.infer<typeof serviceSchema>) {
-  return [b.slug, b.code, b.category, b.nameEn, b.nameHi, b.summaryEn, b.summaryHi, b.prepEn, b.prepHi, b.durationMin, b.fee, b.showFee ? 1 : 0, b.bookableOnline ? 1 : 0, b.slotMinutes, b.patientsPerSlot, b.active ? 1 : 0, b.sortOrder, nowIso()];
+  return [b.slug, b.code, b.category, b.nameEn, b.nameHi, b.summaryEn, b.summaryHi, b.prepEn, b.prepHi, b.durationMin, b.fee, b.showFee ? 1 : 0, b.bookableOnline ? 1 : 0, b.slotMinutes, b.patientsPerSlot, b.active ? 1 : 0, b.sortOrder, b.doctorId, nowIso()];
 }
 
 settingsRoutes.post("/services", requirePermission("settings.manage"), async (c) => {
@@ -138,8 +139,8 @@ settingsRoutes.post("/services", requirePermission("settings.manage"), async (c)
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO services (slug, code, category, name_en, name_hi, summary_en, summary_hi, prep_en, prep_hi, duration_min, fee, show_fee, bookable_online, slot_minutes, patients_per_slot, active, sort_order, updated_at, id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO services (slug, code, category, name_en, name_hi, summary_en, summary_hi, prep_en, prep_hi, duration_min, fee, show_fee, bookable_online, slot_minutes, patients_per_slot, active, sort_order, doctor_id, updated_at, id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(...serviceValues(body), id),
       auditStmt(c.env.DB, me.id, "create", "service", id, body),
     ]);
@@ -156,7 +157,7 @@ settingsRoutes.put("/services/:id", requirePermission("settings.manage"), async 
   const res = await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE services SET slug = ?, code = ?, category = ?, name_en = ?, name_hi = ?, summary_en = ?, summary_hi = ?, prep_en = ?, prep_hi = ?,
-         duration_min = ?, fee = ?, show_fee = ?, bookable_online = ?, slot_minutes = ?, patients_per_slot = ?, active = ?, sort_order = ?, updated_at = ?
+         duration_min = ?, fee = ?, show_fee = ?, bookable_online = ?, slot_minutes = ?, patients_per_slot = ?, active = ?, sort_order = ?, doctor_id = ?, updated_at = ?
        WHERE id = ?`,
     ).bind(...serviceValues(body), c.req.param("id")),
     auditStmt(c.env.DB, me.id, "update", "service", c.req.param("id"), body),

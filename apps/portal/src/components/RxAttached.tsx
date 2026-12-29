@@ -32,7 +32,7 @@ export function RxAttached({ rxId, department }: { rxId: string; department: Dep
     <div className="rounded-2xl bg-paper-2 p-4">
       <div className="flex items-center justify-between gap-3">
         <p className="flex items-center gap-2 text-sm font-semibold">
-          <Prescription size={18} weight="fill" className="shrink-0 text-ember" /> <span>Digital prescription {rx.data?.rx.number && <span className="num block text-xs font-normal text-muted">{rx.data.rx.number}</span>}</span>
+          <Prescription size={18} weight="fill" className="shrink-0 text-ember" /> <span>Digital prescription {rx.data?.rx.number && <span className="num block text-xs font-normal text-muted">{rx.data.rx.number} · {rx.data.rx.doctorName}</span>}</span>
         </p>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>
           View full

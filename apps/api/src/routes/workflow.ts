@@ -22,7 +22,9 @@ import { newId } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
+import { VISIT_DOCTOR_SQL, getProfile } from "../services/doctors";
 import { notifyTurnSoon, scheduleVisitFollowups } from "../services/notifications";
+import { maybeSendPrescriptions, rxSendState, sendVisitPrescriptions } from "../services/rxsend";
 
 export const workflowRoutes = new Hono<AppEnv>();
 
@@ -31,7 +33,12 @@ const BOARD_SELECT = APPOINTMENT_SELECT.replace(
   "a.verified_at, a.created_at, a.updated_at",
   `a.verified_at, a.created_at, a.updated_at, a.stage, a.stage_at, a.return_to_doctor, a.sent_to_doctor_at,
    (SELECT COALESCE(SUM(amount), 0) FROM payments y WHERE y.appointment_id = a.id AND y.status = 'paid') AS paid_online,
-   (SELECT id FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'final') AS rx_id`,
+   (SELECT id FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'final' ORDER BY r.signed_at LIMIT 1) AS rx_id,
+   (SELECT group_concat(id) FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'final') AS rx_ids,
+   (SELECT COUNT(*) FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'draft') AS rx_drafts,
+   (SELECT COUNT(*) FROM prescriptions r WHERE r.appointment_id = a.id AND r.status = 'final' AND r.wa_mode != 'off' AND r.version > r.wa_sent_version) AS rx_unsent,
+   (SELECT status FROM notifications n WHERE n.kind = 'prescription_ready' AND n.appointment_id = a.id) AS rx_wa_status,
+   (SELECT last_error FROM notifications n WHERE n.kind = 'prescription_ready' AND n.appointment_id = a.id) AS rx_wa_error`,
 );
 
 type Task = {
@@ -88,7 +95,7 @@ async function advance(db: D1Database, apptId: string) {
   if (!a.stage || ["arrived", "vitals", "vitals_done", "ready", "with_doctor", "done"].includes(a.stage)) return;
   const { results: tasks } = await db.prepare("SELECT * FROM tasks WHERE appointment_id = ? AND kind != 'vitals'").bind(apptId).all<Task>();
   const open = (t: Task) => ["waiting", "pending", "in_progress"].includes(t.status);
-  const tests = tasks.filter((t) => t.kind === "test");
+  const tests = tasks.filter((t) => t.kind === "test" || t.kind === "consult");
   const pharmacy = tasks.filter((t) => t.kind === "pharmacy");
   if (tests.some(open)) return a.stage === "tests" ? undefined : setStage(db, apptId, "tests").run();
   if (a.return_to_doctor && a.stage === "tests") {
@@ -110,7 +117,9 @@ workflowRoutes.get("/live", async (c) => {
   const deps = await myDepartments(c);
   const user = c.get("user");
   // Doctors make the calls; they don't receive the reception buzzer.
-  const buzzDeps = user.role === "doctor" ? [] : deps;
+  // (including an admin who is also a doctor, so one doctor's buzz doesn't ring in another's cabin).
+  const isDoctor = user.role === "doctor" || Boolean(await db.prepare("SELECT 1 FROM doctor_profiles WHERE user_id = ?").bind(user.id).first());
+  const buzzDeps = isDoctor ? [] : deps;
   const desk = can(c, "frontdesk.manage") && user.role !== "doctor";
   const [appt, task, buzz, open, prints] = await Promise.all([
     db.prepare("SELECT MAX(updated_at) AS m FROM appointments WHERE date = ?").bind(today).first<{ m: string | null }>(),
@@ -153,8 +162,12 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
   const db = c.env.DB;
   const date = c.req.query("date") ?? istNow().date;
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
+  const me = c.get("user");
+  // Doctors who don't run the desk only ever get their own patients.
+  const mine = c.req.query("mine") === "1" || (me.role === "doctor" && !can(c, "frontdesk.manage"));
+  const filter = mine ? ` AND (${VISIT_DOCTOR_SQL} = ? OR EXISTS (SELECT 1 FROM tasks k WHERE k.appointment_id = a.id AND k.kind = 'consult' AND k.assigned_to = ?))` : "";
   const [{ results: rows }, { results: tasks }] = await Promise.all([
-    db.prepare(`${BOARD_SELECT} WHERE a.date = ? AND a.status != 'cancelled' ORDER BY a.slot_start, a.token_no`).bind(date).all<Row>(),
+    db.prepare(`${BOARD_SELECT} WHERE a.date = ? AND a.status != 'cancelled'${filter} ORDER BY a.slot_start, a.token_no`).bind(date, ...(mine ? [me.id, me.id] : [])).all<Row>(),
     db.prepare("SELECT t.* FROM tasks t JOIN appointments a ON a.id = t.appointment_id WHERE a.date = ? ORDER BY t.created_at").bind(date).all<Task>(),
   ]);
   const { results: names } = await db.prepare("SELECT id, name FROM users").all<{ id: string; name: string }>();
@@ -250,10 +263,25 @@ workflowRoutes.post("/visits/:id/send-to-doctor", desk, async (c) => {
 workflowRoutes.post("/visits/:id/route", desk, async (c) => {
   const me = c.get("user");
   const db = c.env.DB;
-  const body = await readJson(c, z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]), instructions: z.string().max(500).optional() }));
+  const body = await readJson(c, z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]).optional(), doctorId: z.string().optional(), instructions: z.string().max(500).optional() }));
   const a = await loadVisit(db, c.req.param("id"));
   if (!a.stage || a.stage === "done") throw new ApiError(409, "This visit is closed");
-  const kind = body.department === "pharmacy" ? "pharmacy" : "test";
+  if (body.doctorId) {
+    const d = await db.prepare("SELECT u.name FROM users u JOIN doctor_profiles p ON p.user_id = u.id WHERE u.id = ? AND u.active = 1").bind(body.doctorId).first<{ name: string }>();
+    if (!d) throw new ApiError(422, "Doctor not found");
+    const ts0 = nowIso();
+    await db.batch([
+      db
+        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, assigned_to, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'consult', 'consult', ?, ?, ?, 'pending', ?, ?, ?)`)
+        .bind(newId("tsk"), a.id, a.patient_id, d.name, body.instructions ?? null, body.doctorId, me.id, ts0, ts0),
+      auditStmt(db, me.id, "route_doctor", "appointment", a.id, body),
+    ]);
+    if (["checkout", "pharmacy", "tests"].includes(a.stage)) await setStage(db, a.id, "tests").run();
+    return c.json({ ok: true });
+  }
+  if (!body.department) throw new ApiError(422, "Choose a department or a doctor");
+  const department = body.department;
+  const kind = department === "pharmacy" ? "pharmacy" : "test";
   const ts = nowIso();
   await db.batch([
     db
@@ -261,7 +289,7 @@ workflowRoutes.post("/visits/:id/route", desk, async (c) => {
         `INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
-      .bind(newId("tsk"), a.id, a.patient_id, kind, body.department, DEPARTMENTS[body.department].en, body.instructions ?? null, me.id, ts, ts),
+      .bind(newId("tsk"), a.id, a.patient_id, kind, department, DEPARTMENTS[department].en, body.instructions ?? null, me.id, ts, ts),
     auditStmt(db, me.id, "route", "appointment", a.id, body),
   ]);
   if (["checkout", "tests", "pharmacy"].includes(a.stage)) {
@@ -285,6 +313,7 @@ workflowRoutes.post("/visits/:id/complete", desk, async (c) => {
     setStage(db, a.id, "done"),
     auditStmt(db, me.id, "complete_visit", "appointment", a.id, { forced: body.force }),
   ]);
+  await maybeSendPrescriptions(c.env, c.executionCtx, a.id);
   return c.json({ ok: true });
 });
 
@@ -302,10 +331,23 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
       advice: z.string().max(4000).optional(),
       followupDate: z.string().refine(isDate).nullable().optional(),
       returnToDoctor: z.boolean().default(false),
+      consults: z.array(z.object({ doctorId: z.string().min(3), note: z.string().max(500).optional() })).max(5).default([]),
     }),
   );
   const a = await loadVisit(db, c.req.param("id"));
   if (!["with_doctor", "review"].includes(a.stage ?? "")) throw new ApiError(409, "This patient is not with the doctor");
+  if (me.role === "doctor" && a.doctor_id && a.doctor_id !== me.id && !can(c, "frontdesk.manage")) throw new ApiError(403, "This patient is with another doctor");
+  for (const k of body.consults) {
+    const d = await db.prepare("SELECT u.name FROM users u JOIN doctor_profiles p ON p.user_id = u.id WHERE u.id = ? AND u.active = 1").bind(k.doctorId).first<{ name: string }>();
+    if (!d || k.doctorId === me.id) throw new ApiError(422, "Choose another active doctor to refer to");
+    const already = await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND kind = 'consult' AND assigned_to = ? AND status IN ('waiting','pending','in_progress')").bind(a.id, k.doctorId).first();
+    if (already) continue;
+    const ts0 = nowIso();
+    await db
+      .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, assigned_to, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'consult', 'consult', ?, ?, ?, 'pending', ?, ?, ?)`)
+      .bind(newId("tsk"), a.id, a.patient_id, d.name, k.note?.trim() || null, k.doctorId, me.id, ts0, ts0)
+      .run();
+  }
   const ts = nowIso();
   const stmts: D1PreparedStatement[] = [];
   const tests = body.orders.filter((o) => o.department !== "pharmacy");
@@ -321,7 +363,7 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
     stmts.push(
       db
         .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'pharmacy', 'pharmacy', 'Give medicines as prescribed', ?, ?, ?, ?, ?)`)
-        .bind(newId("tsk"), a.id, a.patient_id, o.instructions ?? null, tests.length ? "waiting" : "pending", me.id, ts, ts),
+        .bind(newId("tsk"), a.id, a.patient_id, o.instructions ?? null, tests.length || body.consults.length ? "waiting" : "pending", me.id, ts, ts),
     );
   }
   if (body.noteForReception?.trim()) {
@@ -353,14 +395,15 @@ workflowRoutes.post("/visits/:id/finish", requirePermission("records.clinical"),
   stmts.push(
     db
       .prepare("UPDATE appointments SET stage = 'tests', stage_at = ?, return_to_doctor = ?, doctor_id = ?, updated_at = ? WHERE id = ?")
-      .bind(ts, body.returnToDoctor && tests.length ? 1 : 0, me.id, ts, a.id),
+      .bind(ts, body.returnToDoctor && (tests.length || body.consults.length) ? 1 : 0, a.doctor_id ?? me.id, ts, a.id),
   );
   stmts.push(auditStmt(db, me.id, "finish_consultation", "appointment", a.id, { orders: body.orders.map((o) => o.department) }));
   await db.batch(stmts);
   await advance(db, a.id);
   const next = (await loadVisit(db, a.id)).stage;
   if (body.followupDate) await scheduleVisitFollowups(db, { id: visitId, patient_id: a.patient_id, followup_date: body.followupDate }, a.patient_phone);
-  return c.json({ ok: true, next });
+  const whatsapp = await maybeSendPrescriptions(c.env, c.executionCtx, a.id);
+  return c.json({ ok: true, next, whatsapp });
 });
 
 workflowRoutes.post("/buzz", async (c) => {
@@ -404,11 +447,12 @@ workflowRoutes.get("/tasks/mine", async (c) => {
   const { results } = await db
     .prepare(
       `SELECT t.*, p.name AS patient_name, p.uid AS patient_uid, p.age AS patient_age, p.gender AS patient_gender, a.token_no, s.code AS service_code, a.complaint, a.stage,
-              (SELECT id FROM prescriptions r WHERE r.appointment_id = t.appointment_id AND r.status = 'final') AS rx_id
+              (SELECT id FROM prescriptions r WHERE r.appointment_id = t.appointment_id AND r.status = 'final' ORDER BY r.signed_at LIMIT 1) AS rx_id,
+              (SELECT group_concat(id) FROM prescriptions r WHERE r.appointment_id = t.appointment_id AND r.status = 'final') AS rx_ids
        FROM tasks t JOIN patients p ON p.id = t.patient_id JOIN appointments a ON a.id = t.appointment_id JOIN services s ON s.id = a.service_id
        WHERE (t.assigned_to = ? OR (t.assigned_to IS NULL AND t.department IN (${ph})))
          AND (t.status IN ('pending','in_progress') OR (t.status IN ('done','verified') AND t.done_at > ?))
-         AND t.kind != 'note'
+         AND t.kind NOT IN ('note', 'consult')
        ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, t.created_at`,
     )
     .bind(me.id, ...deps, since)
@@ -458,7 +502,10 @@ workflowRoutes.post("/tasks/:id/done", async (c) => {
     auditStmt(db, me.id, "task_done", "task", t.id, { kind: t.kind, department: t.department, amount: body.amount }),
   ]);
   if (t.kind === "vitals") await setStage(db, t.appointment_id, "vitals_done").run();
-  else await advance(db, t.appointment_id);
+  else {
+    await advance(db, t.appointment_id);
+    await maybeSendPrescriptions(c.env, c.executionCtx, t.appointment_id);
+  }
   return c.json({ ok: true });
 });
 
@@ -481,4 +528,113 @@ workflowRoutes.post("/tasks/:id/cancel", desk, async (c) => {
   ]);
   await advance(db, t.appointment_id);
   return c.json({ ok: true });
+});
+
+// ─── Referrals to another doctor ───────────────────────────────────────────
+
+async function loadConsult(c: Context<AppEnv>) {
+  const t = await c.env.DB.prepare("SELECT * FROM tasks WHERE id = ? AND kind = 'consult'").bind(c.req.param("id")).first<Task>();
+  if (!t) throw new ApiError(404, "Referral not found");
+  const me = c.get("user");
+  if (t.assigned_to !== me.id && me.role !== "admin") throw new ApiError(403, "This patient was sent to another doctor");
+  return t;
+}
+
+/** The referred doctor calls the patient in; reception is buzzed to send them. */
+workflowRoutes.post("/consults/:id/start", requirePermission("records.clinical"), async (c) => {
+  const me = c.get("user");
+  const db = c.env.DB;
+  const t = await loadConsult(c);
+  if (t.status !== "pending") throw new ApiError(409, `Referral is ${t.status}`);
+  const a = await loadVisit(db, t.appointment_id);
+  const ts = nowIso();
+  await db.batch([
+    db.prepare("UPDATE tasks SET status = 'in_progress', started_at = ?, started_by = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(ts, me.id, ts, t.id),
+    db.prepare("UPDATE appointments SET updated_at = ? WHERE id = ?").bind(ts, a.id),
+    db.prepare("UPDATE buzzes SET acked_at = ?, acked_by = ? WHERE from_user = ? AND target = 'reception' AND acked_at IS NULL").bind(ts, me.id, me.id),
+    db
+      .prepare("INSERT INTO buzzes (id, from_user, target, message, appointment_id, created_at) VALUES (?, ?, 'reception', ?, ?, ?)")
+      .bind(newId("bz"), me.id, `${a.patient_name} (${tokenLabel(a)}) को ${me.name} के केबिन में भेजें · Send ${a.patient_name} to ${me.name}`, a.id, ts),
+  ]);
+  return c.json({ ok: true });
+});
+
+workflowRoutes.post("/consults/:id/finish", requirePermission("records.clinical"), async (c) => {
+  const me = c.get("user");
+  const db = c.env.DB;
+  const body = await readJson(
+    c,
+    z.object({
+      orders: z.array(z.object({ department: z.enum(ORDERABLE as [Department, ...Department[]]), instructions: z.string().max(500).optional() })).max(10).default([]),
+      noteForReception: z.string().max(1000).optional(),
+      returnToReferrer: z.boolean().default(false),
+      waiveFee: z.boolean().default(false),
+    }),
+  );
+  const t = await loadConsult(c);
+  if (!["pending", "in_progress"].includes(t.status)) throw new ApiError(409, `Referral is ${t.status}`);
+  const a = await loadVisit(db, t.appointment_id);
+  const profile = await getProfile(db, t.assigned_to ?? me.id);
+  const fee = profile?.fee_mode === "extra" && profile.fee && !body.waiveFee ? profile.fee : null;
+  const ts = nowIso();
+  const tests = body.orders.filter((o) => o.department !== "pharmacy");
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare("UPDATE tasks SET status = 'done', amount = ?, result_note = ?, done_at = ?, done_by = ?, updated_at = ? WHERE id = ?")
+      .bind(fee, body.waiveFee ? "Fee waived by doctor" : null, ts, me.id, ts, t.id),
+    db.prepare("UPDATE appointments SET return_to_doctor = MAX(return_to_doctor, ?), updated_at = ? WHERE id = ?").bind(body.returnToReferrer ? 1 : 0, ts, a.id),
+    auditStmt(db, me.id, "finish_referral", "task", t.id, { fee, orders: body.orders.map((o) => o.department) }),
+  ];
+  for (const o of body.orders) {
+    const pharmacy = o.department === "pharmacy";
+    if (pharmacy && (await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND kind = 'pharmacy' AND status IN ('waiting','pending','in_progress')").bind(a.id).first())) continue;
+    stmts.push(
+      db
+        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(newId("tsk"), a.id, a.patient_id, pharmacy ? "pharmacy" : "test", o.department, pharmacy ? "Give medicines as prescribed" : DEPARTMENTS[o.department].en, o.instructions ?? null, pharmacy && tests.length ? "waiting" : "pending", me.id, ts, ts),
+    );
+  }
+  if (body.noteForReception?.trim()) {
+    stmts.push(
+      db
+        .prepare(`INSERT INTO tasks (id, appointment_id, patient_id, kind, department, title, instructions, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'note', 'reception', ?, ?, 'pending', ?, ?, ?)`)
+        .bind(newId("tsk"), a.id, a.patient_id, `Note from ${me.name}`, body.noteForReception.trim(), me.id, ts, ts),
+    );
+  }
+  await db.batch(stmts);
+  if (tests.length && a.stage !== "tests") await setStage(db, a.id, "tests").run();
+  await advance(db, a.id);
+  const whatsapp = await maybeSendPrescriptions(c.env, c.executionCtx, a.id);
+  return c.json({ ok: true, next: (await loadVisit(db, a.id)).stage, fee, whatsapp });
+});
+
+/** Active doctors, for referrals and assigning services. */
+workflowRoutes.get("/doctors", requirePermission("bookings.view"), async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT u.id, u.name, p.speciality_en, p.speciality_hi, p.is_primary, p.fee_mode, p.fee FROM users u JOIN doctor_profiles p ON p.user_id = u.id
+     WHERE u.active = 1 ORDER BY p.is_primary DESC, u.name`,
+  ).all<{ id: string; name: string; speciality_en: string; speciality_hi: string; is_primary: number; fee_mode: string; fee: number | null }>();
+  return c.json({ doctors: results.map((d) => ({ id: d.id, name: d.name, speciality: d.speciality_en, specialityHi: d.speciality_hi, isPrimary: d.is_primary === 1, feeMode: d.fee_mode, fee: d.fee })) });
+});
+
+// ─── Prescription on WhatsApp: status, send now, share by hand ─────────────
+
+workflowRoutes.get("/visits/:id/prescriptions/status", requirePermission("bookings.view"), async (c) => c.json(await rxSendState(c.env.DB, c.req.param("id"))));
+
+workflowRoutes.post("/visits/:id/prescriptions/send", async (c) => {
+  if (!can(c, "frontdesk.manage") && !can(c, "records.clinical")) throw new ApiError(403, "Not allowed");
+  const result = await sendVisitPrescriptions(c.env, c.executionCtx, c.req.param("id"));
+  await auditStmt(c.env.DB, c.get("user").id, "send_prescription", "appointment", c.req.param("id"), { result }).run();
+  return c.json({ result });
+});
+
+/** Text and link for sending by hand from the reception phone (wa.me) when the automatic message can't go. */
+workflowRoutes.get("/visits/:id/prescriptions/share", requirePermission("bookings.view"), async (c) => {
+  const db = c.env.DB;
+  const a = await loadVisit(db, c.req.param("id"));
+  const rx = await db.prepare("SELECT id, share_token FROM prescriptions WHERE appointment_id = ? AND status = 'final' ORDER BY signed_at DESC LIMIT 1").bind(a.id).first<{ id: string; share_token: string }>();
+  if (!rx) throw new ApiError(409, "No signed prescription yet");
+  const url = `${c.env.PUBLIC_SITE_URL}/rx?id=${rx.id}&t=${rx.share_token}`;
+  const text = `नमस्ते ${a.patient_name.split(" ")[0]}, DSP Neuro Center से आपका पर्चा: ${url}\nYour prescription from DSP Neuro Center.`;
+  return c.json({ phone: a.patient_phone, url, text, waUrl: `https://wa.me/${a.patient_phone}?text=${encodeURIComponent(text)}` });
 });

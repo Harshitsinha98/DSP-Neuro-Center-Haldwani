@@ -5,6 +5,8 @@ import { endSession, requireAuth, startSession, toAuthUser } from "../lib/auth";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { auditStmt, clearRateLimit, hitRateLimit, nowIso } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
+import { getProfile, profileView } from "../services/doctors";
+import { doctorSchema, upsertDoctor } from "./staff";
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -61,4 +63,26 @@ authRoutes.post("/password", requireAuth, async (c) => {
     auditStmt(db, user.id, "change_password", "user", user.id),
   ]);
   return c.json({ ok: true });
+});
+
+/** Admin edits their own doctor profile (letterhead block); everything else about their account stays as is. */
+authRoutes.put("/doctor-profile", requireAuth, async (c) => {
+  const me = c.get("user");
+  if (me.role !== "admin" && me.role !== "doctor") throw new ApiError(403, "Only doctors have a profile");
+  const body = await readJson(c, doctorSchema);
+  const db = c.env.DB;
+  if (me.role === "doctor") {
+    // A doctor may change their letterhead, not their own fee or record access.
+    const cur = await db.prepare("SELECT fee_mode, fee, record_access FROM doctor_profiles WHERE user_id = ?").bind(me.id).first<{ fee_mode: "none" | "extra"; fee: number | null; record_access: string }>();
+    body.feeMode = cur?.fee_mode ?? "none";
+    body.fee = cur?.fee ?? null;
+    body.recordAccess = cur ? JSON.parse(cur.record_access) : { scope: "all", hide: [] };
+  }
+  await db.batch([upsertDoctor(db, me.id, body), auditStmt(db, me.id, "update_profile", "user", me.id)]);
+  return c.json({ ok: true });
+});
+
+authRoutes.get("/doctor-profile", requireAuth, async (c) => {
+  const p = await getProfile(c.env.DB, c.get("user").id);
+  return c.json({ doctor: p ? profileView(p) : null });
 });

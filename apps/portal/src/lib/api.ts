@@ -38,6 +38,8 @@ export type Appointment = {
   verified_at: string | null;
   created_at: string;
   updated_at: string;
+  doctor_id?: string | null;
+  doctor_name?: string | null;
 };
 
 export type Service = {
@@ -59,6 +61,7 @@ export type Service = {
   patients_per_slot: number | null;
   active: number;
   sort_order: number;
+  doctor_id: string | null;
 };
 
 export class ApiError extends Error {

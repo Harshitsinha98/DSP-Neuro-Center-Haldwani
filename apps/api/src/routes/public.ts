@@ -386,7 +386,12 @@ publicRoutes.get("/prescriptions/:id", async (c) => {
   const enc = new TextEncoder();
   const t = c.req.query("t") ?? "";
   if (!rx || rx.status !== "final" || !timingSafeEqual(enc.encode(rx.share_token), enc.encode(t))) throw new ApiError(404, "Prescription not found");
-  const doc = await rxDocument(db, rx, await getAppointment(db, rx.appointment_id));
+  const appt = await getAppointment(db, rx.appointment_id);
+  const strip = (d: Awaited<ReturnType<typeof rxDocument>>) => ({ ...d, patient: { ...d.patient, phone: undefined } });
+  const doc = await rxDocument(db, rx, appt);
+  // Every doctor the patient saw that day: the same link shows all of the visit's prescriptions.
+  const { results: siblings } = await db.prepare("SELECT * FROM prescriptions WHERE appointment_id = ? AND id != ? AND status = 'final' ORDER BY signed_at").bind(rx.appointment_id, rx.id).all<any>();
+  const others = await Promise.all(siblings.map(async (r) => strip(await rxDocument(db, r, appt))));
   c.header("Cache-Control", "no-store");
-  return c.json({ rx: { ...doc, patient: { ...doc.patient, phone: undefined } } });
+  return c.json({ rx: strip(doc), others });
 });

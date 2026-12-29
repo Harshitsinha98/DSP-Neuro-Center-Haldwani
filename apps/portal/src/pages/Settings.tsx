@@ -250,6 +250,7 @@ function Services({ data, onSaved }: { data: AllSettings; onSaved: () => void })
 
 function ServiceSheet({ service, onClose, onSaved }: { service: Service | null; onClose: () => void; onSaved: () => void }) {
   const { busy, save } = useSave();
+  const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string; isPrimary: boolean }[] }>("/doctors"), []);
   const [f, setF] = useState({
     slug: service?.slug ?? "",
     code: service?.code ?? "",
@@ -268,6 +269,7 @@ function ServiceSheet({ service, onClose, onSaved }: { service: Service | null; 
     patientsPerSlot: service?.patients_per_slot ?? null,
     active: service ? service.active === 1 : true,
     sortOrder: service?.sort_order ?? 100,
+    doctorId: service?.doctor_id ?? null,
   });
   const set = (k: keyof typeof f, v: unknown) => setF({ ...f, [k]: v });
   const numOrNull = (v: string) => (v === "" ? null : Number(v));
@@ -286,6 +288,17 @@ function ServiceSheet({ service, onClose, onSaved }: { service: Service | null; 
         </Field>
         <Field label="Name (Hindi)" className="sm:col-span-3">
           <input className="input" required value={f.nameHi} onChange={(e) => set("nameHi", e.target.value)} />
+        </Field>
+        <Field label="Doctor" hint="Patients of this service go to this doctor's queue" className="sm:col-span-6">
+          <select className="input" value={f.doctorId ?? ""} onChange={(e) => set("doctorId", e.target.value || null)}>
+            <option value="">Clinic doctor (default)</option>
+            {(doctors.data?.doctors ?? []).filter((d) => !d.isPrimary).map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+                {d.speciality ? ` · ${d.speciality}` : ""}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Web address" hint="e.g. nerve-test" className="sm:col-span-2">
           <input className="input" required value={f.slug} onChange={(e) => set("slug", e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} />
@@ -568,13 +581,6 @@ function TvSettings() {
 }
 
 const PAD_FIELDS: [keyof RxPad, string][] = [
-  ["doctorNameEn", "Doctor name (English)"],
-  ["doctorNameHi", "Doctor name (Hindi)"],
-  ["degreesEn", "Degrees (English)"],
-  ["degreesHi", "Degrees (Hindi)"],
-  ["titleEn", "Title (English)"],
-  ["titleHi", "Title (Hindi)"],
-  ["regNo", "Registration no."],
   ["footerNote", "Footer note"],
   ["timingEn", "Timing (use · between sessions)"],
   ["closedHi", "Closed day (Hindi)"],
@@ -598,11 +604,6 @@ function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => vo
     visit: { date: istNow().date, token: "C-01", service: "Consultation" },
     data: { complaints: "Low back pain radiating to left leg × 3 months", history: "", examination: "SLR +ve at 40° (L)", vitals: { BP: "130/84", Pulse: "78" }, diagnosis: "PIVD L4-L5", medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", instructions: "" }], investigations: [{ name: "MRI LS spine", department: null }], advice: "Avoid forward bending. Physiotherapy for 10 days.", followupDate: null, pharmacy: true },
   };
-  const lines = (k: "linesEn" | "linesHi") => (
-    <Field label={k === "linesEn" ? "Extra lines (English), one per line" : "Extra lines (Hindi), one per line"} className="sm:col-span-2">
-      <textarea className="input min-h-20" value={pad[k].join("\n")} onChange={(e) => setPad({ ...pad, [k]: e.target.value.split("\n").slice(0, 4) })} />
-    </Field>
-  );
   return (
     <div className="grid gap-6 xl:grid-cols-[1fr_1.1fr]">
       <form
@@ -618,9 +619,9 @@ function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => vo
             <input className="input" value={(pad[k] as string) ?? ""} onChange={(e) => setPad({ ...pad, [k]: e.target.value })} />
           </Field>
         ))}
-        {lines("linesEn")}
-        {lines("linesHi")}
-        <p className="text-sm text-muted sm:col-span-2">Clinic name, address and phone numbers come from Clinic info. Every prescription, old ones included, is drawn with the current pad.</p>
+        <p className="text-sm text-muted sm:col-span-2">
+          These lines are the same on every doctor's prescription. Each doctor's name, degrees, title and registration number come from their profile (Staff → Manage, or “My prescription letterhead”). Clinic name, address and phones come from Clinic info.
+        </p>
         <button type="submit" className="btn btn-primary sm:col-span-2" disabled={busy}>
           Save prescription pad
         </button>

@@ -236,6 +236,8 @@ export type AppointmentView = {
   verified_at: string | null;
   created_at: string;
   updated_at: string;
+  doctor_id: string | null;
+  doctor_name: string | null;
 };
 
 export const APPOINTMENT_SELECT = `
@@ -244,7 +246,9 @@ export const APPOINTMENT_SELECT = `
          a.service_id, s.code AS service_code, s.name_en AS service_name_en, s.name_hi AS service_name_hi,
          s.prep_hi AS service_prep_hi, s.prep_en AS service_prep_en,
          a.date, a.slot_start, a.slot_end, a.token_no, a.status, a.source, a.complaint, a.referred, a.is_followup,
-         a.verified_at, a.created_at, a.updated_at
+         a.verified_at, a.created_at, a.updated_at,
+         COALESCE(a.doctor_id, s.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1)) AS doctor_id,
+         (SELECT name FROM users WHERE id = COALESCE(a.doctor_id, s.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1))) AS doctor_name
   FROM appointments a JOIN patients p ON p.id = a.patient_id JOIN services s ON s.id = a.service_id`;
 
 export async function getAppointment(db: D1Database, id: string): Promise<AppointmentView> {

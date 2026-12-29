@@ -130,9 +130,13 @@ export async function notifyTurnSoon(env: Env, ctx: { waitUntil(p: Promise<unkno
 export async function notifyPrescription(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, appt: Pick<AppointmentView, "id" | "patient_id" | "patient_phone">) {
   const db = env.DB;
   const ok = await db.prepare("SELECT whatsapp_opt_in FROM patients WHERE id = ?").bind(appt.patient_id).first<{ whatsapp_opt_in: number }>();
-  if (!ok?.whatsapp_opt_in) return "patient has not agreed to WhatsApp messages";
-  if (!(await activeWhatsApp(env).catch(() => null))) return "WhatsApp is not connected";
+  const reason = !ok?.whatsapp_opt_in ? "patient has not agreed to WhatsApp messages" : !(await activeWhatsApp(env).catch(() => null)) ? "WhatsApp is not connected" : null;
   await insertStmt(db, { kind: "prescription_ready", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
+  if (reason) {
+    // Keep a row so the desk can see why it wasn't sent and send it by hand.
+    await db.prepare("UPDATE notifications SET status = 'skipped', last_error = ? WHERE kind = 'prescription_ready' AND appointment_id = ?").bind(reason, appt.id).run();
+    return reason;
+  }
   const row = await db.prepare("SELECT id FROM notifications WHERE kind = 'prescription_ready' AND appointment_id = ?").bind(appt.id).first<{ id: string }>();
   if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "rx_send_failed", error: String(err) }))));
   return "sending";
@@ -185,7 +189,7 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
       return { params: [firstName, formatDateLong(until, "hi"), bookUrl] };
     }
     if (n.kind === "prescription_ready") {
-      const rx = await db.prepare("SELECT id, share_token, status FROM prescriptions WHERE appointment_id = ?").bind(a.id).first<{ id: string; share_token: string; status: string }>();
+      const rx = await db.prepare("SELECT id, share_token, status FROM prescriptions WHERE appointment_id = ? AND status = 'final' ORDER BY signed_at DESC LIMIT 1").bind(a.id).first<{ id: string; share_token: string; status: string }>();
       if (!rx || rx.status !== "final") return { skip: "prescription not signed" };
       return { params: [formatDateLong(a.date, "hi"), `${env.PUBLIC_SITE_URL}/rx?id=${rx.id}&t=${rx.share_token}`] };
     }

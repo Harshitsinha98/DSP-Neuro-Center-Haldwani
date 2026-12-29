@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { sweepPrescriptions } from "./services/rxsend";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv, Env } from "./env";
 import { requireAuth } from "./lib/auth";
@@ -60,6 +61,12 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      sweepPrescriptions(env, ctx).then(
+        (r) => console.log(JSON.stringify({ msg: "rx_sweep", ...r })),
+        (err) => console.error(JSON.stringify({ msg: "rx_sweep_failed", error: String(err) })),
+      ),
+    );
     ctx.waitUntil(
       processDueNotifications(env).then(
         (r) => console.log(JSON.stringify({ msg: "reminders", ...r })),

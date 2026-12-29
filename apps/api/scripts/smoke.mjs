@@ -36,7 +36,8 @@ check("fees hidden by default", cfg.data.services.every((s) => s.fee === null));
 check("doctor phone hidden by default", cfg.data.clinic.doctorPhone === null);
 
 const days = await call("GET", "/public/services/consultation/days");
-const day = days.data.days.find((d) => d.open && d.free > 0);
+// A day with plenty of room, so the test does not depend on the time it runs.
+const day = days.data.days.find((d, i) => d.open && d.free > 0 && i > 0) ?? days.data.days.find((d) => d.open && d.free > 0);
 check("bookable day found", Boolean(day), days.data);
 check("sundays closed", days.data.days.filter((d) => new Date(d.date).getUTCDay() === 0).every((d) => !d.open));
 

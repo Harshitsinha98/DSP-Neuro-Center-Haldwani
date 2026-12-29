@@ -5,7 +5,7 @@ export type Task = {
   id: string;
   appointment_id: string;
   patient_id: string;
-  kind: "vitals" | "test" | "pharmacy" | "note";
+  kind: "vitals" | "test" | "pharmacy" | "note" | "consult";
   department: Department;
   title: string;
   instructions: string | null;
@@ -21,7 +21,7 @@ export type Task = {
   verified_at: string | null;
 };
 
-export type Visit = Appointment & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null; paid_online?: number; rx_id?: string | null; tasks: Task[] };
+export type Visit = Appointment & { stage: Stage | null; stage_at: string | null; return_to_doctor: number; sent_to_doctor_at: string | null; paid_online?: number; rx_id?: string | null; rx_ids?: string | null; rx_drafts?: number; rx_unsent?: number; rx_wa_status?: string | null; rx_wa_error?: string | null; tasks: Task[] };
 export type TeamMember = { id: string; name: string; role: string; staffType: string | null; departments: Department[] };
 
 export const OPEN = ["waiting", "pending", "in_progress"];

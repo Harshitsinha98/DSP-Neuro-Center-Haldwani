@@ -2,6 +2,7 @@
  * One bill per visit: consultation fee + every department charge + pharmacy,
  * collected at checkout in cash / UPI / card. Day-end collections report.
  */
+import { maybeSendPrescriptions } from "../services/rxsend";
 import { DEPARTMENTS, isDate, istNow, type Department } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -64,10 +65,14 @@ async function draftItems(db: D1Database, apptId: string): Promise<Item[]> {
   if (a.is_followup) items.push({ label: `${a.service_name_en} (follow-up, no fee)`, amount: 0, source: "service" });
   else items.push({ label: a.service_name_en, amount: svc?.fee ?? 0, source: "service" });
   const { results: tasks } = await db
-    .prepare("SELECT department, kind, instructions, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy') ORDER BY done_at")
+    .prepare("SELECT department, kind, title, instructions, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy','consult') ORDER BY done_at")
     .bind(apptId)
-    .all<{ department: Department; kind: string; instructions: string | null; amount: number }>();
+    .all<{ department: Department; kind: string; title: string; instructions: string | null; amount: number }>();
   for (const t of tasks) {
+    if (t.kind === "consult") {
+      items.push({ label: `Consultation · ${t.title}`.slice(0, 120), amount: t.amount, source: "consult" });
+      continue;
+    }
     const name = t.kind === "pharmacy" ? "Medicines (pharmacy)" : DEPARTMENTS[t.department]?.en ?? t.department;
     items.push({ label: t.instructions ? `${name} · ${t.instructions}`.slice(0, 120) : name, amount: t.amount, source: t.kind });
   }
@@ -120,6 +125,7 @@ billingRoutes.post("/visits/:id/bill", requirePermission("frontdesk.manage"), as
     db.prepare("UPDATE appointments SET status = 'completed', stage = 'done', stage_at = ?, status_changed_at = ?, updated_at = ? WHERE id = ?").bind(ts, ts, ts, a.id),
     auditStmt(db, me.id, "bill", "appointment", a.id, { number, total, cash: body.cash, upi: body.upi, card: body.card }),
   ]);
+  await maybeSendPrescriptions(c.env, c.executionCtx, a.id);
   return c.json({ id, number }, 201);
 });
 
