@@ -5,7 +5,7 @@ import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } f
 import { get, patch, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
-type U = { id: string; name: string; username: string; phone: string; email: string | null; role: Role; staff_type: string | null; permissions: Permission[]; departments: Department[]; active: boolean; must_change_password: boolean; last_login_at: string | null };
+type U = { id: string; name: string; username: string; phone: string | null; email: string | null; role: Role; staff_type: string | null; permissions: Permission[]; departments: Department[]; active: boolean; must_change_password: boolean; last_login_at: string | null };
 type Data = { users: U[]; presets: Record<string, Permission[]>; forbidden: Permission[] };
 
 const TYPE_LABEL: Record<string, string> = { reception: "Reception", technician: "Technician (X-ray / NCV / EEG)", nurse: "Nurse / day-care", lab: "Lab / pathology", physio: "Physiotherapist", pharmacy: "Pharmacy" };
@@ -44,7 +44,7 @@ export default function Staff() {
                     {u.id === user?.id && <span className="ml-2 text-sm font-normal text-faint">(you)</span>}
                   </p>
                   <p className="num text-sm text-muted">
-                    <span className="font-semibold text-ink-2">@{u.username}</span> · {displayMobile(u.phone)} · {u.role === "staff" ? (TYPE_LABEL[u.staff_type ?? ""] ?? "Staff") : u.role === "admin" ? "Admin" : "Doctor"}
+                    <span className="font-semibold text-ink-2">@{u.username}</span> · {u.phone ? `${displayMobile(u.phone)} · ` : ""}{u.role === "staff" ? (TYPE_LABEL[u.staff_type ?? ""] ?? "Staff") : u.role === "admin" ? "Admin" : "Doctor"}
                     {!u.active && " · disabled"}
                     {u.must_change_password && u.active && " · hasn't logged in yet"}
                   </p>
@@ -114,7 +114,7 @@ export default function Staff() {
 function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { person: U | null; data: Data; myRole: Role; myPerms: Permission[]; onClose: () => void; onSaved: (secret?: { name: string; username: string; password: string }) => void }) {
   const toast = useToast();
   const [name, setName] = useState(person?.name ?? "");
-  const [phone, setPhone] = useState(person ? person.phone.replace(/^91/, "") : "");
+  const [phone, setPhone] = useState(person?.phone ? person.phone.replace(/^91/, "") : "");
   const [username, setUsername] = useState(person?.username ?? "");
   const userOk = /^[a-z][a-z0-9._-]{2,29}$/.test(username);
   const [role, setRole] = useState<Role>(person?.role ?? "staff");
@@ -134,7 +134,7 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
           <Field label="Username (used to log in)" hint={username && !userOk ? "3-30 small letters or numbers, starting with a letter. Dot, dash and underscore allowed." : "Small letters, e.g. reception or neeraj"}>
             <input className="input font-mono" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s+/g, ""))} />
           </Field>
-          <Field label="Mobile (contact)">
+          <Field label="Mobile (optional)">
             <input className="input num" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
           </Field>
         </div>
@@ -225,15 +225,15 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || name.trim().length < 2 || !userOk || phone.replace(/\D/g, "").length < 10}
+            disabled={busy || name.trim().length < 2 || !userOk || (phone.trim() !== "" && phone.replace(/\D/g, "").length < 10)}
             onClick={async () => {
               setBusy(true);
               try {
                 if (person) {
-                  await patch(`/staff/${person.id}`, { name, username, phone, ...(person.role === "staff" ? { staffType, permissions: perms, departments: deps } : {}) });
+                  await patch(`/staff/${person.id}`, { name, username, phone: phone.trim() || null, ...(person.role === "staff" ? { staffType, permissions: perms, departments: deps } : {}) });
                   onSaved();
                 } else {
-                  const r = await post<{ temporaryPassword: string }>("/staff", { name, username, phone, role, staffType: role === "staff" ? staffType : null, permissions: role === "staff" ? perms : undefined, departments: role === "staff" ? deps : undefined });
+                  const r = await post<{ temporaryPassword: string }>("/staff", { name, username, phone: phone.trim() || null, role, staffType: role === "staff" ? staffType : null, permissions: role === "staff" ? perms : undefined, departments: role === "staff" ? deps : undefined });
                   onSaved({ name, username, password: r.temporaryPassword });
                 }
               } catch (e) {

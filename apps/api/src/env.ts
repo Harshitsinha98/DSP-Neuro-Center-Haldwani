@@ -23,7 +23,7 @@ export type Env = {
 export type AuthUser = {
   id: string;
   name: string;
-  phone: string;
+  phone: string | null;
   username: string;
   role: Role;
   staffType: string | null;

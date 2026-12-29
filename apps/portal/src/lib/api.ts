@@ -3,7 +3,7 @@ import type { Permission, Role } from "@dsp/shared";
 export type User = {
   id: string;
   name: string;
-  phone: string;
+  phone: string | null;
   username: string;
   role: Role;
   staffType: string | null;

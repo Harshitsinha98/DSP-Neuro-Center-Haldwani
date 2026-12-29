@@ -154,6 +154,10 @@ check("vitals saved", vit.status === 201, vit.data);
 const prof = await call("GET", `/patients/${pid}`, null, { staff: true });
 check("patient profile has visit, vitals, appointments", prof.data.visits?.length === 1 && prof.data.vitals?.length === 1 && prof.data.appointments?.length >= 1, prof.data);
 
+const noMobile = await call("POST", "/staff", { name: "No Mobile", username: "no.mobile", role: "staff" }, { staff: true });
+check("staff account without mobile", noMobile.status === 201, noMobile.data);
+const noMobile2 = await call("POST", "/staff", { name: "No Mobile Two", username: "no.mobile2", phone: "", role: "staff" }, { staff: true });
+check("second staff without mobile", noMobile2.status === 201, noMobile2.data);
 // Staff login and permission boundaries.
 const dupUser = await call("POST", "/staff", { name: "Again", username: "rec.desk", phone: "9822222299", role: "staff" }, { staff: true });
 check("duplicate username rejected", dupUser.status === 409, dupUser.data);

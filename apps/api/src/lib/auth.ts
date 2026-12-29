@@ -12,7 +12,7 @@ const SESSION_DAYS = 3;
 type UserRow = {
   id: string;
   name: string;
-  phone: string;
+  phone: string | null;
   username: string;
   role: Role;
   staff_type: string | null;

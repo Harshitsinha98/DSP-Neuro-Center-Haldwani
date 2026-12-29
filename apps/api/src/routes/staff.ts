@@ -56,7 +56,7 @@ staffRoutes.post("/", async (c) => {
     z.object({
       name: z.string().trim().min(2).max(80),
       username: usernameSchema,
-      phone: z.string().min(10).max(16),
+      phone: z.string().max(16).optional().nullable(),
       email: z.string().email().optional().nullable(),
       role: z.enum(ROLES),
       staffType: z.enum(STAFF_TYPES).optional().nullable(),
@@ -65,11 +65,11 @@ staffRoutes.post("/", async (c) => {
     }),
   );
   if (!canCreateRole(me.role, body.role)) throw new ApiError(403, "You can only create staff accounts");
-  const phone = normalizeIndianMobile(body.phone);
-  if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
+  const phone = body.phone?.trim() ? normalizeIndianMobile(body.phone) : null;
+  if (body.phone?.trim() && !phone) throw new ApiError(422, "phone: Enter a valid mobile number");
   const db = c.env.DB;
   if (await usernameTaken(db, body.username)) throw new ApiError(409, "This username is already taken");
-  if (await db.prepare("SELECT 1 FROM users WHERE phone = ?").bind(phone).first()) throw new ApiError(409, "An account with this mobile number already exists");
+  if (phone && (await db.prepare("SELECT 1 FROM users WHERE phone = ?").bind(phone).first())) throw new ApiError(409, "An account with this mobile number already exists");
 
   const staffType = body.role === "staff" ? (body.staffType ?? "reception") : null;
   const permissions = body.role === "staff" ? cleanStaffPermissions(body.permissions ?? STAFF_TYPE_PRESETS[staffType!], me.permissions) : [];
@@ -107,7 +107,7 @@ staffRoutes.patch("/:id", async (c) => {
     z.object({
       name: z.string().trim().min(2).max(80).optional(),
       username: usernameSchema.optional(),
-      phone: z.string().min(10).max(16).optional(),
+      phone: z.string().max(16).nullable().optional(),
       email: z.string().email().nullable().optional(),
       staffType: z.enum(STAFF_TYPES).optional(),
       permissions: permissionList.optional(),
@@ -125,9 +125,9 @@ staffRoutes.patch("/:id", async (c) => {
     values.push(body.username);
   }
   if (body.phone !== undefined) {
-    const phone = normalizeIndianMobile(body.phone);
-    if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
-    if (await db.prepare("SELECT 1 FROM users WHERE phone = ? AND id != ?").bind(phone, target.id).first()) throw new ApiError(409, "An account with this mobile number already exists");
+    const phone = body.phone?.trim() ? normalizeIndianMobile(body.phone) : null;
+    if (body.phone?.trim() && !phone) throw new ApiError(422, "phone: Enter a valid mobile number");
+    if (phone && await db.prepare("SELECT 1 FROM users WHERE phone = ? AND id != ?").bind(phone, target.id).first()) throw new ApiError(409, "An account with this mobile number already exists");
     sets.push("phone = ?");
     values.push(phone);
   }
