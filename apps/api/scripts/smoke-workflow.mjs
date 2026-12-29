@@ -351,5 +351,104 @@ check("reports include department charges", rep.charges?.some((c) => c.departmen
   check("other patients stay hidden from the restricted doctor", r.status === 403);
 }
 
+// ─── Pharmacy: stock in, bill from prescription (FEFO, GST), return, reports ──
+{
+  const ph = pharm;
+  const nextYear = `${Number(today.slice(0, 4)) + 1}-${today.slice(5, 7)}`;
+  const twoYears = `${Number(today.slice(0, 4)) + 2}-${today.slice(5, 7)}`;
+  r = await ph.call("POST", "/pharmacy/suppliers", { name: "Kumaon Pharma Distributors", gstin: "05ABCDE1234F1Z5", phone: "9811100000" });
+  check("pharmacist adds a supplier", r.status === 201, r.data);
+  const supId = r.data.id;
+  r = await ph.call("POST", "/pharmacy/items", { name: "Pregaba 75", generic: "Pregabalin 75 mg", strength: "75 mg", form: "capsule", packSize: 10, hsn: "30049099", gstRate: 12, schedule: "H1", reorderLevel: 20 });
+  check("medicine added to the list", r.status === 201, r.data);
+  const pregaba = r.data.id;
+  const etor = (await ph.call("POST", "/pharmacy/items", { name: "Etoshine 90", generic: "Etoricoxib 90 mg", strength: "90 mg", form: "tablet", packSize: 10, gstRate: 12, reorderLevel: 10 })).data.id;
+  r = await ph.call("POST", "/pharmacy/items", { name: "Pregaba 75", strength: "75 mg" });
+  check("duplicate medicine rejected", r.status === 409);
+  r = await ph.call("POST", "/pharmacy/purchases", {
+    supplierId: supId, invoiceNo: "KPD/1001", invoiceDate: today,
+    lines: [
+      { itemId: pregaba, batch: "PG-LATE", expiry: twoYears, packs: 2, ratePack: 80, mrpPack: 150, gstRate: 12 },
+      { itemId: pregaba, batch: "PG-SOON", expiry: nextYear, packs: 1, freePacks: 1, ratePack: 80, mrpPack: 150, gstRate: 12 },
+      { itemId: etor, batch: "ET1", expiry: nextYear, packs: 1, ratePack: 60, mrpPack: 110, gstRate: 12 },
+    ],
+  });
+  check("purchase entry adds stock", r.status === 201 && r.data.total === 336, r.data);
+  r = await ph.call("POST", "/pharmacy/purchases", { supplierId: supId, invoiceNo: "KPD/1001", invoiceDate: today, lines: [{ itemId: etor, batch: "X", expiry: nextYear, packs: 1, ratePack: 1, mrpPack: 2, gstRate: 12 }] });
+  check("same supplier invoice can't be entered twice", r.status === 409);
+  const items = (await ph.call("GET", "/pharmacy/items")).data.items;
+  check("stock in units (packs + free goods)", items.find((i) => i.id === pregaba)?.stock === 40 && items.find((i) => i.id === etor)?.stock === 10, items);
+  const docSearch = (await admin.call("GET", "/pharmacy/items/search?q=pregab")).data.items;
+  check("doctor's search finds medicine by salt with stock", docSearch[0]?.id === pregaba && docSearch[0].stock === 40, docSearch);
+
+  // A visit whose prescription uses the stock list.
+  const p4 = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "Pharmacy Patient", phone: "9811122266", age: 45 }, source: "phone", overbook: true })).data.appointment;
+  await desk.call("POST", `/visits/${p4.id}/arrive`);
+  await admin.call("POST", `/patients/${p4.patient_id}/vitals`, { pulse: 70 });
+  await desk.call("POST", `/visits/${p4.id}/verify`);
+  await desk.call("POST", `/visits/${p4.id}/send-to-doctor`);
+  await admin.call("PUT", `/visits/${p4.id}/prescription`, { diagnosis: "Neuropathic pain", medicines: [
+    { name: "Pregaba 75 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", itemId: pregaba },
+    { name: "Tab. Etoricoxib 90 mg", dose: "1-0-0", timing: "After food", duration: "5 days" },
+    { name: "Syp. Not In Stock", dose: "", timing: "", duration: "" },
+  ] });
+  await admin.call("POST", `/visits/${p4.id}/prescription/sign`, { whatsapp: "off" });
+  await admin.call("POST", `/visits/${p4.id}/finish`, { orders: [{ department: "pharmacy" }] });
+  const pd = (await ph.call("GET", `/pharmacy/visits/${p4.id}/draft`)).data;
+  const lp = pd.lines.find((l) => l.item?.id === pregaba);
+  const le = pd.lines.find((l) => l.item?.id === etor);
+  check("bill draft from prescription: quantities worked out", lp?.qty === 15 && le?.qty === 5 && pd.lines.some((l) => !l.item), pd.lines.map((l) => [l.medicine.name, l.item?.name, l.qty]));
+  r = await ph.call("POST", "/pharmacy/sales", { appointmentId: p4.id, taskId: pd.task.id, customerName: pd.patient.name, prescriptionIds: pd.prescriptions.map((x) => x.id), doctorName: pd.doctorName, payMode: "checkout", lines: [{ itemId: pregaba, qty: 15 }, { itemId: etor, qty: 5, discountPct: 10 }] });
+  check("GST bill created", r.status === 201 && /^PH\/\d\d-\d\d\/0001$/.test(r.data.number) && r.data.total === 275, r.data);
+  const saleId = r.data.id;
+  const sale = (await ph.call("GET", `/pharmacy/sales/${saleId}`)).data;
+  const pregLines = sale.lines.filter((l) => l.item_id === pregaba);
+  check("first-expiring batch used first (FEFO)", pregLines.length === 1 && pregLines[0].batch === "PG-SOON" && pregLines[0].qty === 15, pregLines.map((l) => [l.batch, l.qty]));
+  const tax = sale.lines.reduce((s2, l) => s2 + l.cgst + l.sgst, 0);
+  check("GST inside MRP: taxable + CGST + SGST = amount", Math.abs(sale.sale.taxable + sale.sale.cgst + sale.sale.sgst - sale.lines.reduce((s2, l) => s2 + l.amount, 0)) < 0.02 && Math.abs(sale.sale.cgst - sale.sale.sgst) < 0.02 && tax > 29, sale.sale);
+  const stockAfter = (await ph.call("GET", "/pharmacy/items")).data.items.find((i) => i.id === pregaba).stock;
+  check("stock goes down after the sale", stockAfter === 25, stockAfter);
+  const bd = (await desk.call("GET", `/visits/${p4.id}/bill-draft`)).data;
+  check("medicines bill goes to checkout with bill number", bd.items.some((i) => i.amount === 275 && i.label.includes("PH/")), bd.items);
+  const v4 = (await desk.call("GET", `/board?date=${today}`)).data.visits.find((v) => v.id === p4.id);
+  check("visit moves to checkout after pharmacy bill", v4.stage === "checkout", v4.stage);
+
+  r = await ph.call("POST", `/pharmacy/sales/${saleId}/return`, { lines: [{ lineId: sale.lines.find((l) => l.item_id === etor).id, qty: 2 }], reason: "Patient has some at home" });
+  check("return makes a credit note and lowers the visit charge", r.status === 201 && /^CN\//.test(r.data.number) && r.data.refund === "bill", r.data);
+  const bd2 = (await desk.call("GET", `/visits/${p4.id}/bill-draft`)).data;
+  check("checkout amount reduced after return", bd2.items.some((i) => i.amount === 275 - Math.round(r.data.total)), bd2.items);
+  const etStock = (await ph.call("GET", "/pharmacy/items")).data.items.find((i) => i.id === etor).stock;
+  check("returned stock is back", etStock === 7, etStock);
+
+  r = await ph.call("POST", "/pharmacy/sales", { customerName: "Walk-in Customer", customerPhone: "9800012345", payMode: "cash", lines: [{ itemId: etor, qty: 50 }] });
+  check("can't sell more than stock", r.status === 409, r.data);
+  r = await ph.call("POST", "/pharmacy/sales", { customerName: "Walk-in Customer", customerPhone: "9800012345", payMode: "cash", lines: [{ itemId: pregaba, qty: 10 }] });
+  check("H1 medicine needs doctor's name", r.status === 422, r.data);
+  r = await ph.call("POST", "/pharmacy/sales", { customerName: "Walk-in Customer", customerPhone: "9800012345", doctorName: "Dr Outside", payMode: "cash", lines: [{ itemId: pregaba, qty: 10 }] });
+  check("counter sale paid in cash", r.status === 201 && r.data.total === 150, r.data);
+  const share = (await ph.call("GET", `/pharmacy/sales/${r.data.id}/share`)).data;
+  check("bill can be sent on WhatsApp", share.waUrl?.startsWith("https://wa.me/919800012345"), share);
+  const tokRow = JSON.parse((await import("node:child_process")).execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT share_token FROM pharmacy_sales WHERE id = '${r.data.id}'`], { encoding: "utf8" }))[0].results[0];
+  const pubBill = await (await fetch(`${B}/public/pharmacy/bills/${r.data.id}?t=${tokRow.share_token}`)).json();
+  check("patient's bill link works; sale split across batches when one runs out", pubBill.sale?.number && pubBill.lines.length === 2 && pubBill.lines.some((l) => l.batch === "PG-SOON" && l.qty === 5) && pubBill.sale.share_token === undefined, pubBill.lines);
+
+  const reorder = (await ph.call("GET", "/pharmacy/reports/reorder")).data.items;
+  check("order list shows Pregaba (15 left, reorder at 20)", reorder.some((i) => i.id === pregaba && i.packs >= 1), reorder);
+  r = await ph.call("POST", "/pharmacy/orders", { supplierId: supId, lines: reorder.map((i) => ({ itemId: i.id, name: i.name, packs: i.packs })) });
+  check("purchase order from the order list", r.status === 201 && /^PO\//.test(r.data.number), r.data);
+  const poShare = (await ph.call("GET", `/pharmacy/orders/${r.data.id}/share`)).data;
+  check("purchase order can go to the supplier on WhatsApp", poShare.text.includes("Pregaba 75") && poShare.waUrl.includes("wa.me/919811100000"), poShare);
+  const exp = (await ph.call("GET", "/pharmacy/reports/expiry?days=400")).data.batches;
+  check("near-expiry report lists the batches", exp.some((b) => b.batch === "ET1"), exp);
+  const gst = (await ph.call("GET", "/pharmacy/reports/gst")).data;
+  check("GST report HSN-wise with credit note deducted", gst.rows.some((x) => x.hsn === "30049099") && gst.totals.taxable > 0 && gst.rows.some((x) => x.cnTaxable > 0), gst.rows);
+  const h1 = (await ph.call("GET", "/pharmacy/reports/h1")).data.rows;
+  check("Schedule H1 register", h1.length >= 2 && h1.every((x) => x.doctor_name), h1);
+  const salesRep = (await ph.call("GET", "/pharmacy/reports/sales")).data;
+  check("sales report", salesRep.totals.gross === 425 && salesRep.totals.returns > 0, salesRep.totals);
+  r = await desk.call("GET", "/pharmacy/items");
+  check("reception can't open pharmacy stock", r.status === 403);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

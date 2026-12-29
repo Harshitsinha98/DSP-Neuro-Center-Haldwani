@@ -18,6 +18,8 @@ import Staff from "./pages/Staff";
 import Tasks from "./pages/Tasks";
 import Receipt from "./pages/Receipt";
 import RxView from "./pages/RxView";
+import Pharmacy from "./pages/Pharmacy";
+import PharmacyBill from "./pages/PharmacyBill";
 import Tv from "./pages/Tv";
 
 function Guard({ perm, children }: { perm?: Permission; children: ReactNode }) {
@@ -49,6 +51,7 @@ function Home() {
   if (user.role === "doctor") return <Navigate to="/doctor" replace />;
   if (can("frontdesk.manage")) return <Navigate to="/desk" replace />;
   if (user.role === "admin") return <Navigate to="/desk" replace />;
+  if (can("pharmacy.manage") && user.staffType === "pharmacy") return <Navigate to="/pharmacy" replace />;
   return <Navigate to="/tasks" replace />;
 }
 
@@ -60,6 +63,8 @@ export default function App() {
       <Route path="/tv" element={<Tv />} />
       <Route path="/receipt/:id" element={<Receipt />} />
       <Route path="/rx/:id" element={<RxView />} />
+      <Route path="/pharmacy/bill/:id" element={<PharmacyBill />} />
+      <Route path="/pharmacy" element={<Guard perm="pharmacy.manage"><Pharmacy /></Guard>} />
       <Route path="/" element={<Home />} />
       <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />
       <Route path="/desk" element={<Guard perm="frontdesk.manage"><Desk /></Guard>} />

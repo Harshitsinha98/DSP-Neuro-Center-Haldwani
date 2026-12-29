@@ -2,6 +2,8 @@ User-agent: *
 Allow: /
 Disallow: /booking
 Disallow: /rx
+Disallow: /bill
+Disallow: /en/bill
 Disallow: /en/rx
 Disallow: /en/booking
 Sitemap: https://dspneurocenter.in/sitemap-index.xml

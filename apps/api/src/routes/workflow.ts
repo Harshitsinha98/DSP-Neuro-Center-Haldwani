@@ -90,7 +90,7 @@ function setStage(db: D1Database, id: string, stage: Stage, extra = "") {
  * open tests keep them in "tests"; then back to the doctor if asked, else the
  * pharmacy (waiting pharmacy tasks open up), else checkout.
  */
-async function advance(db: D1Database, apptId: string) {
+export async function advance(db: D1Database, apptId: string) {
   const a = await loadVisit(db, apptId);
   if (!a.stage || ["arrived", "vitals", "vitals_done", "ready", "with_doctor", "done"].includes(a.stage)) return;
   const { results: tasks } = await db.prepare("SELECT * FROM tasks WHERE appointment_id = ? AND kind != 'vitals'").bind(apptId).all<Task>();

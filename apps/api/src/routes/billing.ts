@@ -65,15 +65,15 @@ async function draftItems(db: D1Database, apptId: string): Promise<Item[]> {
   if (a.is_followup) items.push({ label: `${a.service_name_en} (follow-up, no fee)`, amount: 0, source: "service" });
   else items.push({ label: a.service_name_en, amount: svc?.fee ?? 0, source: "service" });
   const { results: tasks } = await db
-    .prepare("SELECT department, kind, title, instructions, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy','consult') ORDER BY done_at")
+    .prepare("SELECT department, kind, title, instructions, result_note, amount FROM tasks WHERE appointment_id = ? AND status IN ('done','verified') AND amount IS NOT NULL AND kind IN ('test','pharmacy','consult') ORDER BY done_at")
     .bind(apptId)
-    .all<{ department: Department; kind: string; title: string; instructions: string | null; amount: number }>();
+    .all<{ department: Department; kind: string; title: string; instructions: string | null; result_note: string | null; amount: number }>();
   for (const t of tasks) {
     if (t.kind === "consult") {
       items.push({ label: `Consultation · ${t.title}`.slice(0, 120), amount: t.amount, source: "consult" });
       continue;
     }
-    const name = t.kind === "pharmacy" ? "Medicines (pharmacy)" : DEPARTMENTS[t.department]?.en ?? t.department;
+    const name = t.kind === "pharmacy" ? `Medicines (pharmacy)${t.result_note?.startsWith("PH/") ? ` · bill ${t.result_note}` : ""}` : DEPARTMENTS[t.department]?.en ?? t.department;
     items.push({ label: t.instructions ? `${name} · ${t.instructions}`.slice(0, 120) : name, amount: t.amount, source: t.kind });
   }
   return items;

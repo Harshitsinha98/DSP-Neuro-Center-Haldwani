@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Lightbox, Thumbs, Uploader, VitalsForm, istDateOf, type Attachment } from "../components/records";
 import { RxAttached } from "../components/RxAttached";
+import { BillMaker } from "../components/PharmacyBill";
 import { Empty, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -81,6 +82,8 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
   const [viewer, setViewer] = useState<Attachment | null>(null);
   const [savedVitals, setSavedVitals] = useState(false);
   const [uploads, setUploads] = useState(0);
+  const [billing, setBilling] = useState(false);
+  const { can } = useAuth();
   const prof = useAsync(() => (expanded ? get<{ attachments: Attachment[]; vitals: { recorded_at: string }[] }>(`/patients/${t.patient_id}`) : Promise.resolve(null)), [expanded, t.patient_id, uploads, savedVitals]);
   const today = istNow().date;
   const todayFiles = prof.data?.attachments.filter((a) => istDateOf(a.created_at) === today) ?? [];
@@ -171,7 +174,13 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                       {prescriptions.length ? <Thumbs patientId={t.patient_id} files={prescriptions} onOpen={setViewer} size="lg" /> : <p className="text-sm text-faint">No photo of today's prescription. Ask the patient for the paper prescription.</p>}
                     </div>
                   )}
-                  {t.status === "in_progress" && (
+                  {can("pharmacy.manage") && (
+                    <button type="button" className="btn btn-ember h-14 w-full text-base" onClick={() => setBilling(true)}>
+                      <Pill size={20} weight="fill" /> Make GST bill from prescription
+                    </button>
+                  )}
+                  {billing && <BillMaker appointmentId={t.appointment_id} onClose={() => setBilling(false)} onDone={() => (setBilling(false), onChanged())} />}
+                  {t.status === "in_progress" && !can("pharmacy.manage") && (
                     <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
                       <label className="block">
                         <span className="label">Bill amount (₹)</span>
@@ -186,7 +195,7 @@ function TaskCard({ t, expanded, onToggle, onChanged }: { t: MyTask; expanded: b
                 </>
               )}
 
-              {(t.status === "in_progress" || t.kind === "vitals") && (
+              {(t.status === "in_progress" || t.kind === "vitals") && !(t.kind === "pharmacy" && can("pharmacy.manage")) && (
                 <>
                   {t.kind === "test" && (
                     <label className="block">

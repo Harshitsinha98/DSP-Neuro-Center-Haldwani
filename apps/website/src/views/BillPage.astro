@@ -1,0 +1,17 @@
+---
+import BillPatient from "../components/islands/BillPatient.tsx";
+import Layout from "../layouts/Layout.astro";
+import type { Lang } from "../data/content";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const hi = lang === "hi";
+---
+<Layout lang={lang} title={hi ? "दवा का बिल | DSP Neuro Center" : "Pharmacy bill | DSP Neuro Center"} description={hi ? "दक्ष मेडिकल स्टोर का GST बिल" : "GST bill from Daksh Medical Store"} path="/bill" noindex hideMobileBar>
+  <section class="container-x pt-28">
+    <h1 class="display no-print text-4xl sm:text-5xl">{hi ? "दवा का बिल" : "Pharmacy bill"}</h1>
+    <div class="py-8">
+      <BillPatient client:only="react" lang={lang} />
+    </div>
+  </section>
+</Layout>

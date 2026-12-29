@@ -1,6 +1,6 @@
 import type { Permission } from "@dsp/shared";
 import { formatTime12, istNow } from "@dsp/shared";
-import { Bell, CalendarCheck, ChartBar, ChecksIcon, ClipboardText, Gear, SignOut, Printer, SpeakerHigh, SpeakerSlash, Stethoscope, UserList, UsersThree, X } from "@phosphor-icons/react";
+import { Bell, CalendarCheck, ChartBar, ChecksIcon, ClipboardText, Gear, SignOut, Pill, Printer, SpeakerHigh, SpeakerSlash, Stethoscope, UserList, UsersThree, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
@@ -17,6 +17,7 @@ const NAV: { group: string; items: Item[] }[] = [
       { to: "/doctor", label: "Doctor console", icon: Stethoscope, perm: "records.clinical" },
       { to: "/desk", label: "Front desk", icon: ClipboardText, perm: "frontdesk.manage" },
       { to: "/tasks", label: "My tasks", icon: ChecksIcon, badge: "tasks" },
+      { to: "/pharmacy", label: "Pharmacy", icon: Pill, perm: "pharmacy.manage" },
       { to: "/bookings", label: "Bookings", icon: CalendarCheck, perm: "bookings.view" },
     ],
   },

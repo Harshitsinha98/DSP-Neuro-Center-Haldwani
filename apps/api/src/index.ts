@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { pharmacyPublic, pharmacyRoutes } from "./routes/pharmacy";
 import { sweepPrescriptions } from "./services/rxsend";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv, Env } from "./env";
@@ -31,6 +32,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 
 app.route("/api/public", patientAccessRoutes);
 app.route("/api/public", publicRoutes);
+app.route("/api/public/pharmacy", pharmacyPublic);
 app.route("/api/whatsapp/webhook", whatsappWebhook);
 app.route("/api/razorpay/webhook", razorpayWebhook);
 app.route("/api/auth", authRoutes);
@@ -46,6 +48,7 @@ staff.route("/whatsapp", whatsappAdminRoutes);
 staff.route("/", workflowRoutes);
 staff.route("/", billingRoutes);
 staff.route("/", prescriptionRoutes);
+staff.route("/pharmacy", pharmacyRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
