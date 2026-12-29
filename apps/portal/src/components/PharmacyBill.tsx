@@ -7,8 +7,9 @@
 import { MagnifyingGlass, Plus, Printer, QrCode, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
 import { get, post } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { QrCollect, usePayOptions } from "./QrCollect";
-import { Field, Sheet, Skeleton, useToast } from "./ui";
+import { Field, Sheet, Skeleton, useAsync, useToast } from "./ui";
 
 export type PhItem = { id: string; name: string; generic: string; strength: string; form: string; packSize: number; unit: string; hsn: string; gstRate: number; mrp: number | null; schedule: string; stock: number; nextExpiry: string | null; reorderLevel: number; manufacturer: string; rack: string; active: boolean };
 type Draft = {
@@ -17,8 +18,13 @@ type Draft = {
   prescriptions: { id: string; number: string; doctorName: string }[];
   lines: { prescriptionId: string; doctorName: string; medicine: { name: string; dose: string; timing: string; duration: string }; item: PhItem | null; qty: number | null }[];
   task: { id: string; status: string } | null;
-  existing: { id: string; number: string; total: number }[];
+  existing: { id: string; number: string; total: number; pay_mode?: string }[];
+  /** Whether the amount can still go on the visit bill (not billed yet, pharmacy task open). */
+  checkout?: { allowed: boolean; reason?: string };
 };
+type PhSettings = { taxMode: "regular" | "composition" | "unregistered"; rules: { pharmacyDiscountCapPct: number; returnDays: number } };
+/** Store GST mode and the discount cap, for the bill sheet's hints. */
+export const usePhSettings = () => useAsync(() => get<PhSettings>("/pharmacy/settings"), []);
 type Line = { key: string; item: PhItem; qty: number; discountPct: number; from?: string };
 
 export const rupee = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -82,8 +88,17 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   const [lines, setLines] = useState<Line[]>([]);
   const [missing, setMissing] = useState<Draft["lines"]>([]);
   const [customer, setCustomer] = useState({ name: "", phone: "", doctor: "" });
-  const [payMode, setPayMode] = useState<"checkout" | "cash" | "upi_qr" | "rzp_qr" | "upi" | "card">(appointmentId ? "checkout" : "cash");
+  // Cash until the draft says the visit bill can still take the medicines.
+  const [payMode, setPayMode] = useState<"checkout" | "cash" | "upi_qr" | "rzp_qr" | "upi" | "card">("cash");
   const [busy, setBusy] = useState(false);
+  // One key per sheet: a double tap or a retry after a timeout returns the same bill, not a second one.
+  const [clientKey] = useState(() => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`));
+  const { user } = useAuth();
+  const settings = usePhSettings();
+  const cap = settings.data?.rules.pharmacyDiscountCapPct ?? 20;
+  const capFor = user?.role === "admin" ? 100 : cap;
+  const taxed = settings.data ? settings.data.taxMode === "regular" : true;
+  const canCheckout = Boolean(appointmentId && draft?.checkout?.allowed);
   const opts = usePayOptions();
   // Exact bill total from the server while the QR is on screen; lines are locked meanwhile.
   const [qrAmount, setQrAmount] = useState<number | null>(null);
@@ -96,6 +111,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
     get<Draft>(`/pharmacy/visits/${appointmentId}/draft`)
       .then((d) => {
         setDraft(d);
+        if (d.checkout?.allowed) setPayMode("checkout");
         setCustomer({ name: d.patient.name, phone: d.patient.phone ? d.patient.phone.replace(/^91/, "") : "", doctor: d.doctorName ?? "" });
         setLines(d.lines.filter((l) => l.item).map((l, i) => ({ key: `${i}`, item: l.item!, qty: l.qty ?? l.item!.packSize, discountPct: 0, from: `${l.medicine.name} · ${[l.medicine.dose, l.medicine.duration].filter(Boolean).join(" × ")}` })));
         setMissing(d.lines.filter((l) => !l.item));
@@ -115,6 +131,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
     doctorName: customer.doctor.trim() || undefined,
     prescriptionIds: draft?.prescriptions.map((p) => p.id) ?? [],
     payMode: isQr ? ("upi" as const) : payMode,
+    clientKey,
     lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, discountPct: l.discountPct })),
   });
 
@@ -133,11 +150,17 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   async function save(collectId?: string) {
     setBusy(true);
     try {
-      const r = await post<{ id: string; number: string; total: number }>("/pharmacy/sales", { ...saleBody(), ...(collectId ? { collectId } : {}) });
+      const r = await post<{ id: string; number: string; total: number; repeated?: boolean }>("/pharmacy/sales", { ...saleBody(), ...(collectId ? { collectId } : {}) });
       setDone(r);
-      toast(`Bill ${r.number} · ${rupee(r.total)}`);
+      toast(r.repeated ? `Bill ${r.number} was already saved` : `Bill ${r.number} · ${rupee(r.total)}`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), "error");
+      const msg = e instanceof Error ? e.message : String(e);
+      // Reception billed the visit meanwhile: take the money here instead.
+      if (payMode === "checkout" && /collect at the pharmacy/.test(msg)) {
+        setDraft((d) => (d ? { ...d, checkout: { allowed: false, reason: msg } } : d));
+        setPayMode("cash");
+      }
+      toast(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -213,8 +236,8 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
                   </label>
                   <label>
                     <span className="sr-only">Discount %</span>
-                    <input className="input num !min-h-10 text-right" inputMode="decimal" placeholder="0" value={l.discountPct || ""} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, discountPct: Math.min(100, Number(e.target.value.replace(/[^\d.]/g, "")) || 0) } : x)))} />
-                    <span className="block text-center text-[0.65rem] text-faint">disc %</span>
+                    <input className="input num !min-h-10 text-right" inputMode="decimal" placeholder="0" value={l.discountPct || ""} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, discountPct: Math.min(capFor, Number(e.target.value.replace(/[^\d.]/g, "")) || 0) } : x)))} />
+                    <span className="block text-center text-[0.65rem] text-faint">{capFor < 100 ? `disc % (max ${capFor})` : "disc %"}</span>
                   </label>
                   <span className="num text-right font-semibold">{l.item.mrp ? rupee(Math.round(est(l) * 100) / 100) : "—"}</span>
                   <button type="button" className="grid size-10 place-items-center rounded-xl text-muted hover:bg-ember-soft hover:text-ember-deep" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label={`Remove ${l.item.name}`}>
@@ -248,7 +271,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {(
                 [
-                  ...(appointmentId ? (["checkout"] as const) : []),
+                  ...(canCheckout ? (["checkout"] as const) : []),
                   "cash",
                   ...(opts.data?.upiOwn ? (["upi_qr"] as const) : []),
                   ...(opts.data?.razorpayQr ? (["rzp_qr"] as const) : []),
@@ -263,6 +286,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               ))}
             </div>
             {payMode === "checkout" && <p className="mt-1 text-xs text-faint">Patient pays at reception together with the consultation and tests.</p>}
+            {appointmentId && draft && !canCheckout && <p className="mt-1 text-xs font-semibold text-amber">{draft.checkout?.reason ?? "Collect at the pharmacy"}</p>}
             {isQr && qrAmount != null && !paidQr && (
               <div className="mt-3">
                 <QrCollect
@@ -280,7 +304,8 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-4">
             <p className="num text-sm text-muted">
-              About <b className="text-2xl text-ink">{rupee(total)}</b> incl. GST
+              About <b className="text-2xl text-ink">{rupee(total)}</b>
+              {taxed ? " incl. GST" : ""}
               {short.length > 0 && <span className="ml-2 font-semibold text-ember-deep">· not enough stock for {short.map((l) => l.item.name).join(", ")}</span>}
             </p>
             {paidQr ? (
@@ -295,7 +320,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               )
             ) : (
               <button type="button" className="btn btn-ember h-12 px-6" disabled={busy || !lines.length || short.length > 0 || lines.some((l) => !l.qty) || customer.name.trim().length < 2 || needsDoctor} onClick={() => save()}>
-                <Plus size={18} /> {busy ? "Saving…" : "Save GST bill"}
+                <Plus size={18} /> {busy ? "Saving…" : taxed ? "Save GST bill" : "Save bill"}
               </button>
             )}
           </div>

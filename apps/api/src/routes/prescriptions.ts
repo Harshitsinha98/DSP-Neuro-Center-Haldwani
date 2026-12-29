@@ -14,6 +14,7 @@ import { ApiError, readJson } from "../lib/http";
 import { getAppointment, tokenLabel, type AppointmentView } from "../services/booking";
 import { accessFor, assertPatientAccess, getProfile, padFor } from "../services/doctors";
 import { maybeSendPrescriptions, rxSendState, sendVisitPrescriptions } from "../services/rxsend";
+import { scheduleVisitFollowups } from "../services/notifications";
 
 export const prescriptionRoutes = new Hono<AppEnv>();
 
@@ -288,11 +289,35 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   ];
   if (body.printAtReception) stmts.push(db.prepare("INSERT INTO print_jobs (id, prescription_id, target, created_by, created_at) VALUES (?, ?, 'reception', ?, ?)").bind(newId("prt"), rx.id, me.id, ts));
   await db.batch(stmts);
+  await followupFromRx(db, appt, data.followupDate, ownsVisit, me.id);
   let whatsapp: string | null = null;
   if (mode === "now") whatsapp = await sendVisitPrescriptions(c.env, c.executionCtx, appt.id);
   else if (mode === "auto") whatsapp = (await maybeSendPrescriptions(c.env, c.executionCtx, appt.id)) ?? "waiting";
   return c.json({ id: rx.id, number, whatsapp, send: await rxSendState(db, appt.id) });
 });
+
+/**
+ * Follow-up reminders from a signed prescription, the same way the doctor's
+ * Finish schedules them. The visit's own doctor sets (or clears) the date; a
+ * referred doctor's date is used when it is earlier than the one already set.
+ */
+async function followupFromRx(db: D1Database, appt: AppointmentView, date: string | null, ownsVisit: boolean, userId: string) {
+  let visit = await db.prepare("SELECT id, followup_date FROM visits WHERE appointment_id = ?").bind(appt.id).first<{ id: string; followup_date: string | null }>();
+  if (!ownsVisit) {
+    if (!date) return;
+    const ts = nowIso();
+    if (visit) {
+      await db.prepare("UPDATE visits SET followup_date = CASE WHEN followup_date IS NULL OR followup_date > ? THEN ? ELSE followup_date END, updated_at = ? WHERE id = ?").bind(date, date, ts, visit.id).run();
+    } else {
+      await db
+        .prepare("INSERT INTO visits (id, patient_id, appointment_id, date, followup_date, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(newId("vis"), appt.patient_id, appt.id, appt.date, date, userId, userId, ts, ts)
+        .run();
+    }
+    visit = await db.prepare("SELECT id, followup_date FROM visits WHERE appointment_id = ?").bind(appt.id).first<{ id: string; followup_date: string | null }>();
+  }
+  if (visit) await scheduleVisitFollowups(db, { id: visit.id, patient_id: appt.patient_id, followup_date: visit.followup_date }, appt.patient_phone);
+}
 
 /**
  * Medicine suggestions as the doctor types: their own earlier prescriptions

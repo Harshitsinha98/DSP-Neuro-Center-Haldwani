@@ -1,9 +1,11 @@
 /**
  * Take payment by QR at the counter.
  *
- * - "upi_own": the clinic's own UPI ID as a QR with the exact amount. Money
- *   goes straight to the clinic's bank; staff tap "Received" once the
- *   soundbox or bank app shows it (UTR optional).
+ * - "upi_own": a UPI ID as a QR with the exact amount (the clinic's for visit
+ *   bills, Daksh Medical Store's for pharmacy bills when set). Money goes
+ *   straight to that bank; staff tap "Received" once the soundbox or bank app
+ *   shows it, with the UTR (at least the last 6 digits) when the admin asks
+ *   for it in Settings → Billing rules.
  * - "razorpay_qr": a one-time Razorpay QR for the exact amount. The screen
  *   checks every 3 seconds and moves on by itself when the patient pays.
  */
@@ -14,11 +16,12 @@ import { get, post } from "../lib/api";
 import { useAsync } from "./ui";
 
 export type QrMethod = "upi_own" | "razorpay_qr";
-type Req = { id: string; method: QrMethod; amount: number; status: string; imageUrl: string | null; upiUrl: string | null };
-export type PayOptions = { upiOwn: boolean; upiId: string | null; razorpayQr: boolean };
+type Req = { id: string; method: QrMethod; amount: number; status: string; imageUrl: string | null; upiUrl: string | null; payee?: string | null };
+export type PayOptions = { upiOwn: boolean; upiId: string | null; payee?: string; firm?: string; razorpayQr: boolean; requireUtr?: boolean };
 
-export function usePayOptions() {
-  return useAsync(() => get<PayOptions>("/collect/options"), []);
+/** What the counter can offer. Pass "pharmacy" to get Daksh Medical Store's UPI ID. */
+export function usePayOptions(purpose: "visit" | "pharmacy" = "visit") {
+  return useAsync(() => get<PayOptions>(`/collect/options?purpose=${purpose}`), [purpose]);
 }
 
 export function UpiQr({ url, size = 220 }: { url: string; size?: number }) {
@@ -32,7 +35,7 @@ const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
  * Makes the QR when shown, and cancels it if closed before payment. Calls
  * `onPaid(collectId)` once the money is in; the parent then saves the bill.
  */
-export function QrCollect({ purpose, refId, amount, method, note, upiId, onPaid, onCancel }: { purpose: "visit" | "pharmacy"; refId?: string; amount: number; method: QrMethod; note: string; upiId?: string | null; onPaid: (collectId: string) => void; onCancel: () => void }) {
+export function QrCollect({ purpose, refId, amount, method, note, upiId, requireUtr = true, onPaid, onCancel }: { purpose: "visit" | "pharmacy"; refId?: string; amount: number; method: QrMethod; note: string; upiId?: string | null; requireUtr?: boolean; onPaid: (collectId: string) => void; onCancel: () => void }) {
   const [req, setReq] = useState<Req | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [utr, setUtr] = useState("");
@@ -88,6 +91,21 @@ export function QrCollect({ purpose, refId, amount, method, note, upiId, onPaid,
     return () => clearInterval(t);
   }, [req]);
 
+  const utrOk = /^[A-Za-z0-9]{6,30}$/.test(utr.trim());
+
+  /** Close: a Razorpay QR paid just now is kept as paid (the server checks first). */
+  async function close() {
+    if (req && req.method === "razorpay_qr" && !done.current) {
+      const r = await post<{ status?: string }>(`/collect/${req.id}/cancel`).catch(() => null);
+      if (r?.status === "paid") {
+        done.current = true;
+        onPaid(req.id);
+        return;
+      }
+    }
+    onCancel();
+  }
+
   async function received() {
     if (!req) return;
     setBusy(true);
@@ -108,9 +126,9 @@ export function QrCollect({ purpose, refId, amount, method, note, upiId, onPaid,
         <div>
           <p className="text-sm font-semibold">{method === "upi_own" ? "Scan with any UPI app" : "Razorpay QR · scan with any UPI app"}</p>
           <p className="num display text-3xl">{rupee(amount)}</p>
-          {method === "upi_own" && upiId && <p className="text-xs text-muted">Paying to {upiId}</p>}
+          {req?.payee ? <p className="text-xs text-muted">Paying to {req.payee}</p> : method === "upi_own" && upiId && <p className="text-xs text-muted">Paying to {upiId}</p>}
         </div>
-        <button type="button" className="grid size-9 place-items-center rounded-full text-muted hover:bg-rule" onClick={onCancel} aria-label="Close QR">
+        <button type="button" className="grid size-9 place-items-center rounded-full text-muted hover:bg-rule" onClick={close} aria-label="Close QR">
           <X size={18} />
         </button>
       </div>
@@ -132,8 +150,8 @@ export function QrCollect({ purpose, refId, amount, method, note, upiId, onPaid,
           </div>
           <p className="mt-2 text-xs text-muted">The amount is filled in. Check your soundbox or bank app, then tap Received.</p>
           <div className="mt-3 flex gap-2">
-            <input className="input flex-1" placeholder="UTR / last 4 digits (optional)" value={utr} onChange={(e) => setUtr(e.target.value.replace(/[^\w]/g, "").slice(0, 30))} aria-label="UTR" />
-            <button type="button" className="btn btn-ember shrink-0" disabled={busy} onClick={received}>
+            <input className="input flex-1" placeholder={requireUtr ? "UTR / last 6 digits (required)" : "UTR / last 6 digits"} value={utr} onChange={(e) => setUtr(e.target.value.replace(/[^\w]/g, "").slice(0, 30))} aria-label="UTR" />
+            <button type="button" className="btn btn-ember shrink-0" disabled={busy || (requireUtr && !utrOk)} onClick={received}>
               <CheckCircle size={18} weight="fill" /> Received
             </button>
           </div>

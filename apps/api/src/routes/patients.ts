@@ -3,14 +3,19 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { can, requirePermission } from "../lib/auth";
-import { newId } from "../lib/crypto";
+import { newId, randomToken } from "../lib/crypto";
 import { auditStmt, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, nextPatientUid, tokenLabel, type AppointmentView } from "../services/booking";
 import { VISIT_DOCTOR_SQL, accessFor, assertPatientAccess } from "../services/doctors";
 import { scheduleVisitFollowups } from "../services/notifications";
+import { directTestRoutes } from "./directTests";
 
 export const patientRoutes = new Hono<AppEnv>();
+/** Attachment actions addressed by the file id alone (mounted at /api/attachments). */
+export const attachmentRoutes = new Hono<AppEnv>();
+
+const isUniqueViolation = (err: unknown) => err instanceof Error && /UNIQUE constraint failed/i.test(err.message);
 
 const ATTACHMENT_CATEGORIES = ["xray", "ncv_emg_eeg", "mri_ct", "lab", "prescription", "receipt", "photo", "other"] as const;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -55,6 +60,35 @@ patientRoutes.get("/", requirePermission("patients.view"), async (c) => {
   return c.json({ patients: strip(results) });
 });
 
+/**
+ * Existing patients on a mobile number, with their bookings today, so staff
+ * pick the right record instead of creating a duplicate while they type.
+ */
+patientRoutes.get("/by-phone", requirePermission("patients.view"), async (c) => {
+  const phone = normalizeIndianMobile(c.req.query("phone") ?? "");
+  if (!phone) return c.json({ patients: [] });
+  const access = await accessFor(c);
+  if (access.hide.includes("contact") || access.scope === "assigned") return c.json({ patients: [] });
+  const db = c.env.DB;
+  const { results: patients } = await db
+    .prepare("SELECT id, uid, name, phone, age, gender, updated_at FROM patients WHERE phone = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 20")
+    .bind(phone)
+    .all<{ id: string }>();
+  if (!patients.length) return c.json({ patients: [] });
+  const { results: appts } = await db
+    .prepare(
+      `${APPOINTMENT_SELECT} WHERE a.patient_id IN (${patients.map(() => "?").join(",")}) AND a.date = ? AND a.status NOT IN ('cancelled','no_show') ORDER BY a.slot_start`,
+    )
+    .bind(...patients.map((p) => p.id), istNow().date)
+    .all<AppointmentView>();
+  return c.json({
+    patients: patients.map((p) => ({
+      ...p,
+      today: appts.filter((a) => a.patient_id === p.id).map((a) => ({ id: a.id, token: tokenLabel(a), service_id: a.service_id, service_name_en: a.service_name_en, slot_start: a.slot_start, status: a.status })),
+    })),
+  });
+});
+
 const patientSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: z.string().min(10).max(16),
@@ -71,6 +105,12 @@ patientRoutes.post("/", requirePermission("patients.manage"), async (c) => {
   const phone = normalizeIndianMobile(body.phone);
   if (!phone) throw new ApiError(422, "phone: Enter a valid mobile number");
   const db = c.env.DB;
+  // Same phone and same name (any case) is the same person: open that record instead.
+  const same = await db
+    .prepare("SELECT id, uid FROM patients WHERE phone = ? AND lower(trim(name)) = lower(trim(?)) AND archived = 0 AND merged_into IS NULL LIMIT 1")
+    .bind(phone, body.name)
+    .first<{ id: string; uid: string }>();
+  if (same) throw new ApiError(409, `${body.name} is already registered on this number (${same.uid})`, "duplicate");
   const id = newId("pat");
   const uid = await nextPatientUid(db);
   const ts = nowIso();
@@ -91,13 +131,20 @@ patientRoutes.get("/:id", requirePermission("patients.view"), async (c) => {
   const id = c.req.param("id");
   const patient = await db.prepare("SELECT * FROM patients WHERE id = ? OR uid = upper(?)").bind(id, id).first<any>();
   if (!patient) throw new ApiError(404, "Patient not found");
-  const access = await assertPatientAccess(c, patient.id);
   const me = c.get("user");
+  // A merged duplicate: the portal opens the kept record instead.
+  if (patient.merged_into) {
+    const kept = await db.prepare("SELECT id, uid, name FROM patients WHERE id = ?").bind(patient.merged_into).first<{ id: string; uid: string; name: string }>();
+    return c.json({ mergedInto: kept, patient: { id: patient.id, uid: patient.uid, name: patient.name, merged_into: patient.merged_into } });
+  }
+  const access = await assertPatientAccess(c, patient.id);
+  // The admin can see archived files (to restore one archived by mistake).
+  const withArchived = me.role === "admin" && c.req.query("archived") === "1";
   const [visits, vitals, attachments, appts, tasks, bills, rxs] = await Promise.all([
     db.prepare("SELECT * FROM visits WHERE patient_id = ? ORDER BY date DESC, created_at DESC LIMIT 100").bind(patient.id).all(),
     db.prepare("SELECT * FROM vitals WHERE patient_id = ? ORDER BY recorded_at DESC LIMIT 100").bind(patient.id).all(),
     db
-      .prepare("SELECT id, visit_id, task_id, category, content_type, size_bytes, caption, taken_on, created_at, uploaded_by FROM attachments WHERE patient_id = ? AND archived = 0 ORDER BY created_at DESC")
+      .prepare(`SELECT id, visit_id, task_id, category, content_type, size_bytes, caption, taken_on, created_at, uploaded_by, archived, shared_at FROM attachments WHERE patient_id = ?${withArchived ? "" : " AND archived = 0"} ORDER BY created_at DESC`)
       .bind(patient.id)
       .all(),
     db.prepare(`${APPOINTMENT_SELECT} WHERE a.patient_id = ? ORDER BY a.date DESC, a.slot_start DESC LIMIT 50`).bind(patient.id).all<AppointmentView>(),
@@ -158,10 +205,16 @@ patientRoutes.patch("/:id", requirePermission("patients.manage"), async (c) => {
   if (!sets.length) return c.json({ ok: true });
   sets.push("updated_at = ?");
   values.push(nowIso());
-  const res = await db.batch([
-    db.prepare(`UPDATE patients SET ${sets.join(", ")} WHERE id = ?`).bind(...values, id),
-    auditStmt(db, me.id, "update", "patient", id, body),
-  ]);
+  let res: D1Result[];
+  try {
+    res = await db.batch([
+      db.prepare(`UPDATE patients SET ${sets.join(", ")} WHERE id = ?`).bind(...values, id),
+      auditStmt(db, me.id, "update", "patient", id, body),
+    ]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new ApiError(409, "Another patient with this name is already registered on this number. Merge the two records instead.", "duplicate");
+    throw err;
+  }
   if (!res[0]!.meta.changes) throw new ApiError(404, "Patient not found");
   return c.json({ ok: true });
 });
@@ -324,10 +377,11 @@ patientRoutes.post("/:id/attachments", requirePermission("records.upload"), asyn
 patientRoutes.get("/:id/attachments/:attId/file", requirePermission("patients.view"), async (c) => {
   const access = await assertPatientAccess(c, c.req.param("id"));
   if (access.hide.includes("reports")) throw new ApiError(403, "Reports are hidden for your account");
-  const row = await c.env.DB.prepare("SELECT r2_key, content_type FROM attachments WHERE id = ? AND patient_id = ?")
+  const row = await c.env.DB.prepare("SELECT r2_key, content_type, archived FROM attachments WHERE id = ? AND patient_id = ?")
     .bind(c.req.param("attId"), c.req.param("id"))
-    .first<{ r2_key: string; content_type: string }>();
-  if (!row) throw new ApiError(404, "File not found");
+    .first<{ r2_key: string; content_type: string; archived: number }>();
+  // Archived files stay in storage for the admin only.
+  if (!row || (row.archived && c.get("user").role !== "admin")) throw new ApiError(404, "File not found");
   const obj = await c.env.FILES.get(row.r2_key);
   if (!obj) throw new ApiError(404, "File missing from storage");
   return new Response(obj.body, {
@@ -344,6 +398,7 @@ patientRoutes.get("/:id/attachments/:attId/file", requirePermission("patients.vi
 patientRoutes.patch("/:id/attachments/:attId", requirePermission("records.upload"), async (c) => {
   const me = c.get("user");
   const body = await readJson(c, z.object({ archived: z.boolean().optional(), caption: z.string().max(200).nullable().optional(), category: z.enum(ATTACHMENT_CATEGORIES).optional() }));
+  if (body.archived === false && me.role !== "admin") throw new ApiError(403, "Only the admin can restore an archived file");
   const db = c.env.DB;
   const res = await db.batch([
     db
@@ -354,3 +409,85 @@ patientRoutes.patch("/:id/attachments/:attId", requirePermission("records.upload
   if (!res[0]!.meta.changes) throw new ApiError(404, "File not found");
   return c.json({ ok: true });
 });
+
+// ─── Sharing a report with the patient on WhatsApp ─────────────────────────
+
+/** How long a shared report link keeps working. Sharing again renews it. */
+export const SHARE_DAYS = 90;
+
+attachmentRoutes.post("/:id/share", requirePermission("patients.view"), async (c) => {
+  const me = c.get("user");
+  const db = c.env.DB;
+  const att = await db
+    .prepare("SELECT a.id, a.patient_id, a.archived, a.share_token, a.shared_at, a.category, p.name, p.phone FROM attachments a JOIN patients p ON p.id = a.patient_id WHERE a.id = ?")
+    .bind(c.req.param("id"))
+    .first<{ id: string; patient_id: string; archived: number; share_token: string | null; shared_at: string | null; category: string; name: string; phone: string }>();
+  if (!att) throw new ApiError(404, "File not found");
+  const access = await assertPatientAccess(c, att.patient_id);
+  if (access.hide.includes("reports")) throw new ApiError(403, "Reports are hidden for your account");
+  if (att.archived) throw new ApiError(409, "This file is archived. Restore it before sharing.");
+  const ts = nowIso();
+  const expired = att.shared_at && Date.now() - new Date(att.shared_at).getTime() > SHARE_DAYS * 86_400_000;
+  if (!att.share_token) {
+    // Conditional, so two quick taps end up with the same link.
+    await db.prepare("UPDATE attachments SET share_token = ?, shared_at = ? WHERE id = ? AND share_token IS NULL").bind(randomToken(18), ts, att.id).run();
+  } else if (!att.shared_at || expired) {
+    await db.prepare("UPDATE attachments SET shared_at = ? WHERE id = ?").bind(ts, att.id).run();
+  }
+  const row = await db.prepare("SELECT share_token, shared_at FROM attachments WHERE id = ?").bind(att.id).first<{ share_token: string; shared_at: string }>();
+  await auditStmt(db, me.id, "share", "attachment", att.id, { patient: att.patient_id }).run();
+  const url = `${c.env.PUBLIC_SITE_URL}/api/public/files/${att.id}?t=${row!.share_token}`;
+  const first = att.name.trim().split(/\s+/)[0] ?? "";
+  const text = `नमस्ते ${first}, DSP Neuro Center से आपकी रिपोर्ट: ${url}\nYour report from DSP Neuro Center. यह लिंक ${SHARE_DAYS} दिन तक खुलेगा।`;
+  const phone = access.hide.includes("contact") ? null : att.phone;
+  return c.json({ url, sharedAt: row!.shared_at, phone, text, waUrl: `https://wa.me/${phone ?? ""}?text=${encodeURIComponent(text)}` });
+});
+
+// ─── Merging duplicate records (admin) ─────────────────────────────────────
+
+/** Tables that point at a patient. Found from the schema, so tables added later are moved too. */
+async function patientTables(db: D1Database): Promise<string[]> {
+  const known = ["appointments", "visits", "vitals", "attachments", "notifications", "tasks", "bills", "payments", "prescriptions", "pharmacy_sales", "lab_invoices"];
+  const { results } = await db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%patient_id%'").all<{ name: string; sql: string }>();
+  const found = results
+    .filter((t) => /^[a-z][a-z0-9_]*$/.test(t.name) && t.name !== "patients" && !t.name.startsWith("_cf") && !t.name.startsWith("d1_") && !t.name.startsWith("sqlite_"))
+    .filter((t) => /(^|[\s,(])patient_id\s+(TEXT|INTEGER)/i.test(t.sql))
+    .map((t) => t.name);
+  return [...new Set([...known.filter((k) => found.includes(k)), ...found])];
+}
+
+patientRoutes.post("/:id/merge", requirePermission("patients.manage"), async (c) => {
+  const me = c.get("user");
+  if (me.role !== "admin") throw new ApiError(403, "Only the admin can merge patient records");
+  const body = await readJson(c, z.object({ intoId: z.string().min(3).max(60) }));
+  const db = c.env.DB;
+  type P = { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null; address: string | null; whatsapp_opt_in: number; whatsapp_opt_in_at: string | null; archived: number; merged_into: string | null };
+  const load = (id: string) => db.prepare("SELECT id, uid, name, phone, age, gender, address, whatsapp_opt_in, whatsapp_opt_in_at, archived, merged_into FROM patients WHERE id = ? OR uid = upper(?)").bind(id, id).first<P>();
+  const [from, into] = await Promise.all([load(c.req.param("id")), load(body.intoId)]);
+  if (!from || !into) throw new ApiError(404, "Patient not found");
+  if (from.id === into.id) throw new ApiError(422, "Choose a different record to merge into");
+  if (from.merged_into) throw new ApiError(409, "This record was already merged");
+  if (into.merged_into || into.archived) throw new ApiError(409, "The record to keep is archived or merged. Choose the active record.");
+
+  const tables = await patientTables(db);
+  const ts = nowIso();
+  const stmts = tables.map((t) => db.prepare(`UPDATE ${t} SET patient_id = ? WHERE patient_id = ?`).bind(into.id, from.id));
+  stmts.push(
+    // Records merged into the old one earlier now point at the kept one.
+    db.prepare("UPDATE patients SET merged_into = ? WHERE merged_into = ?").bind(into.id, from.id),
+    // The kept record takes details it was missing; nothing it already has is overwritten.
+    db
+      .prepare(
+        `UPDATE patients SET age = COALESCE(age, ?), gender = COALESCE(gender, ?), address = COALESCE(address, ?),
+           whatsapp_opt_in = MAX(whatsapp_opt_in, ?), whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, ?), updated_at = ? WHERE id = ?`,
+      )
+      .bind(from.age, from.gender, from.address, from.whatsapp_opt_in, from.whatsapp_opt_in_at, ts, into.id),
+    db.prepare("UPDATE patients SET merged_into = ?, archived = 1, updated_at = ? WHERE id = ? AND merged_into IS NULL").bind(into.id, ts, from.id),
+  );
+  const res = await db.batch([...stmts, auditStmt(db, me.id, "merge", "patient", from.id, { into: into.id, fromUid: from.uid, intoUid: into.uid })]);
+  const moved = Object.fromEntries(tables.map((t, i) => [t, res[i]!.meta.changes ?? 0]).filter(([, n]) => Number(n) > 0));
+  await auditStmt(db, me.id, "merged_into", "patient", into.id, { from: from.id, moved }).run();
+  return c.json({ ok: true, keptId: into.id, keptUid: into.uid, moved });
+});
+
+patientRoutes.route("/", directTestRoutes);

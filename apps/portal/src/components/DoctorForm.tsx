@@ -1,6 +1,9 @@
 /** Doctor profile fields: letterhead block, referral fee and what of the patient file they see. */
-import { RECORD_SECTIONS, type RecordAccess, type RecordSection } from "@dsp/shared";
-import { Field, Toggle } from "./ui";
+import { RECORD_SECTIONS, formatDateLong, istNow, type RecordAccess, type RecordSection } from "@dsp/shared";
+import { Trash } from "@phosphor-icons/react";
+import { useState } from "react";
+import { del, get, post } from "../lib/api";
+import { Field, Sheet, Skeleton, Toggle, useAsync, useToast } from "./ui";
 
 export type DoctorInput = {
   nameHi: string;
@@ -117,5 +120,158 @@ export function DoctorFeeAndAccess({ d, set }: { d: DoctorInput; set: (d: Doctor
         <p className="mt-2 text-xs text-faint">Their own notes and prescriptions are always visible to them. Departments still see the prescriptions they work from.</p>
       </div>
     </div>
+  );
+}
+
+type LeaveDay = { date: string; reason: string | null; bookings: number };
+
+/**
+ * A doctor's days off. Their OPD closes for online booking on those days
+ * (staff are warned but can still book). Days that already have bookings can
+ * be cleared in one go: each patient gets the cancellation WhatsApp.
+ */
+export function DoctorLeaveSheet({ doctorId, doctorName, onClose }: { doctorId: string; doctorName: string; onClose: () => void }) {
+  const toast = useToast();
+  const today = istNow().date;
+  const list = useAsync(() => get<{ leave: LeaveDay[] }>(`/doctors/${doctorId}/leave`), [doctorId]);
+  const [pick, setPick] = useState("");
+  const [dates, setDates] = useState<string[]>([]);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [affected, setAffected] = useState<{ date: string; bookings: number }[] | null>(null);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancelDays = (days: string[]) =>
+    run(async () => {
+      let cancelled = 0;
+      let whatsapp = 0;
+      for (const date of days) {
+        const r = await post<{ cancelled: number; whatsapp: number }>(`/doctors/${doctorId}/leave/${date}/cancel-bookings`);
+        cancelled += r.cancelled;
+        whatsapp += r.whatsapp;
+      }
+      toast(`${cancelled} booking${cancelled === 1 ? "" : "s"} cancelled · ${whatsapp} WhatsApp sent`);
+      setAffected(null);
+      list.reload();
+    });
+
+  if (affected) {
+    const n = affected.reduce((a, b) => a + b.bookings, 0);
+    return (
+      <Sheet open onClose={() => setAffected(null)} title={`${n} booking${n === 1 ? "" : "s"} on these days`}>
+        <div className="space-y-4">
+          <ul className="space-y-1 text-sm">
+            {affected.map((a) => (
+              <li key={a.date}>
+                <b>{formatDateLong(a.date, "en")}</b>: {a.bookings} booking{a.bookings === 1 ? "" : "s"}
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-muted">{doctorName} is on leave. Cancel these bookings and send each patient the cancellation message on WhatsApp, or keep them and call the patients yourself.</p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn btn-ghost" onClick={() => setAffected(null)}>
+              Keep, I will call
+            </button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => cancelDays(affected.map((a) => a.date))}>
+              {busy ? "Cancelling…" : "Cancel all and send WhatsApp"}
+            </button>
+          </div>
+        </div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet open onClose={onClose} title={`Leave days · ${doctorName}`}>
+      <div className="space-y-5">
+        <p className="text-sm text-muted">On these days the doctor's OPD is closed for online booking. Reception is warned but can still book. X-ray and tests stay open.</p>
+        <div>
+          <span className="label">Add days off</span>
+          <div className="flex gap-2">
+            <input type="date" className="input num" min={today} value={pick} onChange={(e) => setPick(e.target.value)} />
+            <button type="button" className="btn btn-ghost shrink-0" disabled={!pick || dates.includes(pick)} onClick={() => (setDates([...dates, pick].sort()), setPick(""))}>
+              Add
+            </button>
+          </div>
+          {dates.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {dates.map((d) => (
+                <button key={d} type="button" className="chip bg-paper-2" onClick={() => setDates(dates.filter((x) => x !== d))} title="Remove">
+                  {formatDateLong(d, "en")} ×
+                </button>
+              ))}
+            </div>
+          )}
+          <input className="input mt-2" placeholder="Reason (optional), e.g. Conference" maxLength={80} value={reason} onChange={(e) => setReason(e.target.value)} />
+          <button
+            type="button"
+            className="btn btn-primary mt-3 w-full"
+            disabled={busy || dates.length === 0}
+            onClick={() =>
+              run(async () => {
+                const r = await post<{ affected: { date: string; bookings: number }[] }>(`/doctors/${doctorId}/leave`, { dates, reason: reason.trim() || undefined });
+                toast(`${dates.length} leave day${dates.length === 1 ? "" : "s"} saved`);
+                setDates([]);
+                setReason("");
+                list.reload();
+                if (r.affected.length) setAffected(r.affected);
+              })
+            }
+          >
+            Save leave
+          </button>
+        </div>
+        <div>
+          <span className="label">Upcoming leave</span>
+          {!list.data ? (
+            <Skeleton className="h-16" />
+          ) : list.data.leave.length === 0 ? (
+            <p className="text-sm text-faint">No leave days</p>
+          ) : (
+            <ul className="divide-y divide-rule rounded-2xl ring-1 ring-rule">
+              {list.data.leave.map((l) => (
+                <li key={l.date} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
+                  <span>
+                    <b>{formatDateLong(l.date, "en")}</b>
+                    {l.reason ? <span className="text-muted"> · {l.reason}</span> : null}
+                    {l.bookings > 0 && <span className="block text-xs text-amber">{l.bookings} booking{l.bookings === 1 ? "" : "s"} still on this day</span>}
+                  </span>
+                  <span className="flex gap-1.5">
+                    {l.bookings > 0 && (
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setAffected([{ date: l.date, bookings: l.bookings }])}>
+                        Cancel bookings
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`Remove leave on ${l.date}`}
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          await del(`/doctors/${doctorId}/leave/${l.date}`);
+                          list.reload();
+                        })
+                      }
+                    >
+                      <Trash size={15} />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Sheet>
   );
 }

@@ -1,6 +1,6 @@
 import { DEPARTMENTS, DEPARTMENT_KEYS, PERMISSIONS, STAFF_TYPES, STAFF_TYPE_DEPARTMENTS, displayMobile, type Department, type Permission, type Role } from "@dsp/shared";
-import { Copy, Stethoscope, UserPlus } from "@phosphor-icons/react";
-import { DoctorFeeAndAccess, DoctorLetterhead, EMPTY_DOCTOR, type DoctorInput } from "../components/DoctorForm";
+import { CalendarX, Copy, Stethoscope, UserPlus } from "@phosphor-icons/react";
+import { DoctorFeeAndAccess, DoctorLeaveSheet, DoctorLetterhead, EMPTY_DOCTOR, type DoctorInput } from "../components/DoctorForm";
 import { useState } from "react";
 import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, patch, post, put } from "../lib/api";
@@ -18,6 +18,7 @@ export default function Staff() {
   const [editing, setEditing] = useState<U | "new" | null>(null);
   const [secret, setSecret] = useState<{ name: string; username: string; password: string } | null>(null);
   const [myProfile, setMyProfile] = useState(false);
+  const [leaveFor, setLeaveFor] = useState<{ id: string; name: string } | null>(null);
 
   return (
     <>
@@ -60,11 +61,18 @@ export default function Staff() {
                     {u.must_change_password && u.active && " · hasn't logged in yet"}
                   </p>
                 </div>
-                {manageable && (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(u)}>
-                    Manage
-                  </button>
-                )}
+                <span className="flex gap-2">
+                  {u.doctor && u.active && (user?.role === "admin" || u.id === user?.id) && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLeaveFor({ id: u.id, name: u.name })}>
+                      <CalendarX size={16} /> Leave days
+                    </button>
+                  )}
+                  {manageable && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(u)}>
+                      Manage
+                    </button>
+                  )}
+                </span>
               </li>
             );
           })}
@@ -118,6 +126,7 @@ export default function Staff() {
         )}
       </Sheet>
       {myProfile && <MyDoctorProfile onClose={() => setMyProfile(false)} />}
+      {leaveFor && <DoctorLeaveSheet doctorId={leaveFor.id} doctorName={leaveFor.name} onClose={() => setLeaveFor(null)} />}
       {!can("staff.manage") && null}
     </>
   );

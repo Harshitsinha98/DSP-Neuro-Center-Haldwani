@@ -6,11 +6,17 @@ import { Skeleton, useAsync } from "../components/ui";
 import { get } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
+type Line = { label: string; amount: number; source?: string };
+type Firms = {
+  clinic: { items: Line[]; gross: number; discount: number; total: number };
+  lotus: { id: string | null; number: string | null; status: string | null; items: Line[]; gross: number; discount: number; total: number } | null;
+  daksh: { bills: { label: string; number: string | null; saleId: string | null; amount: number }[]; total: number } | null;
+};
 type Bill = {
   id: string;
   number: string;
   date: string;
-  items: { label: string; amount: number }[];
+  items: Line[];
   subtotal: number;
   discount: number;
   total: number;
@@ -20,6 +26,8 @@ type Bill = {
   online?: number;
   cancelled: boolean;
   cancelled_reason: string | null;
+  cancelled_at?: string | null;
+  discount_reason?: string | null;
   created_at: string;
   patient_name: string;
   patient_uid: string;
@@ -37,13 +45,16 @@ const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 export default function Receipt() {
   const { id = "" } = useParams();
   const { user, loading } = useAuth();
-  const r = useAsync(() => get<{ bill: Bill; clinic: Record<string, any>; labInvoice: { id: string; number: string; total: number; status: string } | null }>(`/bills/${id}`), [id]);
+  const r = useAsync(() => get<{ bill: Bill; clinic: Record<string, any>; labInvoice: { id: string; number: string; total: number; status: string } | null; firms?: Firms }>(`/bills/${id}`), [id]);
   useEffect(() => {
     if (r.data && new URLSearchParams(location.search).get("print")) setTimeout(() => print(), 400);
   }, [r.data]);
   if (!loading && !user) return <Navigate to="/login" replace />;
   if (!r.data) return <Skeleton className="m-6 h-96" />;
   const { bill: b, clinic } = r.data;
+  // Older responses without the split: everything shows as the clinic's.
+  const firms: Firms = r.data.firms ?? { clinic: { items: b.items, gross: b.subtotal, discount: b.discount, total: b.total }, lotus: null, daksh: null };
+  const onBehalf = Boolean(firms.lotus || firms.daksh);
   const time = new Date(b.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
   const paidBy = [b.online && `Paid online ${rupee(b.online)}`, b.cash && `Cash ${rupee(b.cash)}`, b.upi && `UPI ${rupee(b.upi)}`, b.card && `Card ${rupee(b.card)}`].filter(Boolean).join(" · ");
 
@@ -56,6 +67,13 @@ export default function Receipt() {
             Lotus Diagnostic bill {r.data.labInvoice.number}
           </a>
         )}
+        {firms.daksh?.bills
+          .filter((d) => d.saleId)
+          .map((d) => (
+            <a key={d.saleId} href={`/pharmacy/bill/${d.saleId}`} className="btn btn-ghost">
+              Daksh bill {d.number}
+            </a>
+          ))}
         <button type="button" className="btn btn-primary" onClick={() => print()}>
           <Printer size={18} /> Print
         </button>
@@ -87,7 +105,8 @@ export default function Receipt() {
             </p>
           </div>
         </div>
-        <table className="num mt-5 w-full text-sm">
+        <p className="mt-5 text-xs font-semibold tracking-wide text-muted uppercase">{clinic.nameEn}</p>
+        <table className="num mt-1 w-full text-sm">
           <thead>
             <tr className="border-b border-rule text-left text-xs text-muted">
               <th className="py-1.5 font-semibold">#</th>
@@ -96,7 +115,7 @@ export default function Receipt() {
             </tr>
           </thead>
           <tbody>
-            {b.items.map((it, i) => (
+            {firms.clinic.items.map((it, i) => (
               <tr key={i} className="border-b border-rule/60">
                 <td className="py-2 pr-2 text-muted">{i + 1}</td>
                 <td className="py-2">{it.label}</td>
@@ -105,19 +124,64 @@ export default function Receipt() {
             ))}
           </tbody>
         </table>
-        <div className="num mt-3 ml-auto w-56 space-y-1 text-sm">
-          <p className="flex justify-between">
-            <span>Subtotal</span>
-            <span>{rupee(b.subtotal)}</span>
+        <div className="num mt-2 ml-auto w-64 space-y-1 text-sm">
+          {firms.clinic.discount > 0 && (
+            <>
+              <p className="flex justify-between">
+                <span>Subtotal</span>
+                <span>{rupee(firms.clinic.gross)}</span>
+              </p>
+              <p className="flex justify-between">
+                <span>Discount</span>
+                <span>− {rupee(firms.clinic.discount)}</span>
+              </p>
+            </>
+          )}
+          <p className="flex justify-between font-semibold">
+            <span>{onBehalf ? `${clinic.nameEn}` : "Total"}</span>
+            <span>{rupee(firms.clinic.total)}</span>
           </p>
-          {b.discount > 0 && (
-            <p className="flex justify-between">
-              <span>Discount</span>
+        </div>
+
+        {onBehalf && (
+          <section className="mt-4">
+            <p className="text-xs font-semibold tracking-wide text-muted uppercase">Collected on behalf of</p>
+            <table className="num mt-1 w-full text-sm">
+              <tbody>
+                {firms.lotus && (
+                  <tr className="border-b border-rule/60 align-top">
+                    <td className="py-2">
+                      <b>Lotus Diagnostic</b> {firms.lotus.number ? <>bill {firms.lotus.number}</> : null}
+                      <span className="block text-xs text-muted">
+                        {firms.lotus.items.map((i) => i.label).join(", ")}
+                        {firms.lotus.discount > 0 ? ` · after discount ${rupee(firms.lotus.discount)}` : ""}
+                      </span>
+                    </td>
+                    <td className="py-2 text-right">{rupee(firms.lotus.total)}</td>
+                  </tr>
+                )}
+                {firms.daksh?.bills.map((d, i) => (
+                  <tr key={i} className="border-b border-rule/60">
+                    <td className="py-2">
+                      <b>Daksh Medical Store</b> {d.number ? <>bill {d.number}</> : <span className="text-muted">medicines</span>}
+                    </td>
+                    <td className="py-2 text-right">{rupee(d.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        <div className="num mt-3 ml-auto w-64 space-y-1 text-sm">
+          {b.discount > 0 && onBehalf && (
+            <p className="flex justify-between text-xs text-muted">
+              <span>Total discount{b.discount_reason ? ` (${b.discount_reason})` : ""}</span>
               <span>− {rupee(b.discount)}</span>
             </p>
           )}
           <p className="flex justify-between border-t-2 border-ink pt-1.5 text-lg font-bold">
-            <span>Paid</span>
+            <span>Total paid</span>
             <span>{rupee(b.total)}</span>
           </p>
           <p className="text-right text-xs text-muted">
@@ -125,8 +189,12 @@ export default function Receipt() {
             {b.pay_ref ? ` · ${b.pay_ref}` : ""}
           </p>
         </div>
-        {r.data.labInvoice && <p className="mt-3 text-xs text-muted">Tests included above are also on Lotus Diagnostic bill {r.data.labInvoice.number}.</p>}
-        {b.cancelled && b.cancelled_reason && <p className="mt-4 text-sm text-ember-deep">Cancelled: {b.cancelled_reason}</p>}
+        {onBehalf && <p className="mt-3 text-xs text-muted">Lotus Diagnostic and Daksh Medical Store issue their own bills (numbers above). The money for them was received at DSP Neuro Center reception.</p>}
+        {b.cancelled && b.cancelled_reason && (
+          <p className="mt-4 text-sm text-ember-deep">
+            Cancelled{b.cancelled_at ? ` on ${new Date(b.cancelled_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" })}` : ""}: {b.cancelled_reason}
+          </p>
+        )}
         <footer className="mt-10 flex items-end justify-between text-xs text-muted">
           <span>Received by {b.created_name ?? "reception"}</span>
           <span>Thank you · Get well soon</span>

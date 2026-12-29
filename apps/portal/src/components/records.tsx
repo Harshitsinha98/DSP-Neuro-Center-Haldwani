@@ -1,5 +1,5 @@
 import { istNow } from "@dsp/shared";
-import { Camera, CaretLeft, CaretRight, FilePdf, UploadSimple, X } from "@phosphor-icons/react";
+import { Camera, CaretLeft, CaretRight, FilePdf, UploadSimple, WhatsappLogo, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useRef, useState } from "react";
 import { api, post } from "../lib/api";
@@ -17,12 +17,58 @@ export const CATEGORIES: Record<string, string> = {
   other: "Other",
 };
 
-export type Attachment = { id: string; visit_id: string | null; task_id?: string | null; category: string; content_type: string; size_bytes: number; caption: string | null; taken_on: string | null; created_at: string };
+export type Attachment = { id: string; visit_id: string | null; task_id?: string | null; category: string; content_type: string; size_bytes: number; caption: string | null; taken_on: string | null; created_at: string; archived?: number; shared_at?: string | null };
 export type Vitals = { id: string; recorded_at: string; bp_systolic: number | null; bp_diastolic: number | null; pulse: number | null; spo2: number | null; temperature_f: number | null; weight_kg: number | null; height_cm: number | null; sugar_mgdl: number | null; notes: string | null };
 
 export const fileUrl = (patientId: string, a: Pick<Attachment, "id">) => `/api/patients/${patientId}/attachments/${a.id}/file`;
 export const isImage = (a: Pick<Attachment, "content_type">) => a.content_type.startsWith("image/") && a.content_type !== "image/heic";
 export const istDateOf = (iso: string) => istNow(new Date(iso)).date;
+
+/**
+ * Share a report with the patient on WhatsApp: makes (or reuses) a private
+ * link that works for 90 days and opens WhatsApp with a short message.
+ * The WhatsApp tab is opened before the request so phones don't block it.
+ */
+export async function shareOnWhatsApp(attachmentId: string) {
+  const w = window.open("", "_blank");
+  try {
+    const r = await post<{ url: string; waUrl: string; phone: string | null }>(`/attachments/${attachmentId}/share`);
+    if (w) w.location.href = r.waUrl;
+    else window.location.href = r.waUrl;
+    navigator.clipboard?.writeText(r.url).catch(() => {});
+    return r;
+  } catch (err) {
+    w?.close();
+    throw err;
+  }
+}
+
+export function ShareButton({ attachmentId, className = "btn btn-ghost btn-sm" }: { attachmentId: string; className?: string }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={busy}
+      title="Send this report to the patient on WhatsApp"
+      onClick={async (e) => {
+        e.stopPropagation();
+        setBusy(true);
+        try {
+          await shareOnWhatsApp(attachmentId);
+          toast("Link copied. WhatsApp opened with the message.");
+        } catch (err) {
+          toast(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <WhatsappLogo size={15} /> {busy ? "…" : "Share"}
+    </button>
+  );
+}
 
 const FIELDS: [string, string, string][] = [
   ["bpSystolic", "BP systolic", "120"],
@@ -212,6 +258,7 @@ export function Lightbox({ patientId, files, open, onClose }: { patientId: strin
               </span>
             </p>
             <div className="flex gap-2">
+              {!cur.archived && <ShareButton attachmentId={cur.id} className="btn btn-sm bg-white/10 text-paper" />}
               <a href={fileUrl(patientId, cur)} target="_blank" rel="noopener" className="btn btn-sm bg-white/10 text-paper">
                 Full size
               </a>

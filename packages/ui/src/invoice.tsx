@@ -1,8 +1,19 @@
 /**
  * GST tax invoice for the in-house pharmacy, as printed at the counter and
- * shown on the patient's WhatsApp link. A5-friendly, prints well in black.
+ * shown on the patient's WhatsApp link. A5-friendly, prints well in black;
+ * `paper="80mm"` / `"58mm"` gives a single-column thermal receipt.
+ *
+ * The title follows the store's GST registration at the time of sale
+ * (sale.tax_mode): regular → TAX INVOICE with CGST/SGST; composition → BILL
+ * OF SUPPLY (no tax collected); unregistered → CASH MEMO without a GSTIN.
  */
-export type InvoiceStore = { storeName: string; address: string; phone: string; gstin: string; dlNos: string; stateCode: string; stateName: string; pharmacist: string; terms: string };
+export type InvoiceStore = { storeName: string; address: string; phone: string; gstin: string; dlNos: string; stateCode: string; stateName: string; pharmacist: string; terms: string; regType?: string };
+export type InvoicePaper = "a5" | "80mm" | "58mm";
+export const INVOICE_PAPERS: { value: InvoicePaper; label: string }[] = [
+  { value: "a5", label: "A5 sheet" },
+  { value: "80mm", label: "80 mm receipt" },
+  { value: "58mm", label: "58 mm receipt" },
+];
 export type InvoiceLine = { id: string; name: string; hsn: string; batch: string; expiry: string; schedule: string; qty: number; mrp_unit: number; discount_pct: number; gst_rate: number; taxable: number; cgst: number; sgst: number; amount: number; returned_qty?: number };
 export type InvoiceSale = {
   number: string;
@@ -21,8 +32,26 @@ export type InvoiceSale = {
   status: string;
   returned: number;
   created_name?: string | null;
+  /** regular, composition or unregistered; older bills have none (they were tax invoices). */
+  tax_mode?: string | null;
 };
 export type InvoiceReturn = { number: string; total: number; created_at: string; reason: string | null };
+
+/** Title, GSTIN and tax columns for the registration the bill was made under. */
+function taxLook(sale: InvoiceSale, store: InvoiceStore) {
+  const mode = sale.tax_mode || "regular";
+  return {
+    taxed: mode === "regular",
+    title: mode === "regular" ? "TAX INVOICE" : mode === "composition" ? "BILL OF SUPPLY" : "CASH MEMO",
+    gstin: mode === "unregistered" ? "" : store.gstin,
+    note:
+      mode === "composition"
+        ? "Composition taxable person, not eligible to collect tax on supplies"
+        : mode === "unregistered"
+          ? "Bill of supply. The store is not registered under GST; no tax is charged."
+          : "",
+  };
+}
 
 const inr = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const exp = (e: string) => `${e.slice(5, 7)}/${e.slice(2, 4)}`;
@@ -47,7 +76,9 @@ function words(n: number): string {
 /** ₹1,234 → "Rupees One Thousand Two Hundred Thirty Four Only" */
 export const amountInWords = (n: number) => `Rupees ${words(Math.round(n))} Only`;
 
-export function GstInvoice({ store, sale, lines, returns = [] }: { store: InvoiceStore; sale: InvoiceSale; lines: InvoiceLine[]; returns?: InvoiceReturn[] }) {
+export function GstInvoice({ store, sale, lines, returns = [], paper = "a5", fluid = false }: { store: InvoiceStore; sale: InvoiceSale; lines: InvoiceLine[]; returns?: InvoiceReturn[]; paper?: InvoicePaper; fluid?: boolean }) {
+  if (paper !== "a5") return <GstReceipt store={store} sale={sale} lines={lines} returns={returns} paper={paper} fluid={fluid} />;
+  const look = taxLook(sale, store);
   const byRate = new Map<number, { taxable: number; cgst: number; sgst: number }>();
   for (const l of lines) {
     const cur = byRate.get(l.gst_rate) ?? { taxable: 0, cgst: 0, sgst: 0 };
@@ -68,8 +99,8 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
           <p>Phone: +{String(store.phone).replace(/^\+/, "")}</p>
         </div>
         <div className="text-right">
-          <p className="text-[14px] font-bold">TAX INVOICE</p>
-          {store.gstin && <p>GSTIN: {store.gstin}</p>}
+          <p className="text-[14px] font-bold">{look.title}</p>
+          {look.gstin && <p>GSTIN: {look.gstin}</p>}
           {store.dlNos && <p>D.L. No.: {store.dlNos}</p>}
           <p>
             State: {store.stateName} ({store.stateCode})
@@ -109,8 +140,8 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
             <th className={`${th} text-right`}>Qty</th>
             <th className={`${th} text-right`}>MRP</th>
             <th className={`${th} text-right`}>Disc%</th>
-            <th className={`${th} text-right`}>GST%</th>
-            <th className={`${th} text-right`}>Taxable</th>
+            {look.taxed && <th className={`${th} text-right`}>GST%</th>}
+            {look.taxed && <th className={`${th} text-right`}>Taxable</th>}
             <th className={`${th} text-right`}>Amount</th>
           </tr>
         </thead>
@@ -129,8 +160,8 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
               <td className={`${td} text-right`}>{l.qty}</td>
               <td className={`${td} text-right`}>{inr(l.mrp_unit)}</td>
               <td className={`${td} text-right`}>{l.discount_pct ? l.discount_pct : ""}</td>
-              <td className={`${td} text-right`}>{l.gst_rate}</td>
-              <td className={`${td} text-right`}>{inr(l.taxable)}</td>
+              {look.taxed && <td className={`${td} text-right`}>{l.gst_rate}</td>}
+              {look.taxed && <td className={`${td} text-right`}>{inr(l.taxable)}</td>}
               <td className={`${td} text-right`}>{inr(l.amount)}</td>
             </tr>
           ))}
@@ -138,7 +169,8 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
       </table>
       <section className="mt-2 grid grid-cols-[1fr_auto] gap-6">
         <div>
-          <table className="tabular-nums">
+          {look.note && <p className="mb-1 font-semibold">{look.note}</p>}
+          <table className={`tabular-nums ${look.taxed ? "" : "hidden"}`}>
             <thead>
               <tr>
                 <th className="pr-3 text-left font-semibold">GST%</th>
@@ -167,9 +199,13 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
         </div>
         <dl className="min-w-[48mm] tabular-nums">
           {[
-            ["Taxable value", sale.taxable],
-            ["CGST", sale.cgst],
-            ["SGST", sale.sgst],
+            ...(look.taxed
+              ? [
+                  ["Taxable value", sale.taxable] as const,
+                  ["CGST", sale.cgst] as const,
+                  ["SGST", sale.sgst] as const,
+                ]
+              : [["Value of goods", sale.taxable] as const]),
             ...(sale.discount ? [["Discount (incl.)", sale.discount] as const] : []),
             ["Round off", sale.round_off],
           ].map(([k, v]) => (
@@ -202,6 +238,131 @@ export function GstInvoice({ store, sale, lines, returns = [] }: { store: Invoic
   );
 }
 
+/** The pharmacy bill as a narrow single-column receipt for an 80 mm or 58 mm thermal printer (also fits a phone). */
+function GstReceipt({ store, sale, lines, returns, paper, fluid }: { store: InvoiceStore; sale: InvoiceSale; lines: InvoiceLine[]; returns: InvoiceReturn[]; paper: "80mm" | "58mm"; fluid: boolean }) {
+  const look = taxLook(sale, store);
+  const narrow = paper === "58mm";
+  const byRate = new Map<number, { taxable: number; cgst: number; sgst: number }>();
+  for (const l of lines) {
+    const cur = byRate.get(l.gst_rate) ?? { taxable: 0, cgst: 0, sgst: 0 };
+    byRate.set(l.gst_rate, { taxable: cur.taxable + l.taxable, cgst: cur.cgst + l.cgst, sgst: cur.sgst + l.sgst });
+  }
+  const time = new Date(sale.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  const small = { fontSize: narrow ? 8.5 : 9.5 };
+  const rule = "border-b border-dashed border-black";
+  const Row = ({ k, v, strong = false }: { k: string; v: string; strong?: boolean }) => (
+    <div className={`flex justify-between gap-2 ${strong ? "font-bold" : ""}`}>
+      <span>{k}</span>
+      <span className="text-right">{v}</span>
+    </div>
+  );
+  return (
+    <article
+      className="invoice relative mx-auto bg-white text-black tabular-nums ring-1 ring-black/10 print:ring-0"
+      style={{ width: fluid ? "100%" : paper, maxWidth: "100%", padding: narrow ? "2mm" : "3mm", fontSize: narrow ? 10 : 11, lineHeight: 1.3 }}
+    >
+      {sale.status === "cancelled" && (
+        <span className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -rotate-12 border-2 border-red-600/40 px-2 text-2xl font-bold text-red-600/40">CANCELLED</span>
+      )}
+      <header className={`${rule} pb-1.5 text-center`}>
+        <p className="font-bold" style={{ fontSize: narrow ? 13 : 15 }}>
+          {store.storeName}
+        </p>
+        <p>{store.address}</p>
+        <p>Ph: +{String(store.phone).replace(/^\+/, "")}</p>
+        {look.gstin && <p>GSTIN: {look.gstin}</p>}
+        {store.dlNos && <p>D.L. No.: {store.dlNos}</p>}
+        <p className="mt-1 font-bold">{look.title}</p>
+        {look.note && <p style={small}>{look.note}</p>}
+      </header>
+      <section className={`${rule} py-1.5`}>
+        <Row k="Bill No." v={sale.number} />
+        <Row k="Date" v={`${sale.date.split("-").reverse().join("-")} ${time}`} />
+        <p>
+          <b>Patient:</b> {sale.customer_name}
+        </p>
+        {sale.customer_phone && <p>Mobile: {sale.customer_phone}</p>}
+        {sale.doctor_name && <p>Dr: {sale.doctor_name}</p>}
+      </section>
+      <ul className={`${rule} py-1`}>
+        {lines.map((l, i) => (
+          <li key={l.id} className="py-0.5">
+            <p className="font-semibold">
+              {i + 1}. {l.name}
+              {l.schedule ? ` [${l.schedule}]` : ""}
+            </p>
+            <div className="flex justify-between gap-2">
+              <span>
+                {l.qty} × {inr(l.mrp_unit)}
+                {l.discount_pct ? ` −${l.discount_pct}%` : ""}
+              </span>
+              <span className="font-semibold">{inr(l.amount)}</span>
+            </div>
+            <p style={small}>
+              B: {l.batch} · Exp {exp(l.expiry)} · HSN {l.hsn}
+              {look.taxed ? ` · GST ${l.gst_rate}%` : ""}
+              {l.returned_qty ? ` · Returned ${l.returned_qty}` : ""}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {look.taxed && (
+        <table className={`${rule} w-full py-1`} style={small}>
+          <thead>
+            <tr>
+              <th className="text-left font-semibold">GST%</th>
+              <th className="text-right font-semibold">Taxable</th>
+              <th className="text-right font-semibold">CGST</th>
+              <th className="text-right font-semibold">SGST</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...byRate.entries()].map(([rate, v]) => (
+              <tr key={rate}>
+                <td>{rate}%</td>
+                <td className="text-right">{inr(v.taxable)}</td>
+                <td className="text-right">{inr(v.cgst)}</td>
+                <td className="text-right">{inr(v.sgst)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <section className={`${rule} py-1.5`}>
+        {look.taxed ? (
+          <>
+            <Row k="Taxable value" v={inr(sale.taxable)} />
+            <Row k="CGST" v={inr(sale.cgst)} />
+            <Row k="SGST" v={inr(sale.sgst)} />
+          </>
+        ) : null}
+        {sale.discount ? <Row k="Discount (incl.)" v={inr(sale.discount)} /> : null}
+        <Row k="Round off" v={inr(sale.round_off)} />
+        <div className="mt-1 flex justify-between gap-2 border-t border-black pt-1 font-bold" style={{ fontSize: narrow ? 13 : 15 }}>
+          <span>Total</span>
+          <span>₹{inr(sale.total)}</span>
+        </div>
+        {returns.map((r) => (
+          <div key={r.number} className="flex justify-between gap-2" style={small}>
+            <span>Credit note {r.number}</span>
+            <span>−{inr(r.total)}</span>
+          </div>
+        ))}
+        <p className="mt-1 font-semibold" style={small}>
+          {amountInWords(sale.total)}
+        </p>
+        <p style={small}>Paid: {sale.pay_mode === "checkout" ? "with the clinic bill" : sale.pay_mode.toUpperCase()}</p>
+      </section>
+      <footer className="pt-1.5 text-center" style={small}>
+        <p>{store.terms}</p>
+        <p className="mt-2">{store.pharmacist ? `${store.pharmacist} (Pharmacist)` : "Pharmacist"}</p>
+        {sale.created_name && <p>Billed by {sale.created_name}</p>}
+        <p className="mt-1">Thank you · Get well soon</p>
+      </footer>
+    </article>
+  );
+}
+
 export const INVOICE_PRINT_CSS = `
 @page { size: A5 landscape; margin: 6mm }
 @media print {
@@ -212,10 +373,28 @@ export const INVOICE_PRINT_CSS = `
   .no-print { display: none !important; }
 }`;
 
+/**
+ * Print CSS for the chosen paper. Receipts set no page size: thermal printer
+ * drivers use their own roll width and cut after the content.
+ */
+export function invoicePrintCss(paper: InvoicePaper = "a5") {
+  if (paper === "a5") return INVOICE_PRINT_CSS;
+  return `
+@page { margin: 0 }
+@media print {
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+  body * { visibility: hidden; }
+  .invoice, .invoice * { visibility: visible; }
+  .invoice { position: absolute; left: 0; top: 0; width: ${paper} !important; max-width: none !important; box-shadow: none !important; }
+  .no-print { display: none !important; }
+}`;
+}
+
 // ─── Lotus Diagnostic (tests) ───────────────────────────────────────────────
 
 export type LabStore = { name: string; tagline?: string; address: string; phone: string; phone2?: string; gstin: string; stateCode: string; stateName: string; terms: string };
-export type LabInvoiceLine = { name: string; sac: string; gstRate: number; amount: number; taxable: number; cgst: number; sgst: number };
+/** amount = price of the test; net = paid for it after the shared discount (older invoices have no net). */
+export type LabInvoiceLine = { name: string; sac: string; gstRate: number; amount: number; net?: number; taxable: number; cgst: number; sgst: number };
 export type LabInvoiceData = {
   number: string;
   date: string;
@@ -252,13 +431,6 @@ const ph = (n?: string) => (n ? `+91 ${String(n).replace(/^\+?91/, "")}` : "");
 export function LabInvoice({ store, invoice: inv }: { store: LabStore; invoice: LabInvoiceData }) {
   const taxed = inv.lines.some((l) => l.gstRate > 0);
   const time = new Date(inv.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
-  const paidBy = [
-    inv.cash ? "Cash" : null,
-    // "UPI QR · 4521" or "Razorpay QR · pay_…" says it already.
-    inv.upi ? (inv.pay_ref && /QR/.test(inv.pay_ref) ? inv.pay_ref : "UPI") : null,
-    inv.card ? "Card" : null,
-    inv.online ? "Online (Razorpay)" : null,
-  ].filter(Boolean);
   const th = "border-b border-black px-1.5 py-1 text-left font-semibold";
   const td = "px-1.5 py-1 align-top";
   return (
@@ -333,9 +505,8 @@ export function LabInvoice({ store, invoice: inv }: { store: LabStore; invoice: 
         <div>
           <p className="font-semibold">{amountInWords(inv.total)}</p>
           <p className="mt-1">
-            Paid{paidBy.length ? ` by ${paidBy.join(" + ")}` : ""}
-            {inv.pay_ref && !/QR/.test(inv.pay_ref) ? ` · ${inv.pay_ref}` : ""}
-            {inv.bill_number ? `, with clinic bill ${inv.bill_number}` : ""}
+            {/* Only Lotus's own amount: the visit bill's payment modes also cover clinic and pharmacy money. */}
+            Paid: ₹{inr(inv.total)} received through DSP Neuro Center reception{inv.bill_number ? `, with bill ${inv.bill_number}` : ""}.
           </p>
           {!taxed && <p className="mt-1 text-[10px]">Health care services (SAC 9993), exempt from GST. No tax charged.</p>}
         </div>

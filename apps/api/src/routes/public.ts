@@ -7,7 +7,7 @@ import type { AppEnv } from "../env";
 import { timingSafeEqual } from "../lib/crypto";
 import { auditStmt, getSettings, hitRateLimit, nowIso, rulesForService, type ServiceRow } from "../lib/db";
 import { ApiError, clientIp, readJson } from "../lib/http";
-import { createAppointment, findOrCreatePatient, getAppointment, getService, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
+import { createAppointment, findOrCreatePatient, getAppointment, getService, leaveClosures, loadDayPlan, tokenLabel, type AppointmentView } from "../services/booking";
 import { cancelAppointmentNotifications, notifyChange, queueConfirmation, scheduleAppointmentReminders, sendNotificationNow } from "../services/notifications";
 import { activeWhatsApp } from "../services/whatsapp";
 import { markPaid, paidOnline, payableOnline } from "../services/payments";
@@ -84,12 +84,14 @@ publicRoutes.get("/services/:service/days", async (c) => {
       .all<{ date: string; slot_start: string; n: number }>(),
     db.prepare("SELECT date, reason FROM closures WHERE date BETWEEN ? AND ?").bind(from, to).all<{ date: string; reason: string }>(),
   ]);
+  // The doctor's leave days close their OPD for online booking.
+  const leaveDays = await leaveClosures(db, service, from, to);
   const days = [];
   for (let i = 0; i < rules.bookingWindowDays; i++) {
     const date = addDays(from, i);
     const bookedBySlot: Record<string, number> = {};
     for (const r of counts) if (r.date === date) bookedBySlot[r.slot_start] = r.n;
-    const plan = planDay({ date, schedule: s.schedule, rules, closures, bookedBySlot, now });
+    const plan = planDay({ date, schedule: s.schedule, rules, closures: [...closures, ...leaveDays], bookedBySlot, now });
     const free = plan.sessions.flatMap((x) => x.slots).filter((x) => x.bookable).reduce((sum, x) => sum + x.available, 0);
     days.push({ date, open: plan.open, closedReason: plan.closedReason ?? null, free });
   }

@@ -5,8 +5,9 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { requirePermission } from "../lib/auth";
 import { newId, randomToken } from "../lib/crypto";
-import { auditStmt, getSettings, nowIso, putSettingStmt } from "../lib/db";
+import { auditStmt, getBillingRules, getSettings, nowIso, putSettingStmt } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
+import { cancelBookings } from "../services/booking";
 
 export const settingsRoutes = new Hono<AppEnv>();
 
@@ -76,7 +77,7 @@ settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
   const extra = await c.env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('lotus', 'payments')").all<{ key: string; value: string }>();
   const ext = Object.fromEntries(extra.results.map((r) => [r.key, JSON.parse(r.value)]));
-  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env), lotus: ext.lotus ?? null, payments: ext.payments ?? { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false } });
+  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env), lotus: ext.lotus ?? null, payments: ext.payments ?? { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false }, billing: await getBillingRules(c.env.DB) });
 });
 
 const sessionSchema = z.object({
@@ -86,6 +87,10 @@ const sessionSchema = z.object({
   start: z.string().refine(isTime),
   end: z.string().refine(isTime),
 });
+
+const UPI_RE = /^$|^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+/** Settings that move money: only the admin (role), not anyone with settings.manage. */
+const ADMIN_ONLY_KEYS = new Set(["payments", "billing"]);
 
 const settingSchemas = {
   clinic: z.object({
@@ -135,9 +140,21 @@ const settingSchemas = {
     terms: z.string().trim().max(400),
   }),
   payments: z.object({
-    upiId: z.string().trim().regex(/^$|^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, "UPI ID looks like clinicname@okhdfcbank"),
+    upiId: z.string().trim().regex(UPI_RE, "UPI ID looks like clinicname@okhdfcbank"),
     upiName: z.string().trim().min(2).max(50),
     razorpayQr: z.boolean().default(false),
+    // Lotus Diagnostic and Daksh Medical Store have their own bank accounts (separate GSTINs).
+    // Empty = counter QR pays the clinic's UPI ID.
+    lotusUpiId: z.string().trim().regex(UPI_RE, "Lotus UPI ID looks like name@bank").default(""),
+    lotusUpiName: z.string().trim().max(50).default(""),
+    dakshUpiId: z.string().trim().regex(UPI_RE, "Daksh UPI ID looks like name@bank").default(""),
+    dakshUpiName: z.string().trim().max(50).default(""),
+  }),
+  billing: z.object({
+    discountCapPct: z.number().int().min(0).max(100),
+    pharmacyDiscountCapPct: z.number().int().min(0).max(100),
+    requireUtr: z.boolean(),
+    returnDays: z.number().int().min(0).max(90),
   }),
   reminders: z.object({
     dayBeforeEnabled: z.boolean(),
@@ -161,6 +178,7 @@ settingsRoutes.put("/:key", requirePermission("settings.manage"), async (c) => {
   const key = c.req.param("key") as EditableKey;
   const schema = settingSchemas[key];
   if (!schema) throw new ApiError(404, "Unknown setting");
+  if (ADMIN_ONLY_KEYS.has(key) && c.get("user").role !== "admin") throw new ApiError(403, "Only the admin can change payment and billing settings");
   const value: any = await readJson(c, schema);
   if (key === "schedule") {
     const err = validateSchedule(value);
@@ -264,6 +282,16 @@ settingsRoutes.delete("/closures/:date", requirePermission("settings.manage"), a
     auditStmt(c.env.DB, me.id, "delete", "closure", c.req.param("date")),
   ]);
   return c.json({ ok: true });
+});
+
+/** Cancel every upcoming booking on a closed day and send each patient the cancellation WhatsApp. */
+settingsRoutes.post("/closures/:date/cancel-bookings", requirePermission("settings.manage"), async (c) => {
+  const date = c.req.param("date");
+  const db = c.env.DB;
+  if (!(await db.prepare("SELECT 1 FROM closures WHERE date = ?").bind(date).first())) throw new ApiError(404, "This day is not marked closed");
+  const { results } = await db.prepare("SELECT id FROM appointments WHERE date = ? AND status IN ('booked','confirmed') ORDER BY slot_start").bind(date).all<{ id: string }>();
+  const r = await cancelBookings(c.env, c.executionCtx, results.map((x) => x.id), "Clinic closed", c.get("user").id);
+  return c.json({ ok: true, ...r });
 });
 
 // ─── Waiting-room TV link ──────────────────────────────────────────────────

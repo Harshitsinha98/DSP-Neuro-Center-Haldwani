@@ -55,9 +55,12 @@ export const STAFF_TYPE_DEPARTMENTS: Record<string, Department[]> = {
   lab: ["pathology"],
 };
 
-export const TASK_STATUSES = ["waiting", "pending", "in_progress", "done", "verified", "cancelled"] as const;
+// awaiting_report: sample taken / scan done, the report comes later. Finished for the visit (patient can leave).
+export const TASK_STATUSES = ["waiting", "pending", "in_progress", "awaiting_report", "done", "verified", "cancelled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const OPEN_TASK: TaskStatus[] = ["waiting", "pending", "in_progress"];
+/** Work that is finished as far as the visit is concerned (and billable). */
+export const FINISHED_TASK: TaskStatus[] = ["done", "verified", "awaiting_report"];
 
 export const BUZZ_PRESETS = [
   { key: "come", en: "Please come to the cabin", hi: "केबिन में आइए" },

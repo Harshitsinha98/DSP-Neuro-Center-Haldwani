@@ -1,13 +1,14 @@
 import { displayMobile, formatDateLong, formatTime12, istNow } from "@dsp/shared";
-import { Camera, CalendarPlus, FilePdf, Prescription, Printer, Heartbeat, NotePencil, Phone, UploadSimple, WhatsappLogo } from "@phosphor-icons/react";
+import { Camera, CalendarPlus, FilePdf, Flask, GitMerge, Prescription, Printer, Heartbeat, NotePencil, Phone, UploadSimple, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import BookingSheet from "../components/BookingSheet";
 import { RxSheet } from "../components/RxAttached";
 import Timeline from "../components/Timeline";
 import type { RxData } from "@dsp/ui";
-import { Lightbox as FileLightbox } from "../components/records";
+import { Lightbox as FileLightbox, ShareButton } from "../components/records";
+import SendTestsSheet from "../components/SendTestsSheet";
 import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, statusText, useAsync, useToast } from "../components/ui";
 import { api, get, patch, post, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -15,8 +16,10 @@ import { formatBytes, prepareUpload } from "../lib/image";
 
 type Visit = { id: string; date: string; complaints: string | null; diagnosis: string | null; prescription: string | null; advice: string | null; followup_date: string | null; appointment_id: string | null; created_at: string };
 type Vitals = { id: string; recorded_at: string; bp_systolic: number | null; bp_diastolic: number | null; pulse: number | null; spo2: number | null; temperature_f: number | null; weight_kg: number | null; height_cm: number | null; sugar_mgdl: number | null; notes: string | null };
-type Attachment = { id: string; visit_id: string | null; category: string; content_type: string; size_bytes: number; caption: string | null; taken_on: string | null; created_at: string };
+type Attachment = { id: string; visit_id: string | null; category: string; content_type: string; size_bytes: number; caption: string | null; taken_on: string | null; created_at: string; archived?: number; shared_at?: string | null };
 type Profile = {
+  /** Set when this record was merged into another one; the page opens that one. */
+  mergedInto?: { id: string; uid: string; name: string } | null;
   tasks?: any[];
   patient: { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null; address: string | null; notes: string | null; whatsapp_opt_in: number };
   visits: Visit[];
@@ -47,7 +50,10 @@ export default function PatientDetail() {
   const { id = "" } = useParams();
   const { can, user } = useAuth();
   const toast = useToast();
-  const prof = useAsync(() => get<Profile>(`/patients/${id}`), [id]);
+  const navigate = useNavigate();
+  const isAdmin = user?.role === "admin";
+  const [showArchived, setShowArchived] = useState(false);
+  const prof = useAsync(() => get<Profile>(`/patients/${id}${showArchived ? "?archived=1" : ""}`), [id, showArchived]);
   const settings = useAsync(() => get<{ services: Service[] }>("/settings"), []);
   const [tab, setTab] = useState<"timeline" | "rx" | "files" | "bookings" | "details">("timeline");
   const [rxOpen, setRxOpen] = useState<string | null>(null);
@@ -57,14 +63,26 @@ export default function PatientDetail() {
   const [viewer, setViewer] = useState<Attachment | null>(null);
   const [timelineFile, setTimelineFile] = useState<Attachment | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [sendTests, setSendTests] = useState(false);
+  const [merging, setMerging] = useState(false);
   const camera = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const merged = prof.data?.mergedInto;
+  useEffect(() => {
+    if (merged) {
+      toast(`This record was merged into ${merged.name} (${merged.uid})`, "info");
+      navigate(`/patients/${merged.id}`, { replace: true });
+    }
+  }, [merged?.id]);
 
 
 
   if (prof.loading && !prof.data) return <Skeleton className="h-96" />;
   if (prof.error || !prof.data) return <Empty title="Patient not found">{prof.error}</Empty>;
+  if (prof.data.mergedInto) return <Skeleton className="h-96" />;
   const { patient } = prof.data;
+  // Archived files are only listed for the admin with "Show archived"; the timeline never shows them.
+  const activeFiles = prof.data.attachments.filter((a) => !a.archived);
   const fileUrl = (a: Attachment) => `/api/patients/${patient.id}/attachments/${a.id}/file`;
 
   const openPicker = (useCamera: boolean) => (useCamera ? camera : picker).current?.click();
@@ -93,7 +111,32 @@ export default function PatientDetail() {
             )}
           </span>
         }
+        actions={
+          <>
+            {(can("frontdesk.manage") || can("records.clinical")) && (
+              <button type="button" className="btn btn-primary" onClick={() => setSendTests(true)}>
+                <Flask size={18} /> Send for tests
+              </button>
+            )}
+            {isAdmin && (
+              <button type="button" className="btn btn-ghost" onClick={() => setMerging(true)}>
+                <GitMerge size={18} /> Merge into another record…
+              </button>
+            )}
+          </>
+        }
       />
+      {sendTests && (
+        <SendTestsSheet
+          patient={{ id: patient.id, name: patient.name, uid: patient.uid, phone: patient.phone }}
+          onClose={() => setSendTests(false)}
+          onDone={() => {
+            setSendTests(false);
+            prof.reload();
+          }}
+        />
+      )}
+      {merging && <MergeSheet from={patient} onClose={() => setMerging(false)} onDone={(keptId) => (setMerging(false), navigate(`/patients/${keptId}`))} />}
 
       <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {can("records.upload") && (
@@ -126,7 +169,7 @@ export default function PatientDetail() {
           [
             ["timeline", "Timeline"],
             ["rx", `Prescriptions (${prof.data.prescriptions?.length ?? 0})`],
-            ["files", `Files (${prof.data.attachments.length})`],
+            ["files", `Files (${activeFiles.length})`],
             ["bookings", `Bookings (${prof.data.appointments.length})`],
             ["details", "Details"],
           ] as const
@@ -140,8 +183,8 @@ export default function PatientDetail() {
 
       {tab === "timeline" && (
         <div>
-          <Timeline profile={prof.data as any} onOpenFile={(a) => setTimelineFile(a as any)} />
-          <FileLightbox patientId={patient.id} files={prof.data.attachments as any} open={timelineFile as any} onClose={() => setTimelineFile(null)} />
+          <Timeline profile={{ ...prof.data, attachments: activeFiles } as any} onOpenFile={(a) => setTimelineFile(a as any)} />
+          <FileLightbox patientId={patient.id} files={activeFiles as any} open={timelineFile as any} onClose={() => setTimelineFile(null)} />
         </div>
       )}
 
@@ -195,22 +238,29 @@ export default function PatientDetail() {
 
       {tab === "files" && (
         <div>
-          {can("records.upload") && (
-            <div className="mb-4 flex gap-2">
-              <button type="button" className="btn btn-ember" onClick={() => openPicker(true)}>
-                <Camera size={18} /> Take photo
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => openPicker(false)}>
-                <UploadSimple size={18} /> Upload files
-              </button>
-            </div>
-          )}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            {can("records.upload") && (
+              <div className="flex gap-2">
+                <button type="button" className="btn btn-ember" onClick={() => openPicker(true)}>
+                  <Camera size={18} /> Take photo
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={() => openPicker(false)}>
+                  <UploadSimple size={18} /> Upload files
+                </button>
+              </div>
+            )}
+            {isAdmin && (
+              <div className="min-w-56">
+                <Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" />
+              </div>
+            )}
+          </div>
           {prof.data.attachments.length === 0 ? (
             <Empty title="No files yet">Photograph reports, films and prescriptions from your phone. They are stored permanently.</Empty>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {prof.data.attachments.map((a) => (
-                <button key={a.id} type="button" onClick={() => setViewer(a)} className="card group overflow-hidden text-left">
+                <button key={a.id} type="button" onClick={() => setViewer(a)} className={`card group overflow-hidden text-left ${a.archived ? "opacity-60" : ""}`}>
                   <div className="aspect-[4/3] bg-paper-2">
                     {a.content_type.startsWith("image/") && a.content_type !== "image/heic" ? (
                       <img src={fileUrl(a)} alt={a.caption ?? CATEGORIES[a.category]} loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" />
@@ -221,7 +271,10 @@ export default function PatientDetail() {
                     )}
                   </div>
                   <div className="p-3">
-                    <p className="text-sm font-semibold">{CATEGORIES[a.category] ?? a.category}</p>
+                    <p className="flex items-center justify-between gap-2 text-sm font-semibold">
+                      {CATEGORIES[a.category] ?? a.category}
+                      {a.archived ? <span className="chip bg-ember-soft text-ember-deep">Archived</span> : a.shared_at ? <span className="chip bg-sage-soft text-sage">Shared</span> : null}
+                    </p>
                     <p className="num text-xs text-muted">
                       {formatDateLong(a.taken_on ?? istDateOf(a.created_at), "en")} · {formatBytes(a.size_bytes)}
                     </p>
@@ -300,10 +353,29 @@ export default function PatientDetail() {
                 {formatDateLong(istDateOf(viewer.created_at), "en")} · {formatBytes(viewer.size_bytes)}
               </p>
               <div className="flex gap-2">
+                {!viewer.archived && <ShareButton attachmentId={viewer.id} />}
                 <a href={fileUrl(viewer)} target="_blank" rel="noopener" className="btn btn-ghost btn-sm">
                   Full size
                 </a>
-                {can("records.upload") && (
+                {viewer.archived && isAdmin ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={async () => {
+                      try {
+                        await patch(`/patients/${patient.id}/attachments/${viewer.id}`, { archived: false });
+                        toast("File restored to the record");
+                        setViewer(null);
+                        prof.reload();
+                      } catch (e) {
+                        toast(e instanceof Error ? e.message : String(e), "error");
+                      }
+                    }}
+                  >
+                    Restore
+                  </button>
+                ) : null}
+                {can("records.upload") && !viewer.archived && (
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
@@ -609,21 +681,14 @@ function NewRxSheet({ patientId, appointments, onClose }: { patientId: string; a
   const doctorId = admin ? as || doctors.data?.doctors.find((d) => d.isPrimary)?.id || "" : user?.id ?? "";
   const go = (apptId: string) => navigate(`/visits/${apptId}/rx${admin && doctorId ? `?as=${doctorId}` : ""}`);
   const visits = appointments.filter((a) => a.status !== "cancelled").slice(0, 8);
-  const today = istNow().date;
   const opd = services.data?.services.filter((s) => s.active) ?? [];
   const serviceId = svc || opd.find((s) => s.category === "consultation")?.id || opd[0]?.id || "";
   async function walkIn() {
     setBusy(true);
     try {
-      const plan = await get<{ plan: { sessions: { slots: { start: string }[] }[] } }>(`/appointments/plan?date=${today}&service=${serviceId}`);
-      const slots = plan.plan.sessions.flatMap((s) => s.slots);
-      const nowMin = istNow().minutes;
-      const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-      const slot = slots.find((s) => toMin(s.start) >= nowMin - 15)?.start ?? slots.at(-1)?.start;
-      if (!slot) throw new Error("The clinic is closed today for this service. Choose one of the visits above.");
-      const r = await post<{ appointment: { id: string } }>("/appointments", { serviceId, date: today, slot, patientId, source: "walk_in", overbook: true });
-      if (can("frontdesk.manage")) await post(`/visits/${r.appointment.id}/arrive`).catch(() => {});
-      go(r.appointment.id);
+      // Straight into this doctor's cabin (with_doctor), so the doctor can finish the visit afterwards.
+      const r = await post<{ appointmentId: string }>(`/patients/${patientId}/walk-in-to-doctor${admin && doctorId ? `?as=${doctorId}` : ""}`, { serviceId });
+      go(r.appointmentId);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
@@ -645,10 +710,10 @@ function NewRxSheet({ patientId, appointments, onClose }: { patientId: string; a
             </select>
           </Field>
         )}
-        {can("bookings.manage") && (
+        {can("records.clinical") && (
           <div className="rounded-2xl bg-paper-2 p-4">
             <p className="font-semibold">Today, without a booking</p>
-            <p className="mt-0.5 text-sm text-muted">Opens a walk-in visit for today, so the prescription, bill and WhatsApp work as usual.</p>
+            <p className="mt-0.5 text-sm text-muted">Opens today's visit straight in the doctor's cabin, so the prescription, finish, bill and WhatsApp work as usual.</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <select className="input !w-auto flex-1" value={serviceId} onChange={(e) => setSvc(e.target.value)} aria-label="Service">
                 {opd.map((s) => (
@@ -682,6 +747,97 @@ function NewRxSheet({ patientId, appointments, onClose }: { patientId: string; a
           <p className="mt-2 text-xs text-faint">If a prescription already exists for that visit and doctor, it opens for editing.</p>
         </div>
       </div>
+    </Sheet>
+  );
+}
+
+type MergeHit = { id: string; uid: string; name: string; phone: string | null; age: number | null; gender: string | null };
+
+/**
+ * Admin: fold a duplicate record into the one to keep. Every visit, bill,
+ * report and prescription moves to the kept record; this one is archived and
+ * opening it later goes to the kept one.
+ */
+function MergeSheet({ from, onClose, onDone }: { from: Profile["patient"]; onClose: () => void; onDone: (keptId: string) => void }) {
+  const toast = useToast();
+  const [q, setQ] = useState(from.phone ? from.phone.slice(-10) : "");
+  const [hits, setHits] = useState<MergeHit[]>([]);
+  const [into, setInto] = useState<MergeHit | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (q.trim().length < 2) return setHits([]);
+    const t = setTimeout(() => get<{ patients: MergeHit[] }>(`/patients?q=${encodeURIComponent(q.trim())}`).then((r) => setHits(r.patients.filter((p) => p.id !== from.id))).catch(() => {}), 250);
+    return () => clearTimeout(t);
+  }, [q, from.id]);
+  const card = (p: MergeHit | Profile["patient"], tone: string, label: string) => (
+    <div className={`rounded-2xl px-4 py-3 ${tone}`}>
+      <p className="text-xs font-semibold tracking-wide uppercase opacity-70">{label}</p>
+      <p className="font-semibold">{p.name}</p>
+      <p className="num text-sm">
+        {p.uid}
+        {p.phone ? ` · ${displayMobile(p.phone)}` : ""}
+        {p.age ? ` · ${p.age}y` : ""}
+        {p.gender ? ` · ${p.gender}` : ""}
+      </p>
+    </div>
+  );
+  return (
+    <Sheet open onClose={onClose} title={into ? "Merge these records?" : `Merge ${from.name} into…`} wide>
+      {!into ? (
+        <div className="space-y-3">
+          <p className="text-sm text-muted">Find the record to keep. Everything on this record moves there.</p>
+          <input className="input" placeholder="Mobile, name or patient ID" value={q} onChange={(e) => setQ(e.target.value)} />
+          <ul className="max-h-72 divide-y divide-rule overflow-y-auto rounded-xl ring-1 ring-rule">
+            {hits.map((h) => (
+              <li key={h.id}>
+                <button type="button" className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-paper-2" onClick={() => setInto(h)}>
+                  <span>
+                    <span className="font-medium">{h.name}</span>
+                    <span className="num ml-2 text-sm text-muted">{h.uid}</span>
+                  </span>
+                  <span className="num text-sm text-muted">{h.phone ? displayMobile(h.phone) : ""}</span>
+                </button>
+              </li>
+            ))}
+            {hits.length === 0 && <li className="px-4 py-3 text-sm text-faint">{q.trim().length < 2 ? "Type to search" : "No other record found"}</li>}
+          </ul>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {card(from, "bg-ember-soft text-ember-deep", "Archive this one")}
+            {card(into, "bg-sage-soft text-ink", "Keep this one")}
+          </div>
+          <p className="text-sm text-ink-2">
+            Visits, bookings, vitals, reports, tests, prescriptions, bills and pharmacy sales of <b>{from.uid}</b> move to <b>{into.uid}</b>. Age, gender and address fill in only where the kept record is blank. This cannot be undone from the portal.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-ghost" onClick={() => setInto(null)}>
+              Back
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const r = await post<{ keptId: string; moved: Record<string, number> }>(`/patients/${from.id}/merge`, { intoId: into.id });
+                  const n = Object.values(r.moved).reduce((a, b) => a + b, 0);
+                  toast(`Merged into ${into.uid} · ${n} item${n === 1 ? "" : "s"} moved`);
+                  onDone(r.keptId);
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Merging…" : `Merge into ${into.uid}`}
+            </button>
+          </div>
+        </div>
+      )}
     </Sheet>
   );
 }

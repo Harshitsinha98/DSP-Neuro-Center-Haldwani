@@ -19,7 +19,8 @@ type AllSettings = {
   razorpayReady: boolean;
   reminders: Record<string, any>;
   lotus: LotusSettings | null;
-  payments: { upiId: string; upiName: string; razorpayQr: boolean };
+  payments: { upiId: string; upiName: string; razorpayQr: boolean; lotusUpiId?: string; lotusUpiName?: string; dakshUpiId?: string; dakshUpiName?: string };
+  billing?: BillingRules;
   services: Service[];
   closures: { date: string; reason: string }[];
 };
@@ -34,6 +35,7 @@ const TABS = [
   ["rxpad", "Prescription pad"],
   ["tests", "Tests & rates"],
   ["payments", "Payments"],
+  ["billing", "Billing rules"],
   ["lotus", "Lotus Diagnostic"],
   ["clinic", "Clinic info"],
 ] as const;
@@ -66,6 +68,7 @@ export default function Settings() {
           {tab === "clinic" && <Clinic data={s.data} onSaved={s.reload} />}
           {tab === "tests" && <TestsSettings />}
           {tab === "payments" && <PaymentSettings data={s.data} onSaved={s.reload} />}
+          {tab === "billing" && <BillingRulesForm data={s.data} onSaved={s.reload} />}
           {tab === "lotus" && <LotusSettingsForm data={s.data} onSaved={s.reload} />}
         </>
       )}
@@ -370,15 +373,52 @@ function Holidays({ data, onSaved }: { data: AllSettings; onSaved: () => void })
   const toast = useToast();
   const [date, setDate] = useState(istNow().date);
   const [reason, setReason] = useState("");
+  // A closed day that still has bookings: cancel them all with WhatsApp, or keep and call.
+  const [withBookings, setWithBookings] = useState<{ date: string; n: number } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   return (
     <div className="grid gap-6 lg:grid-cols-[22rem_1fr]">
+      <Sheet open={!!withBookings} onClose={() => setWithBookings(null)} title={withBookings ? `${withBookings.n} booking${withBookings.n === 1 ? "" : "s"} on this day` : ""}>
+        {withBookings && (
+          <div className="space-y-4">
+            <p className="text-sm text-muted">
+              The clinic is now closed on <b>{formatDateLong(withBookings.date, "en")}</b>. Cancel these bookings and send each patient the cancellation message on WhatsApp, or keep them and call the patients yourself.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn btn-ghost" onClick={() => setWithBookings(null)}>
+                Keep, I will call
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={cancelling}
+                onClick={async () => {
+                  setCancelling(true);
+                  try {
+                    const r = await post<{ cancelled: number; whatsapp: number }>(`/settings/closures/${withBookings.date}/cancel-bookings`);
+                    toast(`${r.cancelled} booking${r.cancelled === 1 ? "" : "s"} cancelled · ${r.whatsapp} WhatsApp sent`);
+                    setWithBookings(null);
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : String(err), "error");
+                  } finally {
+                    setCancelling(false);
+                  }
+                }}
+              >
+                {cancelling ? "Cancelling…" : "Cancel all and send WhatsApp"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Sheet>
       <form
         className="card h-fit space-y-4 p-5"
         onSubmit={async (e) => {
           e.preventDefault();
           try {
             const r = await post<{ affectedBookings: number }>("/settings/closures", { date, reason });
-            toast(r.affectedBookings ? `Closed. ${r.affectedBookings} existing booking(s) on this day need a call.` : "Holiday added", r.affectedBookings ? "info" : "ok");
+            toast("Holiday added");
+            if (r.affectedBookings) setWithBookings({ date, n: r.affectedBookings });
             setReason("");
             onSaved();
           } catch (err) {
@@ -890,8 +930,11 @@ function TestSheet({ test, defaultCat, onClose, onSaved }: { test: LabTest | nul
 // ─── Payments ───────────────────────────────────────────────────────────────
 
 function PaymentSettings({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
-  const [p, setP] = useState(data.payments);
+  const [p, setP] = useState({ lotusUpiId: "", lotusUpiName: "", dakshUpiId: "", dakshUpiName: "", ...data.payments });
   const { busy, save } = useSave();
+  const { user } = useAuth();
+  // UPI IDs move money: only the admin can change them.
+  const admin = user?.role === "admin";
   const preview = p.upiId && /^[\w.-]{2,256}@[a-zA-Z]{2,64}$/.test(p.upiId) ? `upi://pay?pa=${encodeURIComponent(p.upiId)}&pn=${encodeURIComponent(p.upiName)}&am=1.00&cu=INR&tn=Test` : null;
   return (
     <form
@@ -917,7 +960,26 @@ function PaymentSettings({ data, onSaved }: { data: AllSettings; onSaved: () => 
           <p className="mt-1 text-sm text-muted">A one-time QR for the exact amount; the screen moves on by itself when the patient pays. Razorpay's fee applies (about 2%). Needs Razorpay keys (Services & fees tab) and the QR Codes feature turned on by Razorpay support.</p>
           <Toggle checked={p.razorpayQr} onChange={(v) => setP({ ...p, razorpayQr: v })} label="Offer Razorpay QR at the counter" hint={data.razorpayReady ? "Razorpay keys are saved" : "Add Razorpay keys first"} />
         </div>
-        <button type="submit" className="btn btn-primary w-full" disabled={busy}>
+        <div className="border-t border-rule pt-4">
+          <h3 className="font-semibold">Daksh Medical Store and Lotus Diagnostic</h3>
+          <p className="mt-1 text-sm text-muted">Each has its own GSTIN and bank account. The pharmacy counter QR pays Daksh's UPI ID when set (else the clinic's). Reception collects one payment for the whole visit into the clinic's account; see Reports → Firm settlement for what to transfer.</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Daksh Medical Store UPI ID" hint="Empty = pharmacy QR uses the clinic's UPI ID">
+            <input className="input" value={p.dakshUpiId} onChange={(e) => setP({ ...p, dakshUpiId: e.target.value.trim() })} placeholder="name@bank" />
+          </Field>
+          <Field label="Name shown (Daksh)">
+            <input className="input" value={p.dakshUpiName} onChange={(e) => setP({ ...p, dakshUpiName: e.target.value })} placeholder="Daksh Medical Store" />
+          </Field>
+          <Field label="Lotus Diagnostic UPI ID" hint="For your records and settlement; visit bills are paid to the clinic">
+            <input className="input" value={p.lotusUpiId} onChange={(e) => setP({ ...p, lotusUpiId: e.target.value.trim() })} placeholder="name@bank" />
+          </Field>
+          <Field label="Name shown (Lotus)">
+            <input className="input" value={p.lotusUpiName} onChange={(e) => setP({ ...p, lotusUpiName: e.target.value })} placeholder="Lotus Diagnostic" />
+          </Field>
+        </div>
+        {!admin && <p className="text-sm text-muted">Only the admin can change payment settings.</p>}
+        <button type="submit" className="btn btn-primary w-full" disabled={busy || !admin}>
           Save payment settings
         </button>
       </div>
@@ -932,6 +994,45 @@ function PaymentSettings({ data, onSaved }: { data: AllSettings; onSaved: () => 
           <p className="py-10 text-sm text-faint">Enter a UPI ID to see a test QR</p>
         )}
       </div>
+    </form>
+  );
+}
+
+// ─── Billing rules ──────────────────────────────────────────────────────────
+
+type BillingRules = { discountCapPct: number; pharmacyDiscountCapPct: number; requireUtr: boolean; returnDays: number };
+
+function BillingRulesForm({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
+  const [b, setB] = useState<BillingRules>(data.billing ?? { discountCapPct: 10, pharmacyDiscountCapPct: 20, requireUtr: true, returnDays: 7 });
+  const { busy, save } = useSave();
+  const { user } = useAuth();
+  const admin = user?.role === "admin";
+  const num = (k: keyof BillingRules, max: number) => (e: { target: { value: string } }) => setB({ ...b, [k]: Math.min(max, Number(e.target.value.replace(/\D/g, "")) || 0) });
+  return (
+    <form
+      className="card max-w-xl space-y-4 p-5"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (await save(() => put("/settings/billing", b), "Billing rules saved")) onSaved();
+      }}
+    >
+      <p className="text-sm text-muted">Money rules for reception and the pharmacy. The admin is not limited by the discount caps.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Visit bill discount cap (%)" hint="Of the clinic + test charges; medicines are not discounted on the visit bill">
+          <input className="input num" inputMode="numeric" value={b.discountCapPct} onChange={num("discountCapPct", 100)} />
+        </Field>
+        <Field label="Pharmacy discount cap (%)" hint="Per pharmacy bill">
+          <input className="input num" inputMode="numeric" value={b.pharmacyDiscountCapPct} onChange={num("pharmacyDiscountCapPct", 100)} />
+        </Field>
+        <Field label="Medicine returns allowed for (days)" hint="After the sale date">
+          <input className="input num" inputMode="numeric" value={b.returnDays} onChange={num("returnDays", 90)} />
+        </Field>
+      </div>
+      <Toggle checked={b.requireUtr} onChange={(v) => setB({ ...b, requireUtr: v })} label="Ask for the UPI UTR / card slip number" hint="UPI and card payments need a reference (at least the last 6 digits of the UTR). A UTR can be used only once." />
+      {!admin && <p className="text-sm text-muted">Only the admin can change billing rules.</p>}
+      <button type="submit" className="btn btn-primary w-full" disabled={busy || !admin}>
+        Save billing rules
+      </button>
     </form>
   );
 }

@@ -2,7 +2,7 @@ import { BUZZ_PRESETS, DEPARTMENTS, ORDERABLE, STAGE_LABELS, formatDateLong, for
 import { ArrowUp, ArrowDown, BellRinging, CaretDown, Check, Clock, FileText, Flask, Heartbeat, Note, Pill, Prescription, SealCheck, Stethoscope, User } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Lightbox, Thumbs, Uploader, istDateOf, type Attachment, type Vitals } from "../components/records";
 import { RxEditor, useRxEditor } from "../components/RxEditor";
 import Timeline from "../components/Timeline";
@@ -10,7 +10,9 @@ import { Empty, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, post, type Appointment } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
-import { TASK_TONE, since, type Task, type Visit } from "../lib/workflow";
+import { TASK_TONE, orderedOn, since, type Task, type Visit } from "../lib/workflow";
+
+type NewResult = { id: string; appointment_id: string; patient_id: string; patient_name: string; token: string; date: string; department: Department; tests: string; status: string; updated_at: string };
 
 type Profile = {
   patient: { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null; notes: string | null };
@@ -120,9 +122,30 @@ export default function Doctor() {
   const isMine = (v: Visit) => v.assigned_doctor_id === user?.id || (!v.assigned_doctor_id && pool);
   const visits = all.filter((v) => allDoctors || (isMine(v) && !(consultOf(v) && v.assigned_doctor_id !== user?.id && !pool)));
   const withMe = referred.find((v) => consultOf(v)?.status === "in_progress");
-  const attending = visits.find((v) => v.stage === "with_doctor" && isMine(v)) ?? withMe;
+  // "Now attending" only once this doctor has the patient: a general-OPD patient in the cabin
+  // is taken first (claimed), so two doctors sharing the OPD don't both attend them.
+  const attending = visits.find((v) => v.stage === "with_doctor" && v.assigned_doctor_id === user?.id) ?? withMe;
+  const unclaimed = pool ? visits.filter((v) => v.stage === "with_doctor" && !v.assigned_doctor_id) : [];
+  const nav = useNavigate();
+  const results = useAsync(() => (user?.isDoctor ? get<{ results: NewResult[] }>("/doctor/results") : Promise.resolve({ results: [] as NewResult[] })), [user?.id]);
+  useOnLive(() => results.reload());
+  const openResult = async (r: NewResult) => {
+    post(`/tasks/${r.id}/seen`).then(() => results.reload()).catch(() => {});
+    if (all.some((v) => v.id === r.appointment_id)) setPreviewId(r.appointment_id === attending?.id ? null : r.appointment_id);
+    else nav(`/patients/${r.patient_id}`);
+  };
+  const take = async (v: Visit) => {
+    try {
+      await post(`/visits/${v.id}/claim`);
+      setPreviewId(null);
+      board.reload();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+      board.reload();
+    }
+  };
   // Nobody in the cabin: open the first patient referred to me so the file can be read before calling them in.
-  const current = (previewId && all.find((v) => v.id === previewId)) || attending || referred[0] || null;
+  const current = (previewId && all.find((v) => v.id === previewId)) || attending || unclaimed[0] || referred[0] || null;
   const unsigned = all.filter((v) => (v.rx_drafts ?? 0) > 0 && isMine(v));
   const queue = {
     ready: visits.filter((v) => v.stage === "ready" || v.stage === "review"),
@@ -134,6 +157,13 @@ export default function Doctor() {
   useEffect(() => {
     if (attending && previewId === attending.id) setPreviewId(null);
   }, [attending?.id]);
+  // Opening the patient's file counts as seeing their new results.
+  useEffect(() => {
+    const seen = (results.data?.results ?? []).filter((r) => r.appointment_id === current?.id);
+    if (!seen.length) return;
+    Promise.all(seen.map((r) => post(`/tasks/${r.id}/seen`))).then(() => results.reload()).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id, results.data]);
 
   const QueueItem = ({ v, hint }: { v: Visit; hint?: string }) => (
     <li>
@@ -192,6 +222,37 @@ export default function Doctor() {
               <b>{unsigned.length} unsigned prescription{unsigned.length > 1 ? "s" : ""}</b> · {unsigned.map((v) => v.patient_name).join(", ")}. WhatsApp waits until you sign.
             </div>
           )}
+          {(results.data?.results.length ?? 0) > 0 && (
+            <section className="card p-3">
+              <p className="mb-1.5 flex items-center gap-1.5 px-1 text-xs font-semibold text-ember">
+                <Flask size={14} weight="fill" /> New results ({results.data!.results.length})
+              </p>
+              <ul className="space-y-0.5">
+                {results.data!.results.slice(0, 8).map((r) => (
+                  <li key={r.id}>
+                    <button type="button" onClick={() => openResult(r)} className="w-full rounded-xl px-2 py-2 text-left hover:bg-paper-2">
+                      <span className="block truncate text-sm font-semibold">{r.patient_name}</span>
+                      <span className="block truncate text-xs text-muted">
+                        {r.tests}
+                        {r.status === "awaiting_report" ? " · sample taken, report later" : ""} · {since(r.updated_at)} ago
+                        {r.date !== today ? ` · ${formatDateLong(r.date, "en")}` : ""}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {unclaimed.length > 0 && (
+            <section>
+              <p className="mb-1.5 px-3 text-xs font-semibold text-ember">In the cabin · not taken yet</p>
+              <ul className="space-y-0.5">
+                {unclaimed.map((v) => (
+                  <QueueItem key={v.id} v={v} hint="General OPD · tap Take patient" />
+                ))}
+              </ul>
+            </section>
+          )}
           {referred.length > 0 && (
             <section>
               <p className="mb-1.5 px-3 text-xs font-semibold text-ember">Referred to you</p>
@@ -227,7 +288,19 @@ export default function Doctor() {
           {!board.data ? (
             <Skeleton className="h-[32rem]" />
           ) : current ? (
-            <Attending key={current.id} visit={current} consult={consultOf(current) ?? null} preview={current.id !== attending?.id && consultOf(current)?.status !== "in_progress"} onChanged={() => { setPreviewId(null); board.reload(); }} toast={toast} />
+            <Attending
+              // Remount once the patient is taken, so the pad opens instead of the preview.
+              key={`${current.id}:${current.assigned_doctor_id ?? ""}`}
+              visit={current}
+              consult={consultOf(current) ?? null}
+              preview={current.id !== attending?.id && consultOf(current)?.status !== "in_progress"}
+              onTake={pool && current.stage === "with_doctor" && !current.assigned_doctor_id ? () => take(current) : undefined}
+              onChanged={() => {
+                setPreviewId(null);
+                board.reload();
+              }}
+              toast={toast}
+            />
           ) : (
             <div className="card flex flex-col items-center px-6 py-20 text-center">
               <span className="grid size-16 place-items-center rounded-full bg-paper-2 text-muted">
@@ -248,12 +321,14 @@ export default function Doctor() {
   );
 }
 
-function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit; consult: Task | null; preview: boolean; onChanged: () => void; toast: ReturnType<typeof useToast> }) {
+function Attending({ visit, consult, preview, onTake, onChanged, toast }: { visit: Visit; consult: Task | null; preview: boolean; onTake?: () => void; onChanged: () => void; toast: ReturnType<typeof useToast> }) {
   const { user } = useAuth();
   const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string; feeMode: string; fee: number | null }[] }>("/doctors"), []);
   const [refer, setRefer] = useState<Record<string, string>>({});
   const [waive, setWaive] = useState(false);
-  const otherDoctors = (doctors.data?.doctors ?? []).filter((d) => d.id !== user?.id);
+  // A referred doctor can refer onward, but not back to the visit's own doctor (that's "send back").
+  const otherDoctors = (doctors.data?.doctors ?? []).filter((d) => d.id !== user?.id && !(consult && d.id === visit.doctor_id));
+  const [medsNow, setMedsNow] = useState(false);
   const myFee = (doctors.data?.doctors ?? []).find((d) => d.id === user?.id);
   const prof = useAsync(() => get<Profile>(`/patients/${visit.patient_id}`), [visit.patient_id, visit.updated_at]);
   const [viewer, setViewer] = useState<Attachment | null>(null);
@@ -270,7 +345,13 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
   // medicines go to the pharmacy. The doctor can still untick any of them.
   const rxOrderKey = rx ? JSON.stringify([rx.investigations.map((t) => [t.department, t.name, t.side]), rx.medicines.length > 0, rx.pharmacy]) : "";
   // The tests for each department, sent as items so the technician enters an amount per test.
-  const itemsFor = (d: Department) => (rx?.investigations ?? []).filter((t) => t.department === d).map((t) => ({ name: t.name, ...(t.testId ? { testId: t.testId } : {}), ...(t.side ? { side: t.side } : {}) }));
+  // Tests already ordered on this visit (e.g. before the reports came back) are not ordered again.
+  // Keyed on the tasks themselves, not the array (a new one comes with every live refresh).
+  const alreadyKey = visit.tasks.filter((t) => t.status !== "cancelled" && (t.kind === "test" || t.kind === "pharmacy")).map((t) => t.id).join();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const already = useMemo(() => orderedOn(visit.tasks), [alreadyKey]);
+  const itemsFor = (d: Department) =>
+    (rx?.investigations ?? []).filter((t) => t.department === d && !already.has(d, t)).map((t) => ({ name: t.name, ...(t.testId ? { testId: t.testId } : {}), ...(t.side ? { side: t.side } : {}) }));
   const autoText = (d: Department) => itemsFor(d).map((t) => (t.side ? `${t.name} (${t.side})` : t.name)).join(", ");
   useEffect(() => {
     if (!rx) return;
@@ -279,14 +360,14 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
       const byDept = new Map<Department, string[]>();
       for (const t of rx.investigations) {
         const d = t.department as Department | null;
-        if (d) byDept.set(d, [...(byDept.get(d) ?? []), t.side ? `${t.name} (${t.side})` : t.name]);
+        if (d && !already.has(d, t)) byDept.set(d, [...(byDept.get(d) ?? []), t.side ? `${t.name} (${t.side})` : t.name]);
       }
       for (const [d, names] of byDept) next[d] = names.join(", ");
-      if (rx.medicines.length && rx.pharmacy && !("pharmacy" in next)) next.pharmacy = "As per prescription";
+      if (rx.medicines.length && rx.pharmacy && !already.pharmacy && !("pharmacy" in next)) next.pharmacy = "As per prescription";
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rxOrderKey]);
+  }, [rxOrderKey, alreadyKey]);
 
   const p = prof.data;
   const past = useMemo(() => (p ? p.appointments.filter((a) => a.id !== visit.id && a.status === "completed") : []), [p, visit.id]);
@@ -312,13 +393,22 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
         return { department, instructions: instructions && instructions !== autoText(department) ? instructions : items.length ? undefined : instructions || undefined, ...(items.length ? { items } : {}) };
       });
       const r = consult
-        ? await post<{ next: string; fee: number | null }>(`/consults/${consult.id}/finish`, { orders: orderList, noteForReception: note || undefined, returnToReferrer: returnToMe, waiveFee: waive })
+        ? await post<{ next: string; fee: number | null }>(`/consults/${consult.id}/finish`, {
+            orders: orderList,
+            noteForReception: note || undefined,
+            returnToReferrer: returnToMe,
+            waiveFee: waive,
+            pharmacyNow: medsNow,
+            consults: Object.entries(refer).map(([doctorId, n]) => ({ doctorId, note: n || undefined })),
+          })
         : await post<{ next: string; fee?: number | null }>(`/visits/${visit.id}/finish`, {
             orders: orderList,
             noteForReception: note || undefined,
             diagnosis: rx?.diagnosis || undefined,
-            followupDate: rx?.followupDate ?? null,
+            // Only when the pad is loaded: null clears the follow-up, so don't send it blind.
+            ...(rx ? { followupDate: rx.followupDate ?? null } : {}),
             returnToDoctor: returnToMe,
+            pharmacyNow: medsNow,
             consults: Object.entries(refer).map(([doctorId, n]) => ({ doctorId, note: n || undefined })),
           });
       toast(r.next === "tests" ? "Sent on" : r.next === "pharmacy" ? "Sent to the pharmacy" : "Consultation finished");
@@ -523,6 +613,14 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
                 Call patient in
               </button>
             </div>
+          ) : preview && onTake ? (
+            <div className="card p-5">
+              <h3 className="display text-2xl">Take this patient?</h3>
+              <p className="mt-1 text-sm text-muted">Reception sent this general OPD patient in. Take them so the other doctor's screen doesn't show them too.</p>
+              <button type="button" className="btn btn-ember mt-4 h-12 w-full" onClick={onTake}>
+                Take patient
+              </button>
+            </div>
           ) : preview ? (
             <div className="card p-5 text-sm text-muted">
               <User size={20} className="mb-2" />
@@ -573,9 +671,9 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
                   </motion.label>
                 ))}
               </AnimatePresence>
-              {!consult && otherDoctors.length > 0 && (
+              {otherDoctors.length > 0 && (
                 <div className="mt-4">
-                  <span className="label">Refer to another doctor</span>
+                  <span className="label">{consult ? "Refer on to another doctor" : "Refer to another doctor"}</span>
                   <div className="grid gap-2">
                     {otherDoctors.map((d) => {
                       const on = d.id in refer;
@@ -610,6 +708,11 @@ function Attending({ visit, consult, preview, onChanged, toast }: { visit: Visit
               {(Object.keys(orders).some((d) => d !== "pharmacy") || Object.keys(refer).length > 0 || consult) && (
                 <div className="mt-3 rounded-2xl bg-paper-2 px-3">
                   <Toggle checked={returnToMe} onChange={setReturnToMe} label={consult ? `Send back to ${visit.doctor_name ?? "the referring doctor"} afterwards` : "Send back to me afterwards"} />
+                </div>
+              )}
+              {"pharmacy" in orders && (Object.keys(orders).some((d) => d !== "pharmacy") || Object.keys(refer).length > 0 || visit.tasks.some((t) => (t.kind === "test" || t.kind === "consult") && ["waiting", "pending", "in_progress"].includes(t.status))) && (
+                <div className="mt-2 rounded-2xl bg-paper-2 px-3">
+                  <Toggle checked={medsNow} onChange={setMedsNow} label="Give medicines now" hint="Don't wait for the tests to finish" />
                 </div>
               )}
               {consult && myFee?.feeMode === "extra" && myFee.fee ? (

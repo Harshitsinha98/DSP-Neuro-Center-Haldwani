@@ -10,6 +10,18 @@ import { cancelAppointmentNotifications, notifyChange, queueConfirmation, schedu
 
 export const appointmentRoutes = new Hono<AppEnv>();
 
+/**
+ * The day list also says whether the visit is in the clinic workflow (stage) and
+ * whether work was done or billed (locked), so the Bookings page hides Done/Cancel.
+ */
+const LIST_SELECT = APPOINTMENT_SELECT.replace(
+  "FROM appointments a JOIN",
+  `, a.stage, a.priority,
+     (EXISTS (SELECT 1 FROM tasks t WHERE t.appointment_id = a.id AND t.kind NOT IN ('vitals','note') AND t.status IN ('done','verified','awaiting_report'))
+      OR EXISTS (SELECT 1 FROM bills b WHERE b.appointment_id = a.id AND b.cancelled = 0)) AS locked
+  FROM appointments a JOIN`,
+);
+
 function view(a: AppointmentView) {
   const { manage_token: _secret, ...rest } = a;
   return { ...rest, token: tokenLabel(a) };
@@ -20,7 +32,7 @@ appointmentRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const service = c.req.query("service");
   const { results } = await c.env.DB.prepare(
-    `${APPOINTMENT_SELECT} WHERE a.date = ? ${service ? "AND a.service_id = ?" : ""} ORDER BY a.slot_start, a.token_no`,
+    `${LIST_SELECT} WHERE a.date = ? ${service ? "AND a.service_id = ?" : ""} ORDER BY a.slot_start, a.token_no`,
   )
     .bind(...(service ? [date, service] : [date]))
     .all<AppointmentView>();
@@ -100,7 +112,7 @@ appointmentRoutes.post("/", requirePermission("bookings.manage"), async (c) => {
     ignoreLeadTime: true,
   });
   if (body.source === "walk_in" && body.date === istNow().date) {
-    await db.prepare("UPDATE appointments SET status = 'arrived', stage = 'arrived', stage_at = ?, status_changed_at = ? WHERE id = ?").bind(nowIso(), nowIso(), appt.id).run();
+    await db.prepare("UPDATE appointments SET status = 'arrived', stage = 'arrived', stage_at = ?, arrived_at = ?, status_changed_at = ? WHERE id = ?").bind(nowIso(), nowIso(), nowIso(), appt.id).run();
   }
   await auditStmt(db, me.id, "create", "appointment", appt.id, { source: body.source }).run();
 
@@ -119,6 +131,10 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   const appt = await getAppointment(db, c.req.param("id"));
   const allowed = STATUS_FLOW[appt.status as AppointmentStatus] ?? [];
   if (!allowed.includes(body.status)) throw new ApiError(409, `Cannot move a ${appt.status} booking to ${body.status}`);
+  // A visit in the clinic workflow is closed from the front desk (bill & complete), so no charges are lost.
+  const lock = await visitLock(db, appt.id);
+  if (body.status === "completed" && lock.stage) throw new ApiError(409, "This patient is in the clinic. Use Bill & complete on the Front desk.", "use_desk");
+  if (body.status === "cancelled" && (lock.doneTasks || lock.bill)) throw new ApiError(409, lock.bill ? "This visit has a bill. Cancel the bill first." : "Tests or medicines were already given on this visit. Bill it on the Front desk instead.", "has_work");
   const ts = nowIso();
   const verified = body.status === "confirmed" && !appt.verified_at ? ts : appt.verified_at;
   await db.batch([
@@ -126,10 +142,15 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
       .prepare(
         `UPDATE appointments SET status = ?, verified_at = ?, cancelled_reason = ?, status_changed_at = ?, updated_at = ?,
            stage = CASE ? WHEN 'arrived' THEN COALESCE(stage, 'arrived') WHEN 'in_consultation' THEN 'with_doctor' WHEN 'completed' THEN 'done' ELSE stage END,
+           arrived_at = CASE ? WHEN 'arrived' THEN COALESCE(arrived_at, ?) ELSE arrived_at END,
            stage_at = ? WHERE id = ?`,
       )
-      .bind(body.status, verified, body.status === "cancelled" ? (body.reason ?? "staff") : null, ts, ts, body.status, ts, appt.id),
+      .bind(body.status, verified, body.status === "cancelled" ? (body.reason ?? "staff") : null, ts, ts, body.status, body.status, ts, ts, appt.id),
     auditStmt(db, me.id, "status", "appointment", appt.id, { from: appt.status, to: body.status, reason: body.reason }),
+    // Cancelling a visit that had arrived: its open department work goes too.
+    ...(body.status === "cancelled"
+      ? [db.prepare("UPDATE tasks SET status = 'cancelled', cancel_reason = 'visit cancelled', updated_at = ? WHERE appointment_id = ? AND status IN ('waiting','pending','in_progress')").bind(ts, appt.id)]
+      : []),
   ]);
   const updated = await getAppointment(db, appt.id);
   if (body.status === "cancelled" || body.status === "no_show") await cancelAppointmentNotifications(db, appt.id);
@@ -139,6 +160,20 @@ appointmentRoutes.patch("/:id/status", requirePermission("bookings.manage"), asy
   if (body.status === "completed") await scheduleValidityReminder(db, updated);
   return c.json({ appointment: view(updated) });
 });
+
+/** What stops a booking being closed from the bookings list: in the clinic workflow, work done, a bill. */
+async function visitLock(db: D1Database, id: string) {
+  const row = await db
+    .prepare(
+      `SELECT a.stage,
+         (SELECT COUNT(*) FROM tasks t WHERE t.appointment_id = a.id AND t.kind NOT IN ('vitals','note') AND t.status IN ('done','verified','awaiting_report')) AS done_tasks,
+         (SELECT COUNT(*) FROM bills b WHERE b.appointment_id = a.id AND b.cancelled = 0) AS bills
+       FROM appointments a WHERE a.id = ?`,
+    )
+    .bind(id)
+    .first<{ stage: string | null; done_tasks: number; bills: number }>();
+  return { stage: row?.stage ?? null, doneTasks: row?.done_tasks ?? 0, bill: (row?.bills ?? 0) > 0 };
+}
 
 appointmentRoutes.patch("/:id/reschedule", requirePermission("bookings.manage"), async (c) => {
   const me = c.get("user");
@@ -164,8 +199,9 @@ appointmentRoutes.patch("/:id/reschedule", requirePermission("bookings.manage"),
   await db.batch([
     db.prepare("UPDATE appointments SET status = 'cancelled', updated_at = ? WHERE id = ?").bind(ts, fresh.id),
     db
-      .prepare("UPDATE appointments SET date = ?, slot_start = ?, slot_end = ?, token_no = ?, updated_at = ? WHERE id = ?")
-      .bind(fresh.date, fresh.slot_start, fresh.slot_end, fresh.token_no, ts, appt.id),
+      // is_followup depends on the date (validity window), so take the new booking's value.
+      .prepare("UPDATE appointments SET date = ?, slot_start = ?, slot_end = ?, token_no = ?, is_followup = ?, updated_at = ? WHERE id = ?")
+      .bind(fresh.date, fresh.slot_start, fresh.slot_end, fresh.token_no, fresh.is_followup, ts, appt.id),
     db.prepare("DELETE FROM notifications WHERE appointment_id = ?").bind(fresh.id),
     db.prepare("DELETE FROM appointments WHERE id = ?").bind(fresh.id),
     auditStmt(db, me.id, "reschedule", "appointment", appt.id, { from: `${appt.date} ${appt.slot_start}`, to: `${fresh.date} ${fresh.slot_start}` }),

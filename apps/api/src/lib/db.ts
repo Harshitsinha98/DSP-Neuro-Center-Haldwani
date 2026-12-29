@@ -60,8 +60,16 @@ type SettingsMap = {
   whatsapp: WhatsAppSettings;
   rx_pad: Record<string, unknown>;
   lotus: Record<string, unknown>;
-  payments: { upiId: string; upiName: string; razorpayQr: boolean };
+  payments: PaymentSettings;
+  billing: BillingRules;
 };
+
+/** Counter payments. Lotus / Daksh have their own bank accounts; empty = use the clinic's UPI. */
+export type PaymentSettings = { upiId: string; upiName: string; razorpayQr: boolean; lotusUpiId?: string; lotusUpiName?: string; dakshUpiId?: string; dakshUpiName?: string };
+
+/** Money rules the admin sets in Settings → Billing rules. */
+export type BillingRules = { discountCapPct: number; pharmacyDiscountCapPct: number; requireUtr: boolean; returnDays: number };
+export const DEFAULT_BILLING_RULES: BillingRules = { discountCapPct: 10, pharmacyDiscountCapPct: 20, requireUtr: true, returnDays: 7 };
 
 const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
   schedule: DEFAULT_SCHEDULE,
@@ -69,6 +77,7 @@ const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
   display: { showFees: false },
   whatsapp: { connected: false },
   payments: { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false },
+  billing: DEFAULT_BILLING_RULES,
 };
 
 export async function getSetting<K extends keyof SettingsMap>(db: D1Database, key: K): Promise<SettingsMap[K]> {
@@ -77,6 +86,11 @@ export async function getSetting<K extends keyof SettingsMap>(db: D1Database, ke
   const fallback = DEFAULTS[key];
   if (fallback === undefined) throw new Error(`Missing setting: ${key}`);
   return fallback as SettingsMap[K];
+}
+
+/** Billing rules with defaults filled in for keys saved before they existed. */
+export async function getBillingRules(db: D1Database): Promise<BillingRules> {
+  return { ...DEFAULT_BILLING_RULES, ...(await getSetting(db, "billing")) };
 }
 
 export async function getSettings<K extends keyof SettingsMap>(db: D1Database, keys: K[]): Promise<Pick<SettingsMap, K>> {

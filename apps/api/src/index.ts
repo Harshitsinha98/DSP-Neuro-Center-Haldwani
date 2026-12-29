@@ -11,7 +11,9 @@ import { appointmentRoutes } from "./routes/appointments";
 import { billingRoutes } from "./routes/billing";
 import { prescriptionRoutes } from "./routes/prescriptions";
 import { authRoutes } from "./routes/auth";
-import { patientRoutes } from "./routes/patients";
+import { attachmentRoutes, patientRoutes } from "./routes/patients";
+import { publicFileRoutes } from "./routes/publicFiles";
+import { leaveRoutes } from "./routes/leave";
 import { patientAccessRoutes } from "./routes/patientAccess";
 import { publicRoutes, razorpayWebhook } from "./routes/public";
 import { reportRoutes } from "./routes/reports";
@@ -20,6 +22,7 @@ import { staffRoutes } from "./routes/staff";
 import { whatsappAdminRoutes, whatsappWebhook } from "./routes/whatsapp";
 import { workflowRoutes } from "./routes/workflow";
 import { processDueNotifications } from "./services/notifications";
+import { sweepNoShows } from "./services/queue";
 
 const app = new Hono<AppEnv>();
 
@@ -35,6 +38,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 app.route("/api/public", patientAccessRoutes);
 app.route("/api/public", publicRoutes);
 app.route("/api/public/pharmacy", pharmacyPublic);
+app.route("/api/public/files", publicFileRoutes);
 app.route("/api/whatsapp/webhook", whatsappWebhook);
 app.route("/api/razorpay/webhook", razorpayWebhook);
 app.route("/api/auth", authRoutes);
@@ -43,6 +47,8 @@ const staff = new Hono<AppEnv>();
 staff.use("*", requireAuth);
 staff.route("/appointments", appointmentRoutes);
 staff.route("/patients", patientRoutes);
+staff.route("/attachments", attachmentRoutes);
+staff.route("/doctors", leaveRoutes);
 staff.route("/settings", settingsRoutes);
 staff.route("/staff", staffRoutes);
 staff.route("/reports", reportRoutes);
@@ -72,6 +78,12 @@ export default {
       sweepPrescriptions(env, ctx).then(
         (r) => console.log(JSON.stringify({ msg: "rx_sweep", ...r })),
         (err) => console.error(JSON.stringify({ msg: "rx_sweep_failed", error: String(err) })),
+      ),
+    );
+    ctx.waitUntil(
+      sweepNoShows(env).then(
+        (r) => console.log(JSON.stringify({ msg: "noshow_sweep", ...r })),
+        (err) => console.error(JSON.stringify({ msg: "noshow_sweep_failed", error: String(err) })),
       ),
     );
     ctx.waitUntil(

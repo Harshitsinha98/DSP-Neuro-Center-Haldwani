@@ -13,11 +13,32 @@ import { nowIso } from "../lib/db";
 import { nextNumber, r2 } from "./pharmacy";
 
 export type LabSettings = { name: string; tagline: string; address: string; phone: string; phone2: string; gstin: string; stateCode: string; stateName: string; terms: string };
-export type LabLine = { name: string; sac: string; gstRate: number; amount: number; taxable: number; cgst: number; sgst: number };
+/** amount = price of the test; net = what the patient paid for it after the shared discount. */
+export type LabLine = { name: string; sac: string; gstRate: number; amount: number; net: number; taxable: number; cgst: number; sgst: number };
 type BillItem = { label: string; amount: number; source?: string; testId?: string };
 
 /** Bill lines that belong on the Lotus Diagnostic invoice. */
 export const isLabItem = (i: BillItem) => i.source === "test" || i.source === "lab";
+/** Bill lines that are Daksh Medical Store's medicines (checkout pharmacy sales). */
+export const isPharmacyItem = (i: BillItem) => i.source === "pharmacy";
+
+/**
+ * How one visit bill splits between the three firms. Medicines are never
+ * discounted here (the pharmacy has its own discount on the PH bill), so the
+ * bill discount is shared only between the clinic (DSP) and Lotus Diagnostic,
+ * in proportion to their amounts. The same rounding is used for the Lotus
+ * invoice, so the receipt and the invoice always agree.
+ */
+export function firmSplit(items: BillItem[], discount: number) {
+  const sum = (f: (i: BillItem) => boolean) => items.filter(f).reduce((s, i) => s + i.amount, 0);
+  const lotusGross = sum(isLabItem);
+  const daksh = sum(isPharmacyItem);
+  const clinicGross = sum((i) => !isLabItem(i) && !isPharmacyItem(i));
+  const base = lotusGross + clinicGross;
+  const lotusDiscount = base ? Math.round((discount * lotusGross) / base) : 0;
+  const clinicDiscount = discount - lotusDiscount;
+  return { clinicGross, clinicDiscount, clinic: clinicGross - clinicDiscount, lotusGross, lotusDiscount, lotus: lotusGross - lotusDiscount, daksh, discountBase: base };
+}
 
 export async function labSettings(db: D1Database): Promise<LabSettings> {
   const r = await db.prepare("SELECT value FROM settings WHERE key = 'lotus'").first<{ value: string }>();
@@ -25,8 +46,9 @@ export async function labSettings(db: D1Database): Promise<LabSettings> {
 }
 
 /**
- * Statements that create the invoice. The visit discount is shared between
- * the clinic part and the tests in proportion to their amounts.
+ * Statements that create the invoice. Call only after every check on the
+ * bill has passed: the LD number is taken here, and a number taken but not
+ * used leaves a gap in the GST series.
  */
 export async function labInvoiceStmts(
   db: D1Database,
@@ -40,21 +62,29 @@ export async function labInvoiceStmts(
     const { results } = await db.prepare(`SELECT id, sac, gst_rate FROM lab_tests WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<{ id: string; sac: string; gst_rate: number }>();
     for (const r of results) meta.set(r.id, r);
   }
-  const labSubtotal = lab.reduce((s, i) => s + i.amount, 0);
-  const labDiscount = bill.subtotal ? Math.round((bill.discount * labSubtotal) / bill.subtotal) : 0;
-  const factor = labSubtotal ? (labSubtotal - labDiscount) / labSubtotal : 1;
-  const lines: LabLine[] = lab.map((i) => {
+  const split = firmSplit(bill.items, bill.discount);
+  const labSubtotal = split.lotusGross;
+  const labDiscount = split.lotusDiscount;
+  const total = labSubtotal - labDiscount;
+  const factor = labSubtotal ? total / labSubtotal : 1;
+  // Each line's net is rounded to paise; the last line takes the remainder so
+  // the lines add up to the invoice total exactly.
+  let given = 0;
+  const lines: LabLine[] = lab.map((i, n) => {
     const m = i.testId ? meta.get(i.testId) : undefined;
     const gstRate = m?.gst_rate ?? 0;
-    // Line amount is the price; tax is worked out on the price after the shared discount.
-    const net = r2(i.amount * factor);
+    const net = n === lab.length - 1 ? r2(total - given) : r2(i.amount * factor);
+    given = r2(given + net);
+    // Tax is worked out on the price after the shared discount.
     const taxable = r2(net / (1 + gstRate / 100));
     const tax = r2(net - taxable);
     const cgst = r2(tax / 2);
-    return { name: i.label, sac: m?.sac ?? "9993", gstRate, amount: i.amount, taxable, cgst, sgst: r2(tax - cgst) };
+    return { name: i.label, sac: m?.sac ?? "9993", gstRate, amount: i.amount, net, taxable, cgst, sgst: r2(tax - cgst) };
   });
   const sum = (k: "taxable" | "cgst" | "sgst") => r2(lines.reduce((s, l) => s + l[k], 0));
-  const total = labSubtotal - labDiscount;
+  // "Referred by": the outside doctor who sent a tests-only patient, else the visit's doctor.
+  const appt = await db.prepare("SELECT referred_by FROM appointments WHERE id = ?").bind(bill.appointmentId).first<{ referred_by: string | null }>();
+  const referredBy = appt?.referred_by?.trim() || bill.doctorName;
   const id = `lab_${randomToken(9)}`;
   const number = await nextNumber(db, "LD");
   const stmt = db
@@ -62,15 +92,16 @@ export async function labInvoiceStmts(
       `INSERT INTO lab_invoices (id, number, bill_id, appointment_id, patient_id, date, lines, taxable, cgst, sgst, total, doctor_name, share_token, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, number, bill.id, bill.appointmentId, bill.patientId, bill.date, JSON.stringify({ lines, discount: labDiscount, gross: labSubtotal }), sum("taxable"), sum("cgst"), sum("sgst"), total, bill.doctorName, randomToken(18), bill.userId, nowIso());
+    .bind(id, number, bill.id, bill.appointmentId, bill.patientId, bill.date, JSON.stringify({ lines, discount: labDiscount, gross: labSubtotal }), sum("taxable"), sum("cgst"), sum("sgst"), total, referredBy, randomToken(18), bill.userId, nowIso());
   return { stmts: [stmt], number, id };
 }
 
 export async function loadLabInvoice(db: D1Database, id: string) {
+  // Only the Lotus amount is shown as paid: the payment modes of the whole visit
+  // bill (which also carries clinic and pharmacy money) don't belong on it.
   const inv = await db
     .prepare(
-      `SELECT l.*, p.name AS patient_name, p.uid AS patient_uid, p.phone AS patient_phone, p.age AS patient_age, p.gender AS patient_gender, u.name AS created_name, b.number AS bill_number,
-              b.cash, b.upi, b.card, b.online, b.pay_ref
+      `SELECT l.*, p.name AS patient_name, p.uid AS patient_uid, p.phone AS patient_phone, p.age AS patient_age, p.gender AS patient_gender, u.name AS created_name, b.number AS bill_number
        FROM lab_invoices l JOIN patients p ON p.id = l.patient_id JOIN bills b ON b.id = l.bill_id LEFT JOIN users u ON u.id = l.created_by WHERE l.id = ?`,
     )
     .bind(id)

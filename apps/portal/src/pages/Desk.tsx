@@ -1,15 +1,18 @@
 import { DEPARTMENTS, ORDERABLE, STAGE_LABELS, addDays, formatDateLong, formatTime12, istNow, type Department, type Stage } from "@dsp/shared";
-import { ArrowRight, Bell, CheckCircle, ClipboardText, Flask, Heartbeat, Note, Phone, Plus, Stethoscope, Trash, Warning } from "@phosphor-icons/react";
+import { ArrowRight, Bell, CheckCircle, ClipboardText, ClockCounterClockwise, Flask, Heartbeat, Lightning, Note, Phone, Plus, Stethoscope, Trash, Warning } from "@phosphor-icons/react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import BillSheet from "../components/BillSheet";
 import BookingSheet from "../components/BookingSheet";
+import SendTestsSheet from "../components/SendTestsSheet";
 import { Lightbox, Thumbs, VitalsForm, istDateOf, type Attachment, type Vitals } from "../components/records";
 import { Sheet, Skeleton, useAsync, useToast } from "../components/ui";
 import { get, post, type Service } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
-import { OPEN, TASK_TONE, since, type TeamMember, type Visit } from "../lib/workflow";
+import { FINISHED, OPEN, TASK_TONE, itemLabel, since, taskItems, type Task, type TeamMember, type Visit } from "../lib/workflow";
+import { TaskFixSheet } from "./Tasks";
 import { SideChips, TestSearch, testLabel, type LabTest, type Side } from "../components/TestPicker";
 
 type Col = { key: string; title: string; icon: typeof Bell; tone: string; match: (v: Visit) => boolean };
@@ -47,8 +50,13 @@ export default function Desk() {
   const [billing, setBilling] = useState<Visit | null>(null);
   const [booking, setBooking] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [chip, setChip] = useState<{ t: Task; v: Visit } | null>(null);
+  const [closing, setClosing] = useState<Visit | null>(null);
+  const [forTests, setForTests] = useState<Visit | null>(null);
+  // Visits from earlier days that were started but never billed or closed.
+  const stale = useAsync(() => (date === today ? get<{ visits: Visit[] }>("/board/stale") : Promise.resolve({ visits: [] as Visit[] })), [date]);
   const [, tick] = useState(0);
-  useOnLive(() => board.reload());
+  useOnLive(() => (board.reload(), stale.reload()));
   useEffect(() => {
     const id = setInterval(() => tick((x) => x + 1), 30_000);
     return () => clearInterval(id);
@@ -85,7 +93,22 @@ export default function Desk() {
     return (
       <motion.li key={v.id} layout layoutId={v.id} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ type: "spring", stiffness: 420, damping: 34 }} className="card p-3">
         <div className="flex items-center justify-between gap-2">
-          <span className={`num rounded-lg px-2 py-1 text-[0.72rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
+          <span className="flex items-center gap-1">
+            <span className={`num rounded-lg px-2 py-1 text-[0.72rem] font-bold ${s === "with_doctor" ? "bg-ember text-white" : "bg-ink text-paper"}`}>{v.token}</span>
+            {s !== "expected" && s !== "done" && (
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={Boolean(v.priority)}
+                title={v.priority ? "Priority patient (tap to remove)" : "Mark as priority / emergency"}
+                onClick={() => act(v, "priority", { on: !v.priority }, v.priority ? "Priority removed" : `${v.patient_name} is a priority patient`)}
+                className={`flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-[0.68rem] font-bold ${v.priority ? "bg-ember text-white" : "text-faint hover:bg-paper-2 hover:text-ember"}`}
+              >
+                <Lightning size={12} weight="fill" />
+                {v.priority ? "Priority" : ""}
+              </button>
+            )}
+          </span>
           <a href={`tel:+${v.patient_phone}`} className="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Call ${v.patient_name}`}>
             <Phone size={15} />
           </a>
@@ -122,12 +145,20 @@ export default function Desk() {
         )}
         {work.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">
-            {work.map((t) => (
-              <span key={t.id} className={`chip ${TASK_TONE[t.status]}`}>
-                {t.kind === "consult" ? t.title : DEPARTMENTS[t.department].en}
-                {t.amount != null ? ` ₹${t.amount}` : ""}
-              </span>
-            ))}
+            {work.map((t) => {
+              // Open tests can be removed or moved; finished ones reopened (wrong "done").
+              const fixable = (t.kind === "test" && OPEN.includes(t.status)) || ((t.kind === "test" || t.kind === "pharmacy") && FINISHED.includes(t.status));
+              const text = `${t.kind === "consult" ? t.title : DEPARTMENTS[t.department].en}${t.status === "awaiting_report" ? " · report later" : ""}${t.amount != null ? ` ₹${t.amount}` : ""}`;
+              return fixable ? (
+                <button key={t.id} type="button" className={`chip ${TASK_TONE[t.status]} hover:ring-1 hover:ring-ink`} title={t.cancel_reason ?? "Change this"} onClick={() => setChip({ t, v })}>
+                  {text}
+                </button>
+              ) : (
+                <span key={t.id} className={`chip ${TASK_TONE[t.status]}`} title={t.cancel_reason ?? undefined}>
+                  {text}
+                </span>
+              );
+            })}
           </div>
         )}
         {s && s !== "expected" && s !== "done" && v.stage_at && <p className="mt-2 text-[0.7rem] text-faint">In this step for {since(v.stage_at)}</p>}
@@ -146,7 +177,16 @@ export default function Desk() {
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setVerify(v)}>
                 Do it myself
               </button>
+              {/* Only tests, no doctor: skip vitals and the doctor. */}
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setForTests(v)}>
+                <Flask size={14} /> Send for tests
+              </button>
             </>
+          )}
+          {v.priority === 1 && ["arrived", "vitals", "vitals_done"].includes(s ?? "") && (
+            <button type="button" disabled={busy} className="btn btn-ember btn-sm w-full" onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent straight in`)}>
+              <Lightning size={14} weight="fill" /> Send in now (priority)
+            </button>
           )}
           {s === "vitals" && (
             <button type="button" className="btn btn-ghost btn-sm flex-1" onClick={() => setAllocate(v)}>
@@ -161,6 +201,17 @@ export default function Desk() {
           {(s === "ready" || s === "review") && (
             <button type="button" disabled={busy} className={`btn btn-sm flex-1 ${cabinBusy(v) ? "btn-ghost" : "btn-ember"}`} onClick={() => act(v, "send-to-doctor", {}, `${v.patient_name} sent to ${v.doctor_name ?? "the doctor"}`)}>
               Send to {shortDoctor(v.doctor_name)}{cabinBusy(v) ? " (cabin busy)" : ""}
+            </button>
+          )}
+          {s === "with_doctor" && (
+            <button
+              type="button"
+              disabled={busy}
+              className="btn btn-ghost btn-sm flex-1"
+              title="The doctor has seen the patient but did not press Finish"
+              onClick={() => act(v, "doctor-done", {}, `${v.patient_name} moved on`)}
+            >
+              Doctor done → move on
             </button>
           )}
           {(s === "tests" || s === "pharmacy" || s === "checkout") && (
@@ -185,6 +236,11 @@ export default function Desk() {
           {s === "checkout" && (
             <button type="button" disabled={busy} className="btn btn-ember btn-sm flex-1" onClick={() => setBilling(v)}>
               Bill & complete
+            </button>
+          )}
+          {s === "checkout" && (
+            <button type="button" className="w-full text-center text-[0.7rem] font-semibold text-faint hover:text-ink" onClick={() => setClosing(v)}>
+              Complete without bill
             </button>
           )}
         </div>
@@ -227,6 +283,31 @@ export default function Desk() {
         </div>
       </div>
 
+      {(stale.data?.visits.length ?? 0) > 0 && (
+        <section className="mb-4 rounded-3xl bg-amber-soft p-4">
+          <p className="flex items-center gap-2 text-sm font-semibold text-amber">
+            <ClockCounterClockwise size={18} /> Open from earlier days ({stale.data!.visits.length}) · bill or close them
+          </p>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {stale.data!.visits.map((v) => (
+              <li key={v.id} className="flex items-center gap-2 rounded-2xl bg-card px-3 py-2 text-sm ring-1 ring-rule">
+                <span>
+                  <b>{v.patient_name}</b> <span className="num text-muted">· {v.token}</span>
+                  <span className="block text-xs text-muted">
+                    {formatDateLong(v.date, "en")} · {v.stage ? STAGE_LABELS[v.stage].en : v.status}
+                  </span>
+                </span>
+                <Link to={`/patients/${v.patient_id}`} className="btn btn-ghost btn-sm">
+                  Open
+                </Link>
+                <button type="button" className="btn btn-ember btn-sm" onClick={() => setBilling(v)}>
+                  Bill
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <AnimatePresence>
         {notes.length > 0 && (
@@ -346,6 +427,50 @@ export default function Desk() {
           onDone={() => {
             setBilling(null);
             board.reload();
+            stale.reload();
+          }}
+        />
+      )}
+      {chip && (chip.t.kind === "test" && OPEN.includes(chip.t.status) ? (
+        <TaskChipSheet
+          task={chip.t}
+          visit={chip.v}
+          onClose={() => setChip(null)}
+          onDone={() => {
+            setChip(null);
+            board.reload();
+          }}
+        />
+      ) : (
+        <ReopenSheet
+          task={chip.t}
+          visit={chip.v}
+          onClose={() => setChip(null)}
+          onDone={() => {
+            setChip(null);
+            board.reload();
+          }}
+        />
+      ))}
+      {closing && (
+        <CompleteSheet
+          visit={closing}
+          onClose={() => setClosing(null)}
+          onDone={() => {
+            setClosing(null);
+            board.reload();
+            stale.reload();
+          }}
+        />
+      )}
+      {forTests && (
+        <SendTestsSheet
+          patient={{ id: forTests.patient_id, name: forTests.patient_name, uid: forTests.patient_uid, phone: forTests.patient_phone }}
+          onClose={() => setForTests(null)}
+          onDone={(r) => {
+            setForTests(null);
+            board.reload();
+            toast(`${forTests.patient_name} sent for tests${r.token ? ` · ${r.token}` : ""}`);
           }}
         />
       )}
@@ -477,7 +602,7 @@ function VerifySheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => 
             <button
               type="button"
               className="btn btn-ember"
-              disabled={!v}
+              disabled={!v && !visit.priority}
               onClick={async () => {
                 try {
                   await post(`/visits/${visit.id}/verify`);
@@ -634,3 +759,110 @@ export function RouteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: 
   );
 }
 
+
+/** A test chip on the desk: remove it (with a reason) or send it to another department. */
+function TaskChipSheet({ task, visit, onClose, onDone }: { task: Task; visit: Visit; onClose: () => void; onDone: () => void }) {
+  const [mode, setMode] = useState<"remove" | "move" | null>(null);
+  if (mode) return <TaskFixSheet task={task} patientName={visit.patient_name} mode={mode} onClose={onClose} onDone={onDone} />;
+  const label = taskItems(task).length ? taskItems(task).map(itemLabel).join(", ") : task.instructions || DEPARTMENTS[task.department].en;
+  return (
+    <Sheet open onClose={onClose} title={`${DEPARTMENTS[task.department].en} · ${visit.patient_name}`}>
+      <p className="text-sm text-muted">{label}</p>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" className="btn btn-ghost" onClick={() => setMode("move")}>
+          Another department
+        </button>
+        <button type="button" className="btn btn-ghost text-ember-deep" onClick={() => setMode("remove")}>
+          <Trash size={16} /> Remove test
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+/** Undo a wrong "done" (the technician pressed it by mistake). Needs a reason; kept in the audit log. */
+function ReopenSheet({ task, visit, onClose, onDone }: { task: Task; visit: Visit; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const label = taskItems(task).length ? taskItems(task).map(itemLabel).join(", ") : task.instructions || DEPARTMENTS[task.department].en;
+  return (
+    <Sheet open onClose={onClose} title={`Reopen · ${visit.patient_name}`}>
+      <p className="text-sm text-muted">
+        <b className="text-ink">{DEPARTMENTS[task.department].en}</b> · {label}
+        {task.amount != null ? ` · ₹${task.amount}` : ""} · marked {task.status === "awaiting_report" ? "sample taken" : "done"}
+        {task.done_name ? ` by ${task.done_name}` : ""}
+      </p>
+      <p className="mt-2 text-sm">It goes back to the department as “in progress”, and the patient goes back to that step.</p>
+      <input className="input mt-4" placeholder="Reason (required), e.g. pressed done by mistake" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} autoFocus />
+      <button
+        type="button"
+        disabled={busy || reason.trim().length < 3}
+        className="btn btn-ember mt-4 w-full"
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await post(`/tasks/${task.id}/reopen`, { reason: reason.trim() });
+            toast("Reopened");
+            onDone();
+          } catch (e) {
+            toast(e instanceof Error ? e.message : String(e), "error");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Reopen
+      </button>
+    </Sheet>
+  );
+}
+
+/**
+ * Close a visit without a bill. When tests or medicines were charged, only
+ * the admin may do it, and the reason goes in the audit log.
+ */
+export function CompleteSheet({ visit, onClose, onDone }: { visit: Visit; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const { user } = useAuth();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const charged = visit.tasks.filter((t) => FINISHED.includes(t.status) && (t.amount ?? 0) > 0);
+  const total = charged.reduce((s, t) => s + (t.amount ?? 0), 0);
+  const blocked = charged.length > 0 && user?.role !== "admin";
+  return (
+    <Sheet open onClose={onClose} title={`Complete without bill · ${visit.patient_name}`}>
+      {charged.length > 0 ? (
+        <div className="rounded-2xl bg-amber-soft p-3 text-sm text-amber">
+          <p className="flex items-center gap-2 font-semibold">
+            <Warning size={16} /> ₹{total.toLocaleString("en-IN")} of work is not billed
+          </p>
+          <p className="mt-1">{charged.map((t) => `${t.kind === "consult" ? t.title : DEPARTMENTS[t.department].en} ₹${t.amount}`).join(", ")}</p>
+          {blocked && <p className="mt-1">Only the admin can close it without a bill. Use Bill & complete instead.</p>}
+        </div>
+      ) : (
+        <p className="text-sm text-muted">Use this only when nothing is charged (for example a free review).</p>
+      )}
+      {!blocked && <input className="input mt-4" placeholder={charged.length ? "Reason (required)" : "Reason (optional)"} value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} autoFocus />}
+      <button
+        type="button"
+        disabled={busy || blocked || (charged.length > 0 && reason.trim().length < 3)}
+        className="btn btn-ember mt-4 w-full"
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await post(`/visits/${visit.id}/complete`, { force: true, ...(reason.trim() ? { reason: reason.trim() } : {}) });
+            toast("Visit completed");
+            onDone();
+          } catch (e) {
+            toast(e instanceof Error ? e.message : String(e), "error");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Complete without bill
+      </button>
+    </Sheet>
+  );
+}

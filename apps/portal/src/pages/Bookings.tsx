@@ -15,6 +15,17 @@ const NEXT_ACTION: Partial<Record<AppointmentStatus, { to: AppointmentStatus; la
   in_consultation: { to: "completed", label: "Done" },
 };
 
+/** The day list says if the visit is in the clinic workflow (stage) and if work was done or billed (locked). */
+type ListRow = Appointment & { stage?: string | null; locked?: number };
+/**
+ * Status changes the Bookings page offers. A visit in the clinic workflow is
+ * completed from the Front desk (Bill & complete), and one with work done or
+ * a bill can't be cancelled here, so no charges are lost.
+ */
+function allowedFrom(a: ListRow): AppointmentStatus[] {
+  return (STATUS_FLOW[a.status as AppointmentStatus] ?? []).filter((s) => !(s === "completed" && a.stage) && !(s === "cancelled" && a.locked));
+}
+
 function beep() {
   try {
     const ctx = new AudioContext();
@@ -91,7 +102,8 @@ export default function Bookings() {
   async function setStatus(a: Appointment, to: AppointmentStatus, reason?: string) {
     try {
       const r = await patch<{ appointment: Appointment }>(`/appointments/${a.id}/status`, { status: to, reason });
-      list.setData((d) => (d ? { ...d, appointments: d.appointments.map((x) => (x.id === a.id ? r.appointment : x)) } : d));
+      list.setData((d) => (d ? { ...d, appointments: d.appointments.map((x) => (x.id === a.id ? { ...x, ...r.appointment } : x)) } : d));
+      list.reload();
       if (to === "confirmed") unverified.reload();
       toast(`${a.patient_name}: ${statusText(to)}`);
     } catch (e) {
@@ -205,7 +217,8 @@ export default function Bookings() {
               <ul className="card divide-y divide-rule overflow-hidden">
                 <AnimatePresence initial={false}>
                   {items.map((a) => {
-                    const next = NEXT_ACTION[a.status as AppointmentStatus];
+                    const step = NEXT_ACTION[a.status as AppointmentStatus];
+                    const next = step && allowedFrom(a).includes(step.to) ? step : undefined;
                     return (
                       <motion.li key={a.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={`flex items-center gap-3 px-4 py-3 ${a.status === "cancelled" ? "opacity-55" : ""}`}>
                         <span className={`num grid h-12 w-[4.2rem] shrink-0 place-items-center rounded-xl text-sm font-bold ${a.status === "in_consultation" ? "bg-ember text-white" : "bg-paper-2"}`}>{a.token}</span>
@@ -265,7 +278,7 @@ export default function Bookings() {
             <div>
               <p className="label">Change status</p>
               <div className="flex flex-wrap gap-2">
-                {(STATUS_FLOW[menuFor.status as AppointmentStatus] ?? []).map((s) => (
+                {allowedFrom(menuFor).map((s) => (
                   <button
                     key={s}
                     type="button"
@@ -280,6 +293,9 @@ export default function Bookings() {
                   </button>
                 ))}
               </div>
+              {((menuFor as ListRow).stage && (menuFor as ListRow).stage !== "done") || (menuFor as ListRow).locked ? (
+                <p className="mt-2 text-xs text-muted">This patient is in the clinic{(menuFor as ListRow).locked ? " and has tests or a bill" : ""}. Complete the visit from the Front desk with Bill & complete.</p>
+              ) : null}
             </div>
             {["booked", "confirmed"].includes(menuFor.status) && (
               <button

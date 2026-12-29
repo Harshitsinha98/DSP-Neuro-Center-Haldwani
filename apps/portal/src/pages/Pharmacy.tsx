@@ -3,12 +3,13 @@
  * bills, stock, purchase entry, order list and purchase orders, GST reports.
  */
 import { addDays, formatDateLong, istNow } from "@dsp/shared";
-import { ArrowRight, FileArrowUp, Package, Pill, Plus, Printer, Receipt, ShoppingCart, Truck, WhatsappLogo } from "@phosphor-icons/react";
+import { ArrowRight, ArrowUUpLeft, CashRegister, DownloadSimple, FileArrowUp, Package, Pill, Plus, Printer, Receipt, ShoppingCart, Truck, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { BillMaker, ItemSearch, rupee, type PhItem } from "../components/PharmacyBill";
 import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useAsync, useToast } from "../components/ui";
 import { get, patch, post, put } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
 
 const TABS = [
@@ -64,6 +65,7 @@ function Counter() {
   const open = (tasks.data?.tasks ?? []).filter((t) => t.kind === "pharmacy" && ["pending", "in_progress"].includes(t.status));
   const reorder = useAsync(() => get<{ items: unknown[] }>("/pharmacy/reports/reorder"), []);
   const expiry = useAsync(() => get<{ batches: { expired: boolean }[] }>("/pharmacy/reports/expiry"), []);
+  const [closeOpen, setCloseOpen] = useState(false);
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
       <section>
@@ -108,10 +110,116 @@ function Counter() {
           <p className="num display text-4xl">{expiry.data ? expiry.data.batches.filter((b) => !b.expired).length : "…"}</p>
           <p className="text-xs text-faint">{expiry.data?.batches.filter((b) => b.expired).length ?? 0} batch(es) already expired, move them out</p>
         </div>
+        <button type="button" className="card flex w-full items-center gap-3 p-4 text-left hover:ring-ember" onClick={() => setCloseOpen(true)}>
+          <CashRegister size={28} className="text-ember" />
+          <span>
+            <span className="block font-semibold">Close the day</span>
+            <span className="block text-xs text-faint">Count the cash drawer against today's cash bills</span>
+          </span>
+        </button>
       </aside>
+      {closeOpen && <DayCloseSheet onClose={() => setCloseOpen(false)} />}
       {visit && <BillMaker appointmentId={visit} onClose={() => setVisit(null)} onDone={() => (setVisit(null), tasks.reload())} />}
       {walkIn && <BillMaker onClose={() => setWalkIn(false)} onDone={() => setWalkIn(false)} />}
     </div>
+  );
+}
+
+type DayTotals = { sales: Record<string, number>; bills: number; refunds: Record<string, number>; cancelled: number; cashSales: number; cashRefunds: number };
+
+/** End of day at the pharmacy counter: expected cash = opening float + cash bills − cash refunds. */
+function DayCloseSheet({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const [date, setDate] = useState(istNow().date);
+  const d = useAsync(() => get<{ closed: { opening_cash: number; expected_cash: number; counted_cash: number; variance: number; note: string | null; closed_name: string | null; closed_at: string } | null; preview: DayTotals }>(`/pharmacy/day-close?date=${date}`), [date]);
+  const [opening, setOpening] = useState("");
+  const [counted, setCounted] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const p = d.data?.preview;
+  const expected = p ? (Number(opening) || 0) + p.cashSales - p.cashRefunds : 0;
+  const variance = counted === "" ? null : Math.round((Number(counted) - expected) * 100) / 100;
+  return (
+    <Sheet open onClose={onClose} title="Close the pharmacy counter">
+      <div className="space-y-4">
+        <Field label="Day">
+          <input type="date" className="input num" value={date} max={istNow().date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+        </Field>
+        {!d.data || !p ? (
+          <Skeleton className="h-40" />
+        ) : (
+          <>
+            <dl className="num grid grid-cols-2 gap-2 text-sm">
+              {[
+                ["Bills", String(p.bills)],
+                ["Cancelled", String(p.cancelled)],
+                ["Cash", rupee(p.cashSales)],
+                ["UPI", rupee(p.sales.upi ?? 0)],
+                ["Card", rupee(p.sales.card ?? 0)],
+                ["With visit bill", rupee(p.sales.checkout ?? 0)],
+                ["Cash refunds", rupee(p.cashRefunds)],
+                ["Other refunds", rupee(Object.entries(p.refunds).filter(([k]) => k !== "cash").reduce((s, [, v]) => s + v, 0))],
+              ].map(([k, v]) => (
+                <div key={k} className="rounded-xl bg-paper-2 px-3 py-2">
+                  <dt className="text-xs text-muted">{k}</dt>
+                  <dd className="font-semibold">{v}</dd>
+                </div>
+              ))}
+            </dl>
+            {d.data.closed ? (
+              <div className="rounded-2xl bg-sage-soft p-4 text-sm">
+                <p className="font-semibold text-sage">
+                  Closed by {d.data.closed.closed_name ?? "staff"} at {new Date(d.data.closed.closed_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" })}
+                </p>
+                <p className="num mt-1">
+                  Opening {rupee(d.data.closed.opening_cash)} · expected {rupee(d.data.closed.expected_cash)} · counted {rupee(d.data.closed.counted_cash)} ·{" "}
+                  <b className={d.data.closed.variance === 0 ? "" : "text-ember-deep"}>{d.data.closed.variance >= 0 ? `+${rupee(d.data.closed.variance)}` : `−${rupee(-d.data.closed.variance)}`}</b>
+                </p>
+                {d.data.closed.note && <p className="mt-1 text-muted">{d.data.closed.note}</p>}
+                <p className="mt-2 text-xs text-muted">After closing, only the admin can make or change bills for this day.</p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Opening cash (float) ₹">
+                    <input className="input num" inputMode="numeric" value={opening} onChange={(e) => setOpening(e.target.value.replace(/\D/g, ""))} placeholder="0" />
+                  </Field>
+                  <Field label="Cash counted now ₹">
+                    <input className="input num" inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, ""))} />
+                  </Field>
+                </div>
+                <p className="num text-sm">
+                  Expected in the drawer <b>{rupee(expected)}</b>
+                  {variance != null && <b className={`ml-2 ${variance === 0 ? "text-sage" : "text-ember-deep"}`}>{variance === 0 ? "· matches" : variance > 0 ? `· ${rupee(variance)} extra` : `· ${rupee(-variance)} short`}</b>}
+                </p>
+                <Field label="Note" hint={variance ? "Say why the cash doesn't match" : undefined}>
+                  <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+                </Field>
+                <button
+                  type="button"
+                  className="btn btn-ember w-full"
+                  disabled={busy || counted === "" || (Boolean(variance) && note.trim().length < 3)}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await post("/pharmacy/day-close", { date, openingCash: Number(opening) || 0, countedCash: Number(counted), note: note.trim() || undefined });
+                      toast("Day closed");
+                      d.reload();
+                    } catch (e) {
+                      toast(e instanceof Error ? e.message : String(e), "error");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <CashRegister size={18} /> Close the day
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </Sheet>
   );
 }
 
@@ -297,6 +405,8 @@ function ItemSheet({ item, onClose, onSaved }: { item: PhItem | null; onClose: (
 
 function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
+  // Stock goes up only through a supplier bill; the admin can add opening stock or a counting surplus.
+  const admin = useAuth().user?.role === "admin";
   const d = useAsync(() => get<{ item: PhItem; batches: { id: string; batch: string; expiry: string; qty: number; mrp_unit: number; cost_unit: number }[]; moves: { id: number; at: string; qty: number; kind: string; note: string | null; user_name: string | null }[] }>(`/pharmacy/items/${id}`), [id]);
   const [adj, setAdj] = useState<{ batchId: string; qty: string; kind: "adjust" | "expired"; note: string } | null>(null);
   const [add, setAdd] = useState({ batch: "", expiry: "", qty: "", mrpPack: "", costPack: "" });
@@ -325,7 +435,8 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
               {d.data.batches.length === 0 && <li className="px-4 py-3 text-sm text-faint">Out of stock</li>}
             </ul>
           </div>
-          <div className="rounded-2xl bg-sky-soft/60 p-4">
+          {!admin && <p className="rounded-2xl bg-paper-2 px-4 py-3 text-sm text-muted">New stock comes in through Purchase entry. Opening stock or stock found on counting is added by the admin.</p>}
+          <div className={`rounded-2xl bg-sky-soft/60 p-4 ${admin ? "" : "hidden"}`}>
             <p className="font-semibold">Add stock</p>
             <p className="mb-3 text-xs text-muted">Opening stock or stock found on counting. For a distributor bill use Purchase entry.</p>
             <div className="grid gap-2 sm:grid-cols-5">
@@ -365,12 +476,12 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
           </div>
           {adj && (
             <div className="grid gap-2 rounded-2xl bg-paper-2 p-4 sm:grid-cols-4">
-              <Field label="Change (− to remove)">
-                <input className="input num" value={adj.qty} onChange={(e) => setAdj({ ...adj, qty: e.target.value.replace(/[^\d-]/g, "") })} placeholder="-10" />
+              <Field label={admin ? "Change (− to remove)" : "Units to remove"}>
+                <input className="input num" value={adj.qty} onChange={(e) => setAdj({ ...adj, qty: admin ? e.target.value.replace(/[^\d-]/g, "") : e.target.value.replace(/\D/g, "") ? `-${e.target.value.replace(/\D/g, "")}` : "" })} placeholder="-10" />
               </Field>
               <Field label="Type">
                 <select className="input" value={adj.kind} onChange={(e) => setAdj({ ...adj, kind: e.target.value as "adjust" | "expired" })}>
-                  <option value="adjust">Count / damage</option>
+                  <option value="adjust">{admin ? "Count / damage" : "Damaged / short on counting"}</option>
                   <option value="expired">Expired, removed</option>
                 </select>
               </Field>
@@ -380,6 +491,7 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
               <button
                 type="button"
                 className="btn btn-primary sm:col-span-4"
+                disabled={!Number(adj.qty) || adj.note.trim().length < 3}
                 onClick={async () => {
                   try {
                     await post("/pharmacy/adjust", { batchId: adj.batchId, qty: Number(adj.qty), kind: adj.kind, note: adj.note });
@@ -572,9 +684,14 @@ export let pendingOrder: { id: string; supplierId: string; lines: { itemId: stri
 function Purchase() {
   const toast = useToast();
   const sups = useAsync(() => get<{ suppliers: Supplier[] }>("/pharmacy/suppliers"), []);
-  const list = useAsync(() => get<{ purchases: { id: string; invoice_no: string; invoice_date: string; supplier_name: string; total: number; lines: number }[] }>(`/pharmacy/purchases?from=${addDays(istNow().date, -60)}&to=${istNow().date}`), []);
+  const list = useAsync(() => get<{ purchases: PurchaseRow[] }>(`/pharmacy/purchases?from=${addDays(istNow().date, -60)}&to=${istNow().date}`), []);
+  const dns = useAsync(() => get<{ returns: { id: string; number: string; date: string; supplier_name: string; total: number; reason: string | null; lines: { name: string; batch: string; qty: number }[] }[] }>(`/pharmacy/purchase-returns?from=${addDays(istNow().date, -60)}&to=${istNow().date}`), []);
   const order = pendingOrder;
   const [head, setHead] = useState({ supplierId: order?.supplierId ?? "", invoiceNo: "", invoiceDate: istNow().date, orderId: order?.id });
+  // Grand total on the supplier's bill, to catch a typing mistake in the lines.
+  const [supplierTotal, setSupplierTotal] = useState("");
+  const [confirmTotal, setConfirmTotal] = useState(false);
+  const [dnFor, setDnFor] = useState<PurchaseRow | null>(null);
   const [lines, setLines] = useState<PLine[]>([]);
   const [supOpen, setSupOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -584,7 +701,17 @@ function Purchase() {
   }, 0);
   const addItem = (item: PhItem, packs = "") => setLines((ls) => [...ls, { item, batch: "", expiry: "", packs, freePacks: "", ratePack: "", mrpPack: item.mrp ? String(item.mrp) : "", discountPct: "", gstRate: item.gstRate }]);
   const set = (i: number, k: keyof PLine, v: string) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
-  const ok = head.supplierId && head.invoiceNo.trim() && lines.length && lines.every((l) => l.batch && /^\d{4}-\d{2}$/.test(l.expiry) && Number(l.packs) > 0 && Number(l.mrpPack) > 0 && l.ratePack !== "");
+  // What one pack costs us with GST; above the MRP means a typing mistake (or a loss on every sale).
+  const paidPack = (l: PLine) => Number(l.ratePack) * (1 - Number(l.discountPct || 0) / 100) * (1 + l.gstRate / 100);
+  const overMrp = (l: PLine) => l.ratePack !== "" && Number(l.mrpPack) > 0 && paidPack(l) > Number(l.mrpPack) + 0.005;
+  const expired = (l: PLine) => /^\d{4}-\d{2}$/.test(l.expiry) && l.expiry < istNow().date.slice(0, 7);
+  const totalGap = supplierTotal === "" ? 0 : Math.abs(Number(supplierTotal) - Math.round(total * 100) / 100);
+  const ok =
+    head.supplierId &&
+    head.invoiceNo.trim() &&
+    lines.length &&
+    lines.every((l) => l.batch && /^\d{4}-\d{2}$/.test(l.expiry) && Number(l.packs) > 0 && Number(l.mrpPack) > 0 && l.ratePack !== "" && !overMrp(l) && !expired(l)) &&
+    (totalGap <= 1 || confirmTotal);
   return (
     <div className="space-y-6">
       {order && (
@@ -615,6 +742,9 @@ function Purchase() {
           <Field label="Bill date">
             <input type="date" className="input num" value={head.invoiceDate} onChange={(e) => setHead({ ...head, invoiceDate: e.target.value })} />
           </Field>
+          <Field label="Bill total on supplier's bill ₹" hint="Optional; checked against the lines">
+            <input className="input num" inputMode="decimal" value={supplierTotal} onChange={(e) => (setSupplierTotal(e.target.value.replace(/[^\d.]/g, "")), setConfirmTotal(false))} />
+          </Field>
         </div>
         <div className="overflow-x-auto">
           <table className="num w-full min-w-[56rem] text-sm">
@@ -632,6 +762,8 @@ function Purchase() {
                 <tr key={i}>
                   <td className="px-1 py-1 font-semibold">
                     {l.item.name} <span className="font-normal text-muted">{l.item.strength}</span>
+                    {overMrp(l) && <span className="block text-xs font-semibold text-ember-deep">Rate with GST {rupee(Math.round(paidPack(l) * 100) / 100)} is above MRP</span>}
+                    {expired(l) && <span className="block text-xs font-semibold text-ember-deep">Already expired</span>}
                   </td>
                   <td className="px-1 py-1">
                     <input className="input !min-h-9 w-28" value={l.batch} onChange={(e) => set(i, "batch", e.target.value.toUpperCase())} />
@@ -680,9 +812,17 @@ function Purchase() {
         )}
         <ItemSearch onPick={(i) => addItem(i)} placeholder="+ Add medicine from this bill" />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-4">
-          <p className="num text-sm text-muted">
-            Bill total about <b className="text-xl text-ink">{rupee(Math.round(total * 100) / 100)}</b> incl. GST
-          </p>
+          <div className="num text-sm text-muted">
+            <p>
+              Bill total about <b className="text-xl text-ink">{rupee(Math.round(total * 100) / 100)}</b> incl. GST
+            </p>
+            {totalGap > 1 && (
+              <label className="mt-1 flex items-center gap-2 font-semibold text-ember-deep">
+                <input type="checkbox" checked={confirmTotal} onChange={(e) => setConfirmTotal(e.target.checked)} />
+                Supplier's bill says {rupee(Number(supplierTotal))}, {rupee(totalGap)} different. Save anyway?
+              </label>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-ember"
@@ -692,11 +832,14 @@ function Purchase() {
               try {
                 const r = await post<{ total: number }>("/pharmacy/purchases", {
                   ...head,
+                  ...(supplierTotal !== "" ? { supplierTotal: Number(supplierTotal), confirmTotal } : {}),
                   lines: lines.map((l) => ({ itemId: l.item.id, batch: l.batch, expiry: l.expiry, packs: Number(l.packs), freePacks: Number(l.freePacks || 0), ratePack: Number(l.ratePack), mrpPack: Number(l.mrpPack), discountPct: Number(l.discountPct || 0), gstRate: l.gstRate })),
                 });
                 toast(`Stock added · bill ${rupee(r.total)}`);
                 pendingOrder = null;
                 setLines([]);
+                setSupplierTotal("");
+                setConfirmTotal(false);
                 setHead({ supplierId: head.supplierId, invoiceNo: "", invoiceDate: istNow().date, orderId: undefined });
                 list.reload();
               } catch (e) {
@@ -714,20 +857,136 @@ function Purchase() {
         <p className="mb-2 font-semibold">Last 60 days</p>
         <ul className="card divide-y divide-rule text-sm">
           {(list.data?.purchases ?? []).map((p) => (
-            <li key={p.id} className="num flex flex-wrap justify-between gap-3 px-4 py-2.5">
+            <li key={p.id} className={`num flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 ${p.status === "cancelled" ? "text-faint" : ""}`}>
               <span>
-                <b>{p.supplier_name}</b> · {p.invoice_no} · {formatDateLong(p.invoice_date, "en")}
+                <b className={p.status === "cancelled" ? "line-through" : ""}>{p.supplier_name}</b> · {p.invoice_no} · {formatDateLong(p.invoice_date, "en")}
+                {p.status === "cancelled" && <span className="chip ml-1.5 bg-paper-2 text-muted">cancelled</span>}
+                {p.supplier_total != null && Math.abs(p.supplier_total - p.total) > 1 && <span className="block text-xs text-amber">Supplier's bill said {rupee(p.supplier_total)}</span>}
               </span>
-              <span>
+              <span className="flex flex-wrap items-center gap-2">
                 {p.lines} items · <b>{rupee(p.total)}</b>
+                {p.status !== "cancelled" && (
+                  <>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDnFor(p)}>
+                      <ArrowUUpLeft size={14} /> Return to supplier
+                    </button>
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-ember-deep hover:underline"
+                      onClick={async () => {
+                        const reason = prompt("Why cancel this purchase? (Only possible if none of its stock has been sold or moved.)");
+                        if (!reason || reason.trim().length < 3) return;
+                        try {
+                          await post(`/pharmacy/purchases/${p.id}/cancel`, { reason });
+                          toast("Purchase cancelled, stock taken out");
+                          list.reload();
+                        } catch (e) {
+                          toast(e instanceof Error ? e.message : String(e), "error");
+                        }
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
               </span>
             </li>
           ))}
           {list.data?.purchases.length === 0 && <li className="px-4 py-3 text-faint">No purchases yet</li>}
         </ul>
       </section>
+      <section>
+        <p className="mb-2 font-semibold">Returns to suppliers (debit notes)</p>
+        <ul className="card divide-y divide-rule text-sm">
+          {(dns.data?.returns ?? []).map((r) => (
+            <li key={r.id} className="num flex flex-wrap justify-between gap-3 px-4 py-2.5">
+              <span>
+                <b>{r.number}</b> · {r.supplier_name} · {formatDateLong(r.date, "en")}
+                <span className="block text-xs text-muted">
+                  {r.lines.map((l) => `${l.name} (${l.batch}) × ${l.qty}`).join(", ")}
+                  {r.reason ? ` · ${r.reason}` : ""}
+                </span>
+              </span>
+              <b>{rupee(r.total)}</b>
+            </li>
+          ))}
+          {dns.data?.returns.length === 0 && <li className="px-4 py-3 text-faint">No returns to suppliers in the last 60 days</li>}
+        </ul>
+      </section>
+      {dnFor && <SupplierReturnSheet purchase={dnFor} onClose={() => setDnFor(null)} onDone={() => (setDnFor(null), dns.reload())} />}
       {supOpen && <SupplierSheet onClose={() => setSupOpen(false)} onSaved={(id) => (setSupOpen(false), sups.reload(), setHead((h) => ({ ...h, supplierId: id })))} />}
     </div>
+  );
+}
+
+type PurchaseRow = { id: string; supplier_id: string; invoice_no: string; invoice_date: string; supplier_name: string; total: number; supplier_total: number | null; status: string; lines: number };
+
+/** Debit note: send stock from one supplier bill back (expiry, breakage, wrong item). */
+function SupplierReturnSheet({ purchase, onClose, onDone }: { purchase: PurchaseRow; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const d = useAsync(() => get<{ lines: { batch_id: string; name: string; strength: string; unit: string; batch: string; expiry: string; batch_qty: number; cost_unit: number; gst_rate: number }[] }>(`/pharmacy/purchases/${purchase.id}`), [purchase.id]);
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  // One row per batch (a bill can have the same batch on two lines).
+  const batches = [...new Map((d.data?.lines ?? []).map((l) => [l.batch_id, l])).values()];
+  const value = batches.reduce((s, l) => s + (qty[l.batch_id] ?? 0) * l.cost_unit * (1 + l.gst_rate / 100), 0);
+  return (
+    <Sheet open onClose={onClose} title={`Return to ${purchase.supplier_name}`}>
+      {!d.data ? (
+        <Skeleton className="h-40" />
+      ) : (
+        <div className="space-y-3">
+          <p className="text-sm text-muted">From bill {purchase.invoice_no}. Valued at the purchase rate with GST.</p>
+          {batches.map((l) => (
+            <label key={l.batch_id} className="flex items-center justify-between gap-3 text-sm">
+              <span>
+                <b>
+                  {l.name} {l.strength}
+                </b>{" "}
+                · {l.batch} · exp {fmtExp(l.expiry)}
+                <span className="block text-xs text-muted">
+                  In stock {l.batch_qty} {l.unit} · cost {rupee(l.cost_unit)}/{l.unit}
+                </span>
+              </span>
+              <input className="input num !w-20 text-right" inputMode="numeric" placeholder="0" value={qty[l.batch_id] || ""} onChange={(e) => setQty({ ...qty, [l.batch_id]: Math.min(l.batch_qty, Number(e.target.value.replace(/\D/g, "")) || 0) })} />
+            </label>
+          ))}
+          <Field label="Reason">
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Near expiry / broken / wrong item" />
+          </Field>
+          <p className="num text-sm">
+            Debit note about <b>{rupee(Math.round(value * 100) / 100)}</b>
+          </p>
+          <button
+            type="button"
+            className="btn btn-ember w-full"
+            disabled={busy || !Object.values(qty).some(Boolean) || reason.trim().length < 3}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const r = await post<{ number: string; total: number }>("/pharmacy/purchase-returns", {
+                  supplierId: purchase.supplier_id,
+                  purchaseId: purchase.id,
+                  reason,
+                  lines: Object.entries(qty)
+                    .filter(([, q]) => q > 0)
+                    .map(([batchId, q]) => ({ batchId, qty: q })),
+                });
+                toast(`Debit note ${r.number} · ${rupee(r.total)}`);
+                onDone();
+              } catch (e) {
+                toast(e instanceof Error ? e.message : String(e), "error");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <ArrowUUpLeft size={18} /> Make debit note & take out of stock
+          </button>
+        </div>
+      )}
+    </Sheet>
   );
 }
 
@@ -984,8 +1243,10 @@ function Bills() {
                       const reason = prompt("Reason for cancelling this bill");
                       if (!reason || reason.trim().length < 3) return;
                       try {
-                        await post(`/pharmacy/sales/${b.id}/cancel`, { reason });
+                        const r = await post<{ refundNeeded: boolean; refundQr: boolean; message: string | null }>(`/pharmacy/sales/${b.id}/cancel`, { reason });
                         toast("Bill cancelled, stock back");
+                        // The money has to go back too; a QR payment needs a refund, not cash from the drawer.
+                        if (r.message) alert(`Refund needed\n\n${r.message}`);
                         s.reload();
                       } catch (e) {
                         toast(e instanceof Error ? e.message : String(e), "error");
@@ -1006,17 +1267,46 @@ function Bills() {
   );
 }
 
+const REFUND_MODES = [
+  ["cash", "Cash"],
+  ["upi", "UPI"],
+  ["card", "Card"],
+  ["original", "Same way as paid (QR refund)"],
+] as const;
+
 function ReturnSheet({ saleId, onClose }: { saleId: string; onClose: () => void }) {
   const toast = useToast();
-  const d = useAsync(() => get<{ sale: { number: string }; lines: { id: string; name: string; batch: string; qty: number; returned_qty: number; amount: number }[] }>(`/pharmacy/sales/${saleId}`), [saleId]);
+  const admin = useAuth().user?.role === "admin";
+  const d = useAsync(
+    () =>
+      get<{
+        sale: { number: string; pay_mode: string; pay_ref: string | null; date: string };
+        lines: { id: string; name: string; batch: string; qty: number; returned_qty: number; amount: number }[];
+        returnWindow: { days: number; age: number; open: boolean };
+      }>(`/pharmacy/sales/${saleId}`),
+    [saleId],
+  );
   const [qty, setQty] = useState<Record<string, number>>({});
   const [reason, setReason] = useState("");
+  const [refundMode, setRefundMode] = useState<(typeof REFUND_MODES)[number][0] | null>(null);
+  const [restock, setRestock] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const sale = d.data?.sale;
+  // Default the refund to how the bill was paid.
+  const mode = refundMode ?? (sale ? (/QR/.test(sale.pay_ref ?? "") ? "original" : sale.pay_mode === "upi" ? "upi" : sale.pay_mode === "card" ? "card" : "cash") : "cash");
+  const win = d.data?.returnWindow;
+  const blocked = Boolean(win && !win.open && !admin);
   return (
-    <Sheet open onClose={onClose} title={`Return from ${d.data?.sale.number ?? ""}`}>
+    <Sheet open onClose={onClose} title={`Return from ${sale?.number ?? ""}`}>
       {!d.data ? (
         <Skeleton className="h-40" />
       ) : (
         <div className="space-y-3">
+          {win && !win.open && (
+            <p className={`rounded-2xl px-4 py-3 text-sm ${admin ? "bg-amber-soft text-amber" : "bg-ember-soft text-ember-deep"}`}>
+              This bill is {win.age} days old; returns are taken within {win.days} days. {admin ? "You can still take it as admin." : "Ask the admin."}
+            </p>
+          )}
           {d.data.lines.map((l) => (
             <label key={l.id} className="flex items-center justify-between gap-3 text-sm">
               <span>
@@ -1026,25 +1316,49 @@ function ReturnSheet({ saleId, onClose }: { saleId: string; onClose: () => void 
                   {l.returned_qty ? `, returned ${l.returned_qty}` : ""}
                 </span>
               </span>
-              <input className="input num !w-20 text-right" inputMode="numeric" placeholder="0" value={qty[l.id] || ""} onChange={(e) => setQty({ ...qty, [l.id]: Math.min(l.qty - l.returned_qty, Number(e.target.value.replace(/\D/g, "")) || 0) })} />
+              <input className="input num !w-20 text-right" inputMode="numeric" placeholder="0" disabled={l.qty - l.returned_qty <= 0} value={qty[l.id] || ""} onChange={(e) => setQty({ ...qty, [l.id]: Math.min(l.qty - l.returned_qty, Number(e.target.value.replace(/\D/g, "")) || 0) })} />
             </label>
           ))}
-          <input className="input" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Field label="Reason">
+            <input className="input" placeholder="e.g. patient has some at home" value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+          {sale?.pay_mode !== "checkout" && (
+            <Field label="Money back by">
+              <select className="input" value={mode} onChange={(e) => setRefundMode(e.target.value as (typeof REFUND_MODES)[number][0])}>
+                {REFUND_MODES.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Toggle checked={restock} onChange={setRestock} label="Put back on the shelf" hint={restock ? "Sealed and fine to sell again" : "Opened or damaged: written off, not sold again"} />
           <button
             type="button"
             className="btn btn-ember w-full"
-            disabled={!Object.values(qty).some(Boolean)}
+            disabled={busy || blocked || !Object.values(qty).some(Boolean) || reason.trim().length < 3}
             onClick={async () => {
+              setBusy(true);
               try {
-                const r = await post<{ number: string; total: number; refund: string }>(`/pharmacy/sales/${saleId}/return`, { lines: Object.entries(qty).filter(([, q]) => q > 0).map(([lineId, q]) => ({ lineId, qty: q })), reason: reason || undefined });
-                toast(`Credit note ${r.number} · ${rupee(r.total)} ${r.refund === "bill" ? "taken off the visit bill" : "to refund in cash"}`);
+                const r = await post<{ number: string; total: number; refund: string }>(`/pharmacy/sales/${saleId}/return`, {
+                  lines: Object.entries(qty)
+                    .filter(([, q]) => q > 0)
+                    .map(([lineId, q]) => ({ lineId, qty: q })),
+                  reason,
+                  refundMode: mode,
+                  restock,
+                });
+                toast(`Credit note ${r.number} · ${rupee(r.total)} ${r.refund === "bill" ? "taken off the visit bill" : r.refund === "original" ? "to refund the way it was paid" : `to refund by ${r.refund.toUpperCase()}`}`);
                 onClose();
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e), "error");
+              } finally {
+                setBusy(false);
               }
             }}
           >
-            Make credit note & put back in stock
+            {restock ? "Make credit note & put back in stock" : "Make credit note & write off"}
           </button>
         </div>
       )}
@@ -1154,13 +1468,31 @@ function SalesReport({ from, to }: { from: string; to: string }) {
 }
 
 function GstReport({ from, to }: { from: string; to: string }) {
-  const r = useAsync(() => get<{ rows: { hsn: string; gst_rate: number; qty: number; taxable: number; cgst: number; sgst: number; cnTaxable: number; netTaxable: number; netCgst: number; netSgst: number }[]; totals: { taxable: number; cgst: number; sgst: number }; purchases: { taxable: number | null; gst: number | null }; store: { gstin: string; storeName: string } }>(`/pharmacy/reports/gst?from=${from}&to=${to}`), [from, to]);
+  const r = useAsync(() => get<{ rows: { hsn: string; gst_rate: number; qty: number; taxable: number; cgst: number; sgst: number; cnTaxable: number; netTaxable: number; netCgst: number; netSgst: number }[]; totals: { taxable: number; cgst: number; sgst: number }; purchases: { taxable: number | null; gst: number | null }; store: { gstin: string; storeName: string }; taxMode: string }>(`/pharmacy/reports/gst?from=${from}&to=${to}`), [from, to]);
   if (!r.data) return <Skeleton className="h-64" />;
   return (
     <div className="space-y-4">
-      <p className="text-sm">
-        <b>{r.data.store.storeName}</b> {r.data.store.gstin ? `· GSTIN ${r.data.store.gstin}` : "· GSTIN not set (Store & GST tab)"} · {from} to {to} · Outward supplies (B2C, intra-state)
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm">
+          <b>{r.data.store.storeName}</b> {r.data.store.gstin ? `· GSTIN ${r.data.store.gstin}` : "· GSTIN not set (Store & GST tab)"} · {from} to {to} · Outward supplies (B2C, intra-state)
+          {r.data.taxMode !== "regular" && <span className="block text-amber">Billing as {r.data.taxMode}: no GST is charged on new bills.</span>}
+        </p>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm print:hidden"
+          onClick={async () => {
+            const g = await get<{ csv: string }>(`/pharmacy/reports/gstr1?from=${from}&to=${to}`);
+            const url = URL.createObjectURL(new Blob(["\ufeff", g.csv], { type: "text/csv;charset=utf-8" }));
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `GSTR1-pharmacy-${from}-to-${to}.csv`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }}
+        >
+          <DownloadSimple size={14} /> GSTR-1 CSV (B2CS, HSN, documents)
+        </button>
+      </div>
       <Table
         head={["HSN", "GST %", "Qty", "Taxable", "Credit notes", "Net taxable", "CGST", "SGST"]}
         rows={[
@@ -1177,7 +1509,7 @@ function GstReport({ from, to }: { from: string; to: string }) {
 
 function ExpiryReport() {
   const toast = useToast();
-  const r = useAsync(() => get<{ batches: { id: string; name: string; strength: string; batch: string; expiry: string; qty: number; unit: string; cost_value: number; mrp_value: number; supplier_name: string | null; expired: boolean }[]; days: number }>("/pharmacy/reports/expiry"), []);
+  const r = useAsync(() => get<{ batches: { id: string; name: string; strength: string; batch: string; expiry: string; qty: number; unit: string; cost_value: number; mrp_value: number; supplier_name: string | null; expired: boolean; thisMonth?: boolean }[]; days: number }>("/pharmacy/reports/expiry"), []);
   if (!r.data) return <Skeleton className="h-64" />;
   return (
     <div className="space-y-3">
@@ -1187,7 +1519,7 @@ function ExpiryReport() {
         rows={r.data.batches.map((b) => [
           `${b.name} ${b.strength}`,
           b.batch,
-          b.expired ? `${fmtExp(b.expiry)} (expired)` : fmtExp(b.expiry),
+          b.expired ? `${fmtExp(b.expiry)} (expired)` : b.thisMonth ? `${fmtExp(b.expiry)} (this month, not sold)` : fmtExp(b.expiry),
           `${b.qty} ${b.unit}`,
           rupee(b.cost_value),
           b.supplier_name ?? "",
@@ -1235,7 +1567,7 @@ function H1Report({ from, to }: { from: string; to: string }) {
 
 function StoreSettings() {
   const toast = useToast();
-  const s = useAsync(() => get<{ store: Record<string, string | number> }>("/pharmacy/settings"), []);
+  const s = useAsync(() => get<{ store: Record<string, string | number>; taxMode: string }>("/pharmacy/settings"), []);
   const [f, setF] = useState<Record<string, string | number> | null>(null);
   const v = f ?? s.data?.store ?? null;
   if (!v) return <Skeleton className="h-64" />;
@@ -1250,8 +1582,8 @@ function StoreSettings() {
       onSubmit={async (e) => {
         e.preventDefault();
         try {
-          await put("/pharmacy/settings", { ...v, lowStockDays: Number(v.lowStockDays) || 30, nearExpiryDays: Number(v.nearExpiryDays) || 90 });
-          toast("Store details saved");
+          const r = await put<{ taxMode: string }>("/pharmacy/settings", { ...v, gstin: String(v.gstin ?? "").trim().toUpperCase(), lowStockDays: Number(v.lowStockDays) || 30, nearExpiryDays: Number(v.nearExpiryDays) || 90 });
+          toast(r.taxMode === "regular" ? "Saved. New bills charge GST." : r.taxMode === "composition" ? "Saved. New bills are Bills of Supply." : "Saved. New bills are cash memos without GST.");
         } catch (err) {
           toast(err instanceof Error ? err.message : String(err), "error");
         }
@@ -1260,7 +1592,23 @@ function StoreSettings() {
       {field("storeName", "Store name (on the bill)", undefined, "sm:col-span-2")}
       {field("address", "Address", undefined, "sm:col-span-2")}
       {field("phone", "Phone")}
-      {field("gstin", "GSTIN", "15 characters, e.g. 05ABCDE1234F1Z5")}
+      <Field
+        label="GST registration"
+        hint={
+          v.regType === "regular"
+            ? "Charges CGST + SGST; prints a Tax Invoice"
+            : v.regType === "composition"
+              ? "Composition scheme: prints a Bill of Supply, no tax collected"
+              : "Not registered: prints a cash memo, no GSTIN, no tax"
+        }
+      >
+        <select className="input" value={String(v.regType ?? "unregistered")} onChange={(e) => setF({ ...v, regType: e.target.value })}>
+          <option value="regular">Regular (GST charged)</option>
+          <option value="composition">Composition scheme</option>
+          <option value="unregistered">Not registered</option>
+        </select>
+      </Field>
+      {field("gstin", v.regType === "unregistered" ? "GSTIN (not printed)" : "GSTIN (required)", `15 characters starting with the state code ${v.stateCode || "05"}; the last character is checked`)}
       {field("dlNos", "Drug licence numbers", "Form 20 / 21 numbers", "sm:col-span-2")}
       {field("stateName", "State")}
       {field("stateCode", "State code", "Uttarakhand is 05")}
