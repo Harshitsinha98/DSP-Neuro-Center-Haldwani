@@ -268,6 +268,7 @@ check("department tasks do not go to doctor/admin", docTasks.tasks.length === 0,
 const rep = (await admin.call("GET", "/reports/summary")).data;
 check("reports include department charges", rep.charges?.some((c) => c.department === "pharmacy" && c.total === 640), rep.charges);
 
+let physio;
 // ─── Second doctor: referral, own prescription, fee, record access, WhatsApp timing ──
 {
   const { execFileSync } = await import("node:child_process");
@@ -277,7 +278,7 @@ check("reports include department charges", rep.charges?.some((c) => c.departmen
     doctor: { specialityEn: "Physiotherapy", degreesEn: "BPT, MPT", regNo: "UKPC 123", feeMode: "extra", fee: 300, recordAccess: { scope: "assigned", hide: ["billing", "contact"] } },
   });
   check("admin creates a second doctor", mkDoc.status === 201, mkDoc.data);
-  const physio = session();
+  physio = session();
   await physio.login("dr.physio", mkDoc.data.temporaryPassword);
   const physioId = mkDoc.data.id;
   const me = (await physio.call("GET", "/auth/me")).data.user;
@@ -448,6 +449,26 @@ check("reports include department charges", rep.charges?.some((c) => c.departmen
   check("sales report", salesRep.totals.gross === 425 && salesRep.totals.returns > 0, salesRep.totals);
   r = await desk.call("GET", "/pharmacy/items");
   check("reception can't open pharmacy stock", r.status === 403);
+}
+
+// ─── Suggestions and saved prescription sets ──────────────────────────────
+{
+  const meds = (await admin.call("GET", "/prescriptions/medicines?q=prega")).data.medicines;
+  check("medicine suggestions: own history first, then stock with quantity", meds[0]?.source === "mine" && meds.some((m) => m.source === "stock" && m.stock > 0), meds.map((m) => [m.name, m.source, m.stock]));
+  const common = (await admin.call("GET", "/prescriptions/medicines?q=levetir")).data.medicines;
+  check("starter list when nothing written before", common.some((m) => m.source === "common" && m.name.includes("Levetiracetam") && m.dose === ""), common);
+  const ph1 = (await admin.call("GET", "/prescriptions/phrases?field=diagnosis&q=neur")).data;
+  check("diagnosis suggestions from own past prescriptions", ph1.phrases.some((p) => p.source === "mine" && p.text === "Neuropathic pain"), ph1);
+  const ph2 = (await admin.call("GET", "/prescriptions/phrases?field=examination&q=SLR")).data.phrases;
+  check("examination starter phrases", ph2.some((p) => p.text.startsWith("SLR positive")), ph2);
+  r = await admin.call("POST", "/prescriptions/templates", { name: "Neuropathic pain", data: { diagnosis: "Neuropathic pain", complaints: "should not be kept", medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "1 month" }], advice: "Foot care" } });
+  check("save prescription set", r.status === 201, r.data);
+  const ph3 = (await admin.call("GET", "/prescriptions/phrases?field=diagnosis&q=neuro")).data;
+  check("set offered when typing the diagnosis", ph3.templates.some((t) => t.name === "Neuropathic pain"), ph3.templates);
+  const used = (await admin.call("POST", `/prescriptions/templates/${r.data.id}/use`)).data;
+  check("set keeps treatment, not the patient's notes", used.data.medicines.length === 1 && used.data.complaints === "", used.data);
+  r = await physio.call("GET", "/prescriptions/templates");
+  check("sets are per doctor", r.status === 200 && r.data.templates.length === 0, r.data);
 }
 
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");

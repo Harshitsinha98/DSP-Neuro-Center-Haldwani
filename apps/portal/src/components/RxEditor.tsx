@@ -8,11 +8,17 @@ import { addDays, istNow, type Department } from "@dsp/shared";
 import { RxLabel, RxPaper, RxSymbol, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
 import { ArrowCounterClockwise, CheckCircle, Copy, Plus, Printer, SealCheck, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
-import { get, post, put } from "../lib/api";
+import { del, get, post, put } from "../lib/api";
 import { Toggle } from "./ui";
 
-type Loaded = { rx: RxDoc & { updatedAt?: string }; liveVitals: Record<string, string>; previous: { id: string; number: string | null; signedAt: string | null; data: RxData } | null };
-type Suggestion = { name: string; dose: string | null; timing: string | null; duration: string | null };
+type PastRx = { id: string; number: string | null; signedAt: string | null; date?: string; doctorName?: string; data: RxData };
+type Loaded = { rx: RxDoc & { updatedAt?: string }; liveVitals: Record<string, string>; previous: PastRx | null; history?: PastRx[]; sameVisit?: PastRx[] };
+type Suggestion = { name: string; dose: string | null; timing: string | null; duration: string | null; itemId?: string | null; stock?: number | null; generic?: string; source?: "mine" | "stock" | "clinic" | "common" };
+type Phrase = { text: string; source: "mine" | "common" };
+type PhraseField = "complaints" | "history" | "examination" | "diagnosis" | "advice" | "investigation";
+
+/** Same medicine? Compares names without "Tab."/"Cap." and spacing. */
+export const medKey = (n: string) => n.toLowerCase().replace(/^(tab|cap|syp|syr|inj|susp|oint|gel|drops?)\.?\s+/, "").replace(/\s+/g, " ").trim();
 
 export const DOSES = ["1-0-1", "1-0-0", "0-0-1", "1-1-1", "0-1-0", "½-0-½", "SOS"];
 export const TIMINGS = ["After food", "Before food", "Empty stomach", "At bedtime"];
@@ -143,6 +149,86 @@ function Grow({ className = "", ...p }: TextareaHTMLAttributes<HTMLTextAreaEleme
   return <textarea ref={ref} rows={1} {...p} className={`rx-in resize-none overflow-hidden ${className}`} />;
 }
 
+/**
+ * Pad field with suggestions for the line being typed: the doctor's own
+ * earlier lines first, then common ones. Enter or Tab picks; Esc closes.
+ * On the diagnosis line, saved prescription sets are offered too.
+ */
+function SuggestText({ field, value, onChange, single = false, onTemplate, onEnter, className = "", ...rest }: { field: PhraseField; value: string; onChange: (v: string) => void; single?: boolean; onTemplate?: (id: string, name: string) => void; onEnter?: () => void; className?: string; placeholder?: string; "aria-label"?: string }) {
+  const [list, setList] = useState<Phrase[]>([]);
+  const [sets, setSets] = useState<{ id: string; name: string }[]>([]);
+  const [hi, setHi] = useState(0);
+  const [focus, setFocus] = useState(false);
+  const line = value.split("\n").pop() ?? "";
+  useEffect(() => {
+    if (!focus || line.trim().length < 2) {
+      setList([]);
+      setSets([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      get<{ phrases: Phrase[]; templates: { id: string; name: string }[] }>(`/prescriptions/phrases?field=${field}&q=${encodeURIComponent(line.trim().slice(0, 30))}`)
+        .then((r) => {
+          setList(r.phrases.filter((p) => p.text.toLowerCase() !== line.trim().toLowerCase()));
+          setSets(r.templates ?? []);
+          setHi(0);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => clearTimeout(t);
+  }, [line, focus, field]);
+  const total = sets.length + list.length;
+  const pick = (n: number) => {
+    if (n < sets.length) {
+      const t = sets[n]!;
+      onTemplate?.(t.id, t.name);
+    } else {
+      const p = list[n - sets.length];
+      if (!p) return;
+      const before = value.slice(0, value.length - line.length);
+      onChange(before + p.text);
+    }
+    setList([]);
+    setSets([]);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (total && e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(h + 1, total - 1)));
+    else if (total && e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(h - 1, 0)));
+    else if (total && (e.key === "Enter" || e.key === "Tab")) (e.preventDefault(), pick(hi));
+    else if (e.key === "Escape") (setList([]), setSets([]));
+    else if (single && e.key === "Enter") (e.preventDefault(), onEnter?.());
+  };
+  const common = { value, onKeyDown, onFocus: () => setFocus(true), onBlur: () => setTimeout(() => setFocus(false), 150), "aria-autocomplete": "list" as const, ...rest };
+  return (
+    <div className="relative">
+      {single ? <input className={`rx-in ${className}`} onChange={(e) => onChange(e.target.value)} {...common} /> : <Grow className={className} onChange={(e) => onChange(e.target.value)} {...common} />}
+      {focus && total > 0 && (
+        <ul role="listbox" className="no-print absolute inset-x-0 z-30 mt-1 max-h-64 overflow-auto rounded-xl bg-white p-1 text-[0.86em] shadow-xl ring-1 ring-black/10">
+          {sets.map((t, n) => (
+            <li key={t.id} role="option" aria-selected={n === hi}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(n)} onMouseEnter={() => setHi(n)} className={`w-full rounded-lg px-3 py-1.5 text-left ${n === hi ? "bg-[#eef1f8]" : ""}`}>
+                <span className="mr-1.5 rounded bg-[#2b3f6c] px-1.5 py-px text-[0.75em] font-bold text-white">SET</span>
+                <b>{t.name}</b> <span className="text-[#5b6478]">· fill medicines, tests and advice</span>
+              </button>
+            </li>
+          ))}
+          {list.map((p, i) => {
+            const n = i + sets.length;
+            return (
+              <li key={p.text} role="option" aria-selected={n === hi}>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(n)} onMouseEnter={() => setHi(n)} className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left ${n === hi ? "bg-[#eef1f8]" : ""}`}>
+                  <span>{p.text}</span>
+                  {p.source === "mine" && <span className="text-[0.75em] text-[#9aa3b5]">yours</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function Chips({ options, value, onPick }: { options: string[]; value: string; onPick: (v: string) => void }) {
   return (
     <span className="flex flex-wrap gap-[0.3em]">
@@ -162,14 +248,19 @@ function Chips({ options, value, onPick }: { options: string[]; value: string; o
   );
 }
 
-function MedicineRow({ m, i, onChange, onRemove, active, onFocus }: { m: RxMedicine; i: number; onChange: (m: RxMedicine) => void; onRemove: () => void; active: boolean; onFocus: () => void }) {
+function MedicineRow({ m, i, onChange, onRemove, active, onFocus, before }: { m: RxMedicine; i: number; onChange: (m: RxMedicine) => void; onRemove: () => void; active: boolean; onFocus: () => void; before?: RxMedicine | null | false }) {
   const set = (k: keyof RxMedicine) => (v: string) => onChange({ ...m, [k]: v });
+  // Compared with the last prescription: new, changed, or same.
+  const change = before === false ? null : !before ? "new" : before.dose !== m.dose || before.duration !== m.duration || before.timing !== m.timing ? `was ${[before.dose, before.timing, before.duration].filter(Boolean).join(" · ") || "—"}` : null;
   const hi = doseHi(m.dose);
   return (
     <li className={`group grid grid-cols-[1.6em_1fr_auto] rounded-[0.5em] py-[0.2em] text-[0.98em] ${active ? "bg-[#f4f6fb]" : ""}`} onFocus={onFocus}>
       <span className="pt-[0.25em] tabular-nums text-[#5b6478]">{i + 1}.</span>
       <span className="min-w-0 space-y-[0.2em] pr-[0.4em]">
-        <input className="rx-in font-semibold" value={m.name} onChange={(e) => set("name")(e.target.value)} aria-label={`Medicine ${i + 1}`} />
+        <span className="flex items-center gap-[0.4em]">
+          <input className="rx-in font-semibold" value={m.name} onChange={(e) => onChange({ ...m, name: e.target.value, itemId: undefined })} aria-label={`Medicine ${i + 1}`} />
+          {change && <span className={`no-print shrink-0 rounded px-[0.4em] text-[0.7em] font-semibold whitespace-nowrap ${change === "new" ? "bg-[#e1eee7] text-[#2f6b55]" : "bg-[#fdf0d8] text-[#9a6a00]"}`}>{change}</span>}
+        </span>
         <span className="grid grid-cols-[6.5em_1fr_6.5em] gap-[0.5em]">
           <input className="rx-in text-[0.9em] tabular-nums" placeholder="Dose" value={m.dose} onChange={(e) => set("dose")(e.target.value)} aria-label="Dose" />
           <input className="rx-in text-[0.9em]" placeholder="When" value={m.timing} onChange={(e) => set("timing")(e.target.value)} aria-label="When to take" />
@@ -220,7 +311,7 @@ function AddMedicine({ onAdd }: { onAdd: (m: RxMedicine) => void }) {
   const add = (s?: Suggestion) => {
     const name = (s?.name ?? q).trim();
     if (!name) return;
-    onAdd({ name, dose: s?.dose ?? "", timing: s?.timing ?? "", duration: s?.duration ?? "", instructions: "" });
+    onAdd({ name, dose: s?.dose ?? "", timing: s?.timing ?? "", duration: s?.duration ?? "", instructions: "", ...(s?.itemId ? { itemId: s.itemId } : {}) });
     setQ("");
     setList([]);
   };
@@ -245,13 +336,18 @@ function AddMedicine({ onAdd }: { onAdd: (m: RxMedicine) => void }) {
           <ul role="listbox" className="absolute right-0 left-[1.6em] z-30 mt-1 max-h-72 overflow-auto rounded-xl bg-white p-1 text-[0.9em] shadow-xl ring-1 ring-black/10">
             {list.map((s, i) => (
               <li key={s.name} role="option" aria-selected={i === hi}>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => add(s)} onMouseEnter={() => setHi(i)} className={`w-full rounded-lg px-3 py-1.5 text-left ${i === hi ? "bg-[#eef1f8]" : ""}`}>
-                  <span className="font-semibold">{s.name}</span>
-                  <span className="ml-2 text-[0.85em] text-[#5b6478]">{[s.dose, s.timing, s.duration].filter(Boolean).join(" · ")}</span>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => add(s)} onMouseEnter={() => setHi(i)} className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left ${i === hi ? "bg-[#eef1f8]" : ""}`}>
+                  <span className="min-w-0">
+                    <span className="font-semibold">{s.name}</span>
+                    <span className="ml-2 text-[0.85em] text-[#5b6478]">{[s.dose, s.timing, s.duration].filter(Boolean).join(" · ") || s.generic}</span>
+                  </span>
+                  <span className="shrink-0 text-[0.75em]">
+                    {s.stock != null ? <span className={`rounded px-1.5 py-px font-semibold ${s.stock > 0 ? "bg-[#e1eee7] text-[#2f6b55]" : "bg-[#fde8e2] text-[#c9432a]"}`}>{s.stock > 0 ? "in pharmacy" : "out of stock"}</span> : <span className="text-[#9aa3b5]">{s.source === "mine" ? "yours" : s.source === "clinic" ? "clinic" : ""}</span>}
+                  </span>
                 </button>
               </li>
             ))}
-            <li className="px-3 py-1 text-[0.75em] text-[#9aa3b5]">From your earlier prescriptions · Enter to pick</li>
+            <li className="px-3 py-1 text-[0.75em] text-[#9aa3b5]">Your earlier prescriptions, pharmacy stock, then common names · Enter to pick</li>
           </ul>
         )}
       </div>
@@ -293,22 +389,22 @@ function Investigations({ list, onChange }: { list: RxInvestigation[]; onChange:
           </li>
         ))}
       </ul>
-      <input
-        className="rx-in rx-add no-print mt-[0.3em] text-[0.9em]"
-        placeholder="+ Add test, Enter"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            add();
-          }
-        }}
-        onBlur={add}
-        aria-label="Add investigation"
-      />
+      <div className="no-print mt-[0.3em]">
+        <SuggestText field="investigation" single className="rx-add text-[0.9em]" placeholder="+ Add test, Enter" value={q} onChange={setQ} onEnter={add} aria-label="Add investigation" />
+      </div>
     </div>
   );
+}
+
+/** Add a saved set to the pad without duplicating what is already written. */
+export function applyTemplate(x: RxData, t: RxData): RxData {
+  return {
+    ...x,
+    diagnosis: x.diagnosis.trim() ? x.diagnosis : t.diagnosis,
+    medicines: [...x.medicines, ...t.medicines.filter((m) => !x.medicines.some((y) => medKey(y.name) === medKey(m.name)))],
+    investigations: [...x.investigations, ...t.investigations.filter((i) => !x.investigations.some((y) => y.name.toLowerCase() === i.name.toLowerCase()))],
+    advice: x.advice.trim() ? x.advice : t.advice,
+  };
 }
 
 /** The editable page body, laid out exactly like the printed one. */
@@ -319,10 +415,16 @@ function EditBody({ ed }: { ed: RxEditorState }) {
   const today = istNow().date;
   const live = ed.loaded?.liveVitals ?? {};
   const vitalsDiffer = Object.keys(live).some((k) => live[k] !== d.vitals[k]);
+  const previous = ed.loaded?.previous;
+  const prevByKey = new Map((previous?.data.medicines ?? []).map((m) => [medKey(m.name), m]));
+  const applySet = async (id: string) => {
+    const r = await post<{ data: RxData }>(`/prescriptions/templates/${id}/use`);
+    ed.update((x) => applyTemplate(x, r.data));
+  };
   const field = (label: string, k: "complaints" | "history" | "examination" | "diagnosis", ph: string) => (
     <div>
       <RxLabel>{label}</RxLabel>
-      <Grow className="mt-[0.2em] text-[0.9em]" placeholder={ph} value={d[k]} onChange={(e) => set(k)(e.target.value)} aria-label={label} />
+      <SuggestText field={k} className="mt-[0.2em] text-[0.9em]" placeholder={ph} value={d[k]} onChange={(v) => set(k)(v)} onTemplate={k === "diagnosis" ? (id) => applySet(id) : undefined} aria-label={label} />
     </div>
   );
   return (
@@ -360,6 +462,7 @@ function EditBody({ ed }: { ed: RxEditorState }) {
               key={i}
               m={m}
               i={i}
+              before={previous ? prevByKey.get(medKey(m.name)) ?? null : false}
               active={active === i}
               onFocus={() => setActive(i)}
               onChange={(nm) => set("medicines")(d.medicines.map((x, j) => (j === i ? nm : x)))}
@@ -378,7 +481,7 @@ function EditBody({ ed }: { ed: RxEditorState }) {
         />
         <div className="mt-[1.4em]">
           <RxLabel>Advice</RxLabel>
-          <Grow className="mt-[0.2em] text-[0.92em]" placeholder="Hot fomentation, avoid forward bending, physio for 10 days…" value={d.advice} onChange={(e) => set("advice")(e.target.value)} aria-label="Advice" />
+          <SuggestText field="advice" className="mt-[0.2em] text-[0.92em]" placeholder="Hot fomentation, avoid forward bending, physio for 10 days…" value={d.advice} onChange={(v) => set("advice")(v)} aria-label="Advice" />
         </div>
         <div className="mt-[1.2em] flex flex-wrap items-center gap-[0.5em] text-[0.88em]">
           <span className="font-semibold text-[#2b3f6c]">Follow-up</span>
@@ -388,6 +491,153 @@ function EditBody({ ed }: { ed: RxEditorState }) {
           <input type="date" className="rx-in !w-auto tabular-nums" value={d.followupDate ?? ""} min={today} onChange={(e) => set("followupDate")(e.target.value || null)} aria-label="Follow-up date" />
         </div>
       </section>
+    </div>
+  );
+}
+
+/**
+ * Earlier prescriptions beside the pad: pick a visit, add single medicines
+ * with "+", repeat all, and see what was stopped since the last one.
+ */
+function HistoryPanel({ ed }: { ed: RxEditorState }) {
+  const past = [...(ed.loaded?.sameVisit ?? []).map((r) => ({ ...r, label: `Today · ${r.doctorName}` })), ...(ed.loaded?.history ?? []).map((r) => ({ ...r, label: `${r.date ? new Date(`${r.date}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit", timeZone: "UTC" }) : r.number} · ${r.doctorName ?? ""}` }))];
+  const [sel, setSel] = useState(0);
+  const [open, setOpen] = useState(true);
+  if (!past.length || !ed.data) return null;
+  const cur = past[Math.min(sel, past.length - 1)]!;
+  const have = new Set(ed.data.medicines.map((m) => medKey(m.name)));
+  const last = ed.loaded?.previous;
+  const stopped = last ? last.data.medicines.filter((m) => !have.has(medKey(m.name))) : [];
+  const add = (m: RxMedicine) => ed.update((d) => (d.medicines.some((x) => medKey(x.name) === medKey(m.name)) ? d : { ...d, medicines: [...d.medicines, { ...m }] }));
+  return (
+    <section className="no-print card mb-4 overflow-hidden">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center justify-between px-4 py-3 text-left">
+        <span className="font-semibold">
+          Earlier prescriptions <span className="font-normal text-muted">· {past.length}</span>
+        </span>
+        <span className="text-sm text-muted">{open ? "Hide" : "Show"}</span>
+      </button>
+      {open && (
+        <div className="border-t border-rule px-4 pt-3 pb-4">
+          <div className="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1">
+            {past.map((r, i) => (
+              <button key={r.id} type="button" onClick={() => setSel(i)} className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${i === sel ? "bg-ink text-paper" : "bg-paper-2 text-ink-2 hover:bg-rule"}`}>
+                {r.label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 grid gap-4 md:grid-cols-[1fr_16rem]">
+            <div>
+              {cur.data.diagnosis && <p className="text-sm"><b>Diagnosis:</b> {cur.data.diagnosis}</p>}
+              <ul className="mt-2 space-y-1 text-sm">
+                {cur.data.medicines.map((m, i) => {
+                  const on = have.has(medKey(m.name));
+                  return (
+                    <li key={i} className="flex items-center justify-between gap-2 rounded-xl bg-paper px-3 py-1.5">
+                      <span className="min-w-0">
+                        <b>{m.name}</b> <span className="text-muted">{[m.dose, m.timing, m.duration && `× ${m.duration}`].filter(Boolean).join(" · ")}</span>
+                      </span>
+                      <button type="button" disabled={on} onClick={() => add(m)} className={`grid size-7 shrink-0 place-items-center rounded-full text-sm font-bold ${on ? "text-sage" : "bg-ink text-paper hover:bg-ember"}`} aria-label={on ? `${m.name} already on the pad` : `Add ${m.name}`}>
+                        {on ? "✓" : "+"}
+                      </button>
+                    </li>
+                  );
+                })}
+                {cur.data.medicines.length === 0 && <li className="text-faint">No medicines</li>}
+              </ul>
+              {cur.data.advice && <p className="mt-2 text-sm text-muted">Advice: {cur.data.advice}</p>}
+              {cur.data.medicines.some((m) => !have.has(medKey(m.name))) && (
+                <button type="button" className="btn btn-ghost btn-sm mt-2" onClick={() => cur.data.medicines.forEach(add)}>
+                  <Copy size={14} /> Add all medicines
+                </button>
+              )}
+            </div>
+            {stopped.length > 0 && (
+              <div className="rounded-2xl bg-amber-soft p-3 text-sm text-amber">
+                <p className="font-semibold">Not on today's pad (were on {last?.number})</p>
+                <ul className="mt-1 space-y-1">
+                  {stopped.map((m, i) => (
+                    <li key={i} className="flex items-center justify-between gap-2">
+                      <span>{m.name}</span>
+                      <button type="button" className="text-xs font-semibold underline" onClick={() => add(m)}>
+                        continue
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Saved prescription sets: apply one, or save the current pad as a set. */
+function SetsMenu({ ed, toast }: { ed: RxEditorState; toast: (t: string, tone?: "ok" | "error" | "info") => void }) {
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<{ id: string; name: string; uses: number; data: RxData }[] | null>(null);
+  const load = () => get<{ templates: { id: string; name: string; uses: number; data: RxData }[] }>("/prescriptions/templates").then((r) => setList(r.templates));
+  return (
+    <div className="relative">
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => (setOpen(!open), !open && load())} aria-expanded={open}>
+        Sets
+      </button>
+      {open && (
+        <div className="card absolute right-0 z-40 mt-2 w-80 p-2 shadow-xl">
+          <p className="px-2 pt-1 pb-2 text-xs text-muted">A set fills medicines, tests and advice for a diagnosis. Typing the diagnosis also offers it.</p>
+          <ul className="max-h-64 overflow-auto">
+            {(list ?? []).map((t) => (
+              <li key={t.id} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  className="flex-1 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-paper-2"
+                  onClick={async () => {
+                    const r = await post<{ data: RxData }>(`/prescriptions/templates/${t.id}/use`);
+                    ed.update((x) => applyTemplate(x, r.data));
+                    setOpen(false);
+                    toast(`Added “${t.name}”`);
+                  }}
+                >
+                  <b>{t.name}</b> <span className="text-xs text-muted">· {t.data.medicines.length} medicines</span>
+                </button>
+                <button
+                  type="button"
+                  className="rounded-lg px-2 py-1 text-xs text-faint hover:text-ember-deep"
+                  onClick={async () => {
+                    if (!confirm(`Delete the set “${t.name}”?`)) return;
+                    await del(`/prescriptions/templates/${t.id}`);
+                    load();
+                  }}
+                  aria-label={`Delete ${t.name}`}
+                >
+                  <Trash size={13} />
+                </button>
+              </li>
+            ))}
+            {list && list.length === 0 && <li className="px-2 py-1.5 text-sm text-faint">No sets yet</li>}
+          </ul>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm mt-2 w-full"
+            disabled={!ed.data || (!ed.data.medicines.length && !ed.data.advice.trim())}
+            onClick={async () => {
+              const name = prompt("Name of this set (usually the diagnosis)", ed.data?.diagnosis.split("\n")[0] ?? "");
+              if (!name || name.trim().length < 2) return;
+              try {
+                const r = await post<{ updated?: boolean }>("/prescriptions/templates", { name: name.trim(), data: ed.data });
+                toast(r.updated ? "Set updated" : "Set saved");
+                load();
+              } catch (e) {
+                toast(e instanceof Error ? e.message : String(e), "error");
+              }
+            }}
+          >
+            Save this pad as a set
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -441,6 +691,7 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
               <Copy size={15} /> Repeat last Rx{prev.number ? ` (${prev.number})` : ""}
             </button>
           )}
+          <SetsMenu ed={ed} toast={toast} />
           {ed.status === "final" && ed.rxId && (
             <a className="btn btn-ghost btn-sm" href={`/rx/${ed.rxId}?print=1`} target="_blank" rel="noreferrer">
               <Printer size={15} /> Print here
@@ -448,6 +699,8 @@ export function RxEditor({ ed, onSigned, toast }: { ed: RxEditorState; onSigned?
           )}
         </div>
       </div>
+
+      <HistoryPanel ed={ed} />
 
       <RxPaper doc={ed.doc} grow>
         <EditBody ed={ed} />

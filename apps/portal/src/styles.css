@@ -236,3 +236,8 @@
 .rx-in::placeholder { color: #b3bac8; }
 .rx-add { border-bottom-color: #d5dae5; }
 }
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}

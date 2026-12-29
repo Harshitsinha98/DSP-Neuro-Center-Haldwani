@@ -3,7 +3,7 @@
  * the clinic letterhead; signing it saves it to the patient's file, sends the
  * patient a WhatsApp link and (optionally) prints it at reception.
  */
-import { ORDERABLE, isDate, istNow, type Department } from "@dsp/shared";
+import { COMMON_MEDICINES, COMMON_PHRASES, ORDERABLE, isDate, istNow, type Department, type PhraseField } from "@dsp/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -228,17 +228,143 @@ prescriptionRoutes.post("/visits/:id/prescription/sign", requirePermission("reco
   return c.json({ id: rx.id, number, whatsapp, send: await rxSendState(db, appt.id) });
 });
 
+/**
+ * Medicine suggestions as the doctor types: their own earlier prescriptions
+ * (with the dose they usually give), what the pharmacy has in stock, other
+ * doctors' prescriptions here, then a starter list of common names.
+ */
 prescriptionRoutes.get("/prescriptions/medicines", requirePermission("records.clinical"), async (c) => {
-  const q = (c.req.query("q") ?? "").trim();
-  const { results } = await c.env.DB.prepare(
-    `SELECT json_extract(m.value, '$.name') AS name, json_extract(m.value, '$.dose') AS dose, json_extract(m.value, '$.timing') AS timing,
-            json_extract(m.value, '$.duration') AS duration, COUNT(*) AS n, MAX(p.updated_at) AS last
-     FROM prescriptions p, json_each(p.data, '$.medicines') m
-     WHERE p.status = 'final' AND json_extract(m.value, '$.name') LIKE ? GROUP BY lower(json_extract(m.value, '$.name')) ORDER BY n DESC, last DESC LIMIT 12`,
-  )
-    .bind(`%${q.replace(/[%_]/g, "")}%`)
-    .all();
-  return c.json({ medicines: results });
+  const db = c.env.DB;
+  const me = c.get("user");
+  const q = (c.req.query("q") ?? "").trim().slice(0, 30).replace(/[%_]/g, "");
+  if (q.length < 2) return c.json({ medicines: [] });
+  const like = `%${q}%`;
+  const month = istNow().date.slice(0, 7);
+  const [mine, others, stock] = await Promise.all([
+    db
+      .prepare(
+        `SELECT json_extract(m.value, '$.name') AS name, json_extract(m.value, '$.dose') AS dose, json_extract(m.value, '$.timing') AS timing,
+                json_extract(m.value, '$.duration') AS duration, json_extract(m.value, '$.itemId') AS itemId, COUNT(*) AS n, MAX(p.updated_at) AS last
+         FROM prescriptions p, json_each(p.data, '$.medicines') m
+         WHERE p.status = 'final' AND p.doctor_id = ? AND json_extract(m.value, '$.name') LIKE ? GROUP BY lower(json_extract(m.value, '$.name')) ORDER BY n DESC, last DESC LIMIT 8`,
+      )
+      .bind(me.id, like)
+      .all<{ name: string; dose: string; timing: string; duration: string; itemId: string | null; n: number }>(),
+    db
+      .prepare(
+        `SELECT json_extract(m.value, '$.name') AS name, json_extract(m.value, '$.itemId') AS itemId, COUNT(*) AS n
+         FROM prescriptions p, json_each(p.data, '$.medicines') m
+         WHERE p.status = 'final' AND p.doctor_id != ? AND json_extract(m.value, '$.name') LIKE ? GROUP BY lower(json_extract(m.value, '$.name')) ORDER BY n DESC LIMIT 5`,
+      )
+      .bind(me.id, like)
+      .all<{ name: string; itemId: string | null; n: number }>(),
+    db
+      .prepare(
+        `SELECT i.id, i.name, i.strength, i.form, i.generic, i.unit, (SELECT COALESCE(SUM(qty), 0) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.expiry >= ?) AS stock
+         FROM pharmacy_items i WHERE i.active = 1 AND (i.name LIKE ? OR i.generic LIKE ?) ORDER BY stock = 0, i.name LIMIT 8`,
+      )
+      .bind(month, like, like)
+      .all<{ id: string; name: string; strength: string; form: string; generic: string; unit: string; stock: number }>(),
+  ]);
+  const prefix = (f: string) => ({ tablet: "Tab.", capsule: "Cap.", syrup: "Syp.", suspension: "Susp.", injection: "Inj.", cream: "Cream", ointment: "Oint.", gel: "Gel", drops: "Drops", powder: "Powder", inhaler: "Inhaler" })[f] ?? "";
+  const stockById = new Map(stock.results.map((s) => [s.id, s]));
+  const seen = new Set<string>();
+  const out: { name: string; dose: string; timing: string; duration: string; itemId: string | null; stock: number | null; generic: string; source: string; uses: number }[] = [];
+  const push = (m: (typeof out)[number]) => {
+    const k = m.name.toLowerCase().replace(/\s+/g, " ");
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(m);
+  };
+  for (const m of mine.results) push({ name: m.name, dose: m.dose ?? "", timing: m.timing ?? "", duration: m.duration ?? "", itemId: m.itemId, stock: m.itemId ? stockById.get(m.itemId)?.stock ?? null : null, generic: m.itemId ? stockById.get(m.itemId)?.generic ?? "" : "", source: "mine", uses: m.n });
+  for (const s of stock.results) push({ name: [prefix(s.form), s.name, s.strength].filter(Boolean).join(" "), dose: "", timing: "", duration: "", itemId: s.id, stock: s.stock, generic: s.generic, source: "stock", uses: 0 });
+  for (const m of others.results) push({ name: m.name, dose: "", timing: "", duration: "", itemId: m.itemId, stock: null, generic: "", source: "clinic", uses: m.n });
+  const ql = q.toLowerCase();
+  for (const n of COMMON_MEDICINES.filter((x) => x.toLowerCase().includes(ql)).slice(0, 6)) push({ name: n, dose: "", timing: "", duration: "", itemId: null, stock: null, generic: "", source: "common", uses: 0 });
+  return c.json({ medicines: out.slice(0, 14) });
+});
+
+/** Line suggestions for complaints, history, examination, diagnosis, advice and tests. */
+prescriptionRoutes.get("/prescriptions/phrases", requirePermission("records.clinical"), async (c) => {
+  const db = c.env.DB;
+  const me = c.get("user");
+  const field = c.req.query("field") as PhraseField;
+  if (!(field in COMMON_PHRASES)) throw new ApiError(422, "Unknown field");
+  const q = (c.req.query("q") ?? "").trim().slice(0, 30).replace(/[%_]/g, "");
+  if (q.length < 2) return c.json({ phrases: [], templates: [] });
+  const like = `%${q}%`;
+  const rows =
+    field === "investigation"
+      ? (
+          await db
+            .prepare(
+              `SELECT json_extract(m.value, '$.name') AS text, COUNT(*) AS n FROM prescriptions p, json_each(p.data, '$.investigations') m
+               WHERE p.status = 'final' AND p.doctor_id = ? AND json_extract(m.value, '$.name') LIKE ? GROUP BY lower(text) ORDER BY n DESC LIMIT 8`,
+            )
+            .bind(me.id, like)
+            .all<{ text: string; n: number }>()
+        ).results
+      : (
+          await db
+            .prepare(`SELECT json_extract(data, '$.' || ?) AS text FROM prescriptions WHERE status = 'final' AND doctor_id = ? AND json_extract(data, '$.' || ?) LIKE ? ORDER BY signed_at DESC LIMIT 60`)
+            .bind(field, me.id, field, like)
+            .all<{ text: string }>()
+        ).results;
+  const ql = q.toLowerCase();
+  const count = new Map<string, { text: string; n: number }>();
+  for (const r of rows) {
+    // One suggestion per line or sentence of what was written before.
+    for (const line of String(r.text ?? "").split(/\n|(?<=\.)\s+/)) {
+      const t = line.trim().replace(/\.$/, "");
+      if (t.length < 3 || !t.toLowerCase().includes(ql)) continue;
+      const k = t.toLowerCase();
+      const cur = count.get(k);
+      count.set(k, { text: cur?.text ?? t, n: (cur?.n ?? 0) + ((r as { n?: number }).n ?? 1) });
+    }
+  }
+  const mine = [...count.values()].sort((a, b) => b.n - a.n).map((x) => ({ text: x.text, source: "mine" as const }));
+  const common = COMMON_PHRASES[field].filter((p) => p.toLowerCase().includes(ql) && !count.has(p.toLowerCase())).map((text) => ({ text, source: "common" as const }));
+  // Saved prescription sets whose name matches (offered on the diagnosis line).
+  const templates =
+    field === "diagnosis"
+      ? (await db.prepare("SELECT id, name, uses FROM rx_templates WHERE doctor_id = ? AND name LIKE ? ORDER BY uses DESC LIMIT 4").bind(me.id, like).all<{ id: string; name: string; uses: number }>()).results
+      : [];
+  return c.json({ phrases: [...mine, ...common].slice(0, 8), templates });
+});
+
+// ─── Saved prescription sets (templates) ──────────────────────────────────
+
+prescriptionRoutes.get("/prescriptions/templates", requirePermission("records.clinical"), async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT id, name, data, uses, updated_at FROM rx_templates WHERE doctor_id = ? ORDER BY uses DESC, name").bind(c.get("user").id).all<{ data: string }>();
+  return c.json({ templates: results.map((t) => ({ ...t, data: JSON.parse(t.data) })) });
+});
+
+prescriptionRoutes.post("/prescriptions/templates", requirePermission("records.clinical"), async (c) => {
+  const body = await readJson(c, z.object({ name: z.string().trim().min(2).max(80), data: rxSchema }));
+  const db = c.env.DB;
+  const me = c.get("user");
+  // A set keeps the treatment, not this patient's notes or vitals.
+  const data = { ...body.data, complaints: "", history: "", examination: "", vitals: {}, followupDate: null };
+  const ts = nowIso();
+  const existing = await db.prepare("SELECT id FROM rx_templates WHERE doctor_id = ? AND lower(name) = lower(?)").bind(me.id, body.name).first<{ id: string }>();
+  if (existing) {
+    await db.prepare("UPDATE rx_templates SET data = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(data), ts, existing.id).run();
+    return c.json({ id: existing.id, updated: true });
+  }
+  const id = newId("tpl");
+  await db.prepare("INSERT INTO rx_templates (id, doctor_id, name, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(id, me.id, body.name, JSON.stringify(data), ts, ts).run();
+  return c.json({ id }, 201);
+});
+
+prescriptionRoutes.post("/prescriptions/templates/:id/use", requirePermission("records.clinical"), async (c) => {
+  const row = await c.env.DB.prepare("UPDATE rx_templates SET uses = uses + 1 WHERE id = ? AND doctor_id = ? RETURNING data").bind(c.req.param("id"), c.get("user").id).first<{ data: string }>();
+  if (!row) throw new ApiError(404, "Template not found");
+  return c.json({ data: JSON.parse(row.data) });
+});
+
+prescriptionRoutes.delete("/prescriptions/templates/:id", requirePermission("records.clinical"), async (c) => {
+  await c.env.DB.prepare("DELETE FROM rx_templates WHERE id = ? AND doctor_id = ?").bind(c.req.param("id"), c.get("user").id).run();
+  return c.json({ ok: true });
 });
 
 prescriptionRoutes.get("/prescriptions/:id", requirePermission("patients.view"), async (c) => {

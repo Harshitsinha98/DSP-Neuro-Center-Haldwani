@@ -168,6 +168,23 @@ Only consultations with a fee are payable online; follow-ups and tests are not. 
 
 The doctor writes on the pad in Doctor console → Prescription. **Sign prescription** numbers it (`RX/26-27/0001`), saves it to the patient's file, sends the WhatsApp template `dsp_prescription_ready` (submit it in Settings → WhatsApp) and, if chosen, pops a **Print** card at reception. Pharmacy and test departments see it on their task. The letterhead text is in Settings → Prescription pad.
 
+## 4f. More doctors
+
+Staff → Add person → Doctor. Fill the letterhead (speciality, degrees, reg. no.), choose the rights (Visiting / Full), the referral fee (included in OPD, or a separate fee added to the same bill) and what of the patient file the doctor may open (all patients or only those sent to them; hide mobile, vitals, reports, other doctors' notes, tests or bills). The clinic's own doctor edits their letterhead from Staff → "My prescription letterhead". To give a doctor their own OPD, edit a service in Settings → Services and choose the doctor.
+
+Referral: the doctor ticks "Refer to another doctor" in Finish (or reception uses "+ Department" → doctor). The referred doctor sees the patient under "Referred to you", taps "Call patient in" (reception is buzzed), writes their own prescription and finishes.
+
+Prescription on WhatsApp: default "when the visit is over". One message per visit goes once no referral is open, nothing is unsigned and the patient has left the cabin. If forgotten, the 15-minute cron sends it 90 minutes after signing or after 7 pm. The desk card shows the status with "Send now" and "Send by hand".
+
+## 4g. Pharmacy (Daksh Medical Store)
+
+1. Pharmacy → Store & GST: GSTIN, drug licence numbers, pharmacist. These print on every bill.
+2. Pharmacy → Stock → Import from Excel (CSV) to bring in the current stock list, or add medicines one by one.
+3. Purchase entry for every distributor bill (batch, expiry, packs, free, rate, MRP).
+4. Patients sent by the doctor appear on Counter → Make bill. Medicines come from the signed prescriptions, quantity from dose × days, batch first-to-expire. "Add to visit bill" puts the amount on the reception bill; or collect cash/UPI/card at the counter.
+5. Order list → tick → purchase order → "Send to supplier" (WhatsApp) → "Goods received" opens purchase entry.
+6. Reports: sales, GST (HSN-wise, credit notes deducted), expiry, stock value, Schedule H1 register.
+
 ## 5. Things still to confirm with the clinic
 
 - Which timing is correct: letterhead (10–2, 4–6) or the infographic (10–7)? The site uses the letterhead; staff can change it in *Settings → Timings*.

@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-export type RxMedicine = { name: string; dose: string; timing: string; duration: string; instructions: string };
+export type RxMedicine = { name: string; dose: string; timing: string; duration: string; instructions: string; itemId?: string };
 export type RxInvestigation = { name: string; department: string | null };
 export type RxData = {
   complaints: string;
