@@ -2,13 +2,13 @@ import { displayMobile, formatDateLong, formatTime12, istNow } from "@dsp/shared
 import { Camera, CalendarPlus, FilePdf, Prescription, Printer, Heartbeat, NotePencil, Phone, UploadSimple, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useMemo, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import BookingSheet from "../components/BookingSheet";
 import { RxSheet } from "../components/RxAttached";
 import Timeline from "../components/Timeline";
 import type { RxData } from "@dsp/ui";
 import { Lightbox as FileLightbox } from "../components/records";
-import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, useAsync, useToast } from "../components/ui";
+import { Empty, Field, PageHead, Sheet, Skeleton, StatusBadge, Toggle, statusText, useAsync, useToast } from "../components/ui";
 import { api, get, patch, post, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatBytes, prepareUpload } from "../lib/image";
@@ -45,12 +45,13 @@ const istTimeOf = (iso: string) => {
 
 export default function PatientDetail() {
   const { id = "" } = useParams();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const toast = useToast();
   const prof = useAsync(() => get<Profile>(`/patients/${id}`), [id]);
   const settings = useAsync(() => get<{ services: Service[] }>("/settings"), []);
   const [tab, setTab] = useState<"timeline" | "rx" | "files" | "bookings" | "details">("timeline");
   const [rxOpen, setRxOpen] = useState<string | null>(null);
+  const [newRx, setNewRx] = useState(false);
   const [sheet, setSheet] = useState<null | "vitals" | "visit" | "upload" | "book">(null);
   const [editVisit, setEditVisit] = useState<Visit | null>(null);
   const [viewer, setViewer] = useState<Attachment | null>(null);
@@ -146,6 +147,14 @@ export default function PatientDetail() {
 
       {tab === "rx" && (
         <div>
+          {user && ["admin", "doctor"].includes(user.role) && (
+            <div className="mb-4 flex justify-end">
+              <button type="button" className="btn btn-ember" onClick={() => setNewRx(true)}>
+                <Prescription size={18} weight="fill" /> New prescription
+              </button>
+            </div>
+          )}
+          {newRx && <NewRxSheet patientId={patient.id} appointments={prof.data.appointments} onClose={() => setNewRx(false)} />}
           {!prof.data.prescriptions?.length ? (
             <Empty title="No digital prescriptions yet">Prescriptions the doctor signs on the portal appear here.</Empty>
           ) : (
@@ -169,6 +178,11 @@ export default function PatientDetail() {
                       <a className="btn btn-ghost btn-sm" href={`/rx/${r.id}?print=1`} target="_blank" rel="noreferrer">
                         <Printer size={15} /> Print
                       </a>
+                      {user && ["admin", "doctor"].includes(user.role) && (
+                        <Link className="btn btn-ghost btn-sm" to={`/rx/${r.id}/edit`}>
+                          Edit
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </li>
@@ -574,5 +588,100 @@ function DetailsForm({ profile, canEdit, onSaved }: { profile: Profile; canEdit:
         )}
       </fieldset>
     </form>
+  );
+}
+
+/**
+ * Start a new prescription from the patient file: for one of the patient's
+ * visits, or for today without a booking (a walk-in visit is opened at the
+ * desk). The admin, who is not a doctor, writes it in a chosen doctor's name.
+ */
+function NewRxSheet({ patientId, appointments, onClose }: { patientId: string; appointments: Appointment[]; onClose: () => void }) {
+  const { user, can } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const doctors = useAsync(() => get<{ doctors: { id: string; name: string; speciality: string; isPrimary: boolean }[] }>("/doctors"), []);
+  const services = useAsync(() => get<{ services: Service[] }>("/settings"), []);
+  const [as, setAs] = useState("");
+  const [svc, setSvc] = useState("");
+  const [busy, setBusy] = useState(false);
+  const admin = user?.role === "admin";
+  const doctorId = admin ? as || doctors.data?.doctors.find((d) => d.isPrimary)?.id || "" : user?.id ?? "";
+  const go = (apptId: string) => navigate(`/visits/${apptId}/rx${admin && doctorId ? `?as=${doctorId}` : ""}`);
+  const visits = appointments.filter((a) => a.status !== "cancelled").slice(0, 8);
+  const today = istNow().date;
+  const opd = services.data?.services.filter((s) => s.active) ?? [];
+  const serviceId = svc || opd.find((s) => s.category === "consultation")?.id || opd[0]?.id || "";
+  async function walkIn() {
+    setBusy(true);
+    try {
+      const plan = await get<{ plan: { sessions: { slots: { start: string }[] }[] } }>(`/appointments/plan?date=${today}&service=${serviceId}`);
+      const slots = plan.plan.sessions.flatMap((s) => s.slots);
+      const nowMin = istNow().minutes;
+      const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+      const slot = slots.find((s) => toMin(s.start) >= nowMin - 15)?.start ?? slots.at(-1)?.start;
+      if (!slot) throw new Error("The clinic is closed today for this service. Choose one of the visits above.");
+      const r = await post<{ appointment: { id: string } }>("/appointments", { serviceId, date: today, slot, patientId, source: "walk_in", overbook: true });
+      if (can("frontdesk.manage")) await post(`/visits/${r.appointment.id}/arrive`).catch(() => {});
+      go(r.appointment.id);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Sheet open onClose={onClose} title="New prescription">
+      <div className="space-y-5">
+        {admin && (
+          <Field label="Doctor (whose name and letterhead)" hint="You are recorded as the person who wrote it.">
+            <select className="input" value={doctorId} onChange={(e) => setAs(e.target.value)}>
+              {(doctors.data?.doctors ?? []).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                  {d.speciality ? ` · ${d.speciality}` : ""}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {can("bookings.manage") && (
+          <div className="rounded-2xl bg-paper-2 p-4">
+            <p className="font-semibold">Today, without a booking</p>
+            <p className="mt-0.5 text-sm text-muted">Opens a walk-in visit for today, so the prescription, bill and WhatsApp work as usual.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <select className="input !w-auto flex-1" value={serviceId} onChange={(e) => setSvc(e.target.value)} aria-label="Service">
+                {opd.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name_en}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="btn btn-ember" disabled={busy || !serviceId || (admin && !doctorId)} onClick={walkIn}>
+                {busy ? "Opening…" : "Start"}
+              </button>
+            </div>
+          </div>
+        )}
+        <div>
+          <p className="label">Or for one of these visits</p>
+          <ul className="divide-y divide-rule rounded-2xl ring-1 ring-rule">
+            {visits.map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                <span>
+                  <b>{formatDateLong(a.date, "en")}</b> · {a.service_name_en} · <span className="num">{a.token}</span>
+                  <span className="block text-xs text-muted">{statusText(a.status)}</span>
+                </span>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={admin && !doctorId} onClick={() => go(a.id)}>
+                  Write
+                </button>
+              </li>
+            ))}
+            {visits.length === 0 && <li className="px-4 py-3 text-sm text-faint">No visits yet</li>}
+          </ul>
+          <p className="mt-2 text-xs text-faint">If a prescription already exists for that visit and doctor, it opens for editing.</p>
+        </div>
+      </div>
+    </Sheet>
   );
 }

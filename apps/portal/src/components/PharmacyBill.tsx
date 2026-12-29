@@ -204,7 +204,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               ))}
             </ul>
             <div className="mt-2">
-              <ItemSearch onPick={(item) => setLines([...lines, { key: `${Date.now()}`, item, qty: item.form === "tablet" || item.form === "capsule" ? item.packSize : 1, discountPct: 0 }])} placeholder="+ Add medicine (brand or salt)" autoFocus={!appointmentId} />
+              <ItemSearch onPick={(item) => setLines([...lines, { key: `${Date.now()}`, item, qty: item.form === "tablet" || item.form === "capsule" ? item.packSize : 1, discountPct: 0 }])} placeholder="+ Add medicine (brand or salt)" />
             </div>
             {missing.length > 0 && (
               <div className="mt-3 rounded-2xl bg-paper-2 p-3 text-sm">

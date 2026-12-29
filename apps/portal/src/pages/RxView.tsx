@@ -45,6 +45,11 @@ export default function RxView() {
         <button type="button" onClick={() => (history.length > 1 ? history.back() : navigate("/"))} className="btn btn-ghost btn-sm">
           <ArrowLeft size={15} /> Back
         </button>
+        {user && ["admin", "doctor"].includes(user.role) && rx.data && (
+          <button type="button" className="btn btn-ghost" onClick={() => navigate(`/rx/${id}/edit`)}>
+            Edit
+          </button>
+        )}
         <button type="button" className="btn btn-primary" onClick={() => print()} disabled={!rx.data}>
           <Printer size={18} /> Print
         </button>

@@ -43,19 +43,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function Sheet({ open, onClose, title, children, wide = false }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
+  // Keep the latest onClose without re-running the effect: callers pass a new
+  // function on every render, which used to re-focus fields while typing.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
-    setTimeout(() => panel.current?.querySelector<HTMLElement>("input,select,textarea,button")?.focus(), 50);
+    // Focus the first field once on open (not the close button), unless the user already clicked into one.
+    const t = setTimeout(() => {
+      if (panel.current?.contains(document.activeElement)) return;
+      (panel.current?.querySelector<HTMLElement>("input:not([type=hidden]),select,textarea") ?? panel.current?.querySelector<HTMLElement>("button"))?.focus();
+    }, 50);
     return () => {
+      clearTimeout(t);
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = "";
       prev?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
   return (
     <AnimatePresence>
       {open && (

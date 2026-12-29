@@ -39,6 +39,8 @@ export type RxDoc = {
   status: string;
   version: number;
   signedAt: string | null;
+  editedByName?: string | null;
+  editedAt?: string | null;
   data: RxData;
   pad: RxPad;
   clinic: { nameEn: string; nameHi: string; addressEn: string; appointmentPhone: string; doctorPhone?: string };
@@ -254,10 +256,13 @@ export function RxReadBody({ data }: { data: RxData }) {
   );
 }
 
-export function RxSignature({ doc }: { doc: Pick<RxDoc, "doctorName" | "pad" | "signedAt" | "number" | "status"> }) {
+export function RxSignature({ doc }: { doc: Pick<RxDoc, "doctorName" | "pad" | "signedAt" | "number" | "status" | "editedByName" | "editedAt"> }) {
   return (
     <div className="flex items-end justify-between px-[6%] pb-[1em] text-[0.78em] text-[#5b6478]">
-      <p className="max-w-[55%]">{doc.status === "final" && doc.signedAt ? `Digitally signed on ${fmtStamp(doc.signedAt)}` : "Not signed yet"}</p>
+      <p className="max-w-[55%]">
+        {doc.status === "final" && doc.signedAt ? `Digitally signed on ${fmtStamp(doc.signedAt)}` : "Not signed yet"}
+        {doc.editedByName && doc.editedAt && <span className="block">Amended by {doc.editedByName} on {fmtStamp(doc.editedAt)}</span>}
+      </p>
       <div className="text-right">
         <p className="text-[1.5em] leading-none text-[#1c1c1c] italic" style={SERIF}>
           {doc.pad.doctorNameEn || doc.doctorName}

@@ -44,7 +44,8 @@ export function guessDept(name: string): Department | null {
   return "pathology";
 }
 
-export function useRxEditor(visitId: string) {
+export function useRxEditor(visitId: string, editRxId?: string, asDoctor?: string) {
+  const q = editRxId ? `?rx=${encodeURIComponent(editRxId)}` : asDoctor ? `?as=${encodeURIComponent(asDoctor)}` : "";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [data, setData] = useState<RxData | null>(null);
   const [status, setStatus] = useState("new");
@@ -61,7 +62,7 @@ export function useRxEditor(visitId: string) {
 
   const load = useCallback(async () => {
     try {
-      const r = await get<Loaded>(`/visits/${visitId}/prescription`);
+      const r = await get<Loaded>(`/visits/${visitId}/prescription${q}`);
       setLoaded(r);
       setData(r.rx.data);
       latest.current = r.rx.data;
@@ -72,7 +73,7 @@ export function useRxEditor(visitId: string) {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [visitId]);
+  }, [visitId, q]);
   useEffect(() => {
     load();
     return () => clearTimeout(timer.current);
@@ -84,7 +85,7 @@ export function useRxEditor(visitId: string) {
     const d = latest.current;
     if (!d) return;
     setSave("saving");
-    const p = put<{ id: string; status: string }>(`/visits/${visitId}/prescription`, d);
+    const p = put<{ id: string; status: string }>(`/visits/${visitId}/prescription${q}`, d);
     inflight.current = p;
     try {
       const r = await p;
@@ -98,7 +99,7 @@ export function useRxEditor(visitId: string) {
     } finally {
       inflight.current = null;
     }
-  }, [visitId]);
+  }, [visitId, q]);
 
   const update = useCallback(
     (fn: (d: RxData) => RxData) => {
@@ -122,14 +123,14 @@ export function useRxEditor(visitId: string) {
   const sign = useCallback(
     async () => {
       if (save === "dirty" || save === "saving" || status === "new") await flush();
-      const r = await post<{ id: string; number: string; whatsapp: string | null }>(`/visits/${visitId}/prescription/sign`, { whatsapp: waMode, printAtReception });
+      const r = await post<{ id: string; number: string; whatsapp: string | null }>(`/visits/${visitId}/prescription/sign${q}`, { whatsapp: waMode, printAtReception });
       setStatus("final");
       setNumber(r.number);
       setRxId(r.id);
       setSave("saved");
       return r;
     },
-    [flush, save, status, visitId, waMode, printAtReception],
+    [flush, save, status, visitId, q, waMode, printAtReception],
   );
 
   const doc: RxDoc | null = loaded && data ? { ...loaded.rx, data, status, number, id: rxId } : null;

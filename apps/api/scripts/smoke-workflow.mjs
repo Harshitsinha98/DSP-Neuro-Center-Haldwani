@@ -531,5 +531,47 @@ let physio;
   check("admin can make another doctor the main doctor", r.status === 200 && docs2.filter((d) => d.isPrimary).length === 1 && docs2[0].id === second.id, docs2);
 }
 
+// ─── Doctors and the admin can correct any prescription later ─────────────
+{
+  const { execFileSync } = await import("node:child_process");
+  const row = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", "SELECT r.id, r.appointment_id, r.number, u.username FROM prescriptions r JOIN users u ON u.id = r.doctor_id WHERE u.username = 'dr.physio' AND r.status = 'final' LIMIT 1"], { encoding: "utf8" }))[0].results[0];
+  const q = `?rx=${row.id}`;
+  r = await desk.call("GET", `/visits/${row.appointment_id}/prescription${q}`);
+  check("staff cannot open another doctor's prescription for editing", r.status === 403);
+  const cur = (await admin.call("GET", `/visits/${row.appointment_id}/prescription${q}`)).data;
+  check("admin opens the physio's prescription", cur.rx?.id === row.id, cur.rx?.id);
+  r = await admin.call("PUT", `/visits/${row.appointment_id}/prescription${q}`, { ...cur.rx.data, advice: "IFT 12 sessions (corrected)" });
+  check("admin edits another doctor's prescription", r.status === 200 && r.data.id === row.id, r.data);
+  r = await admin.call("POST", `/visits/${row.appointment_id}/prescription/sign${q}`, { whatsapp: "off" });
+  check("re-signed with the same number", r.status === 200 && r.data.number === row.number, r.data);
+  const doc = (await admin.call("GET", `/prescriptions/${row.id}`)).data.rx;
+  check("prescription keeps its doctor and shows who amended it", doc.doctorName === "Dr Physio Sharma" && doc.editedByName === "Smoke Admin" && doc.data.advice.includes("corrected"), { d: doc.doctorName, e: doc.editedByName });
+  const sec = (await admin.call("GET", "/staff")).data.users.find((u) => u.username === "dr.second");
+  await admin.call("PATCH", `/staff/${sec.id}`, { doctor: { ...sec.doctor, recordAccess: { scope: "all", hide: ["history"] } } });
+  const s2 = session();
+  const rp = (await admin.call("POST", `/staff/${sec.id}/reset-password`)).data.temporaryPassword;
+  await s2.login("dr.second", rp);
+  r = await s2.call("PUT", `/visits/${row.appointment_id}/prescription${q}`, { advice: "x" });
+  check("a doctor who can't see others' prescriptions can't edit them", r.status === 403, r.data);
+}
+
+// ─── New prescription from the patient file (admin writes for a doctor) ───
+{
+  const docs = (await desk.call("GET", "/doctors")).data.doctors;
+  const main = docs.find((d) => d.isPrimary);
+  const pw = (await desk.call("POST", "/appointments", { serviceId: svc.id, date: today, slot, patient: { name: "File Rx Patient", phone: "9811122288" }, source: "walk_in", overbook: true })).data.appointment;
+  const pad = (await admin.call("GET", `/visits/${pw.id}/prescription?as=${main.id}`)).data;
+  check("admin's new pad uses the chosen doctor's letterhead", pad.rx.status === "new" && pad.rx.doctorName === main.name, pad.rx.doctorName);
+  r = await admin.call("PUT", `/visits/${pw.id}/prescription?as=${main.id}`, { diagnosis: "Written from file", medicines: [{ name: "Tab. Test 2 mg" }] });
+  check("admin creates the prescription in the doctor's name", r.status === 200, r.data);
+  r = await admin.call("POST", `/visits/${pw.id}/prescription/sign?as=${main.id}`, { whatsapp: "off" });
+  const doc = (await admin.call("GET", `/prescriptions/${r.data.id}`)).data.rx;
+  check("signed: doctor's name on it, admin recorded as writer", doc.doctorName === main.name && doc.editedByName === "Smoke Admin", { d: doc.doctorName, e: doc.editedByName });
+  r = await physio.call("PUT", `/visits/${pw.id}/prescription?as=${main.id}`, { advice: "x" });
+  check("a doctor can't write in another doctor's name", r.status === 403, r.data);
+  r = await physio.call("PUT", `/visits/${pw.id}/prescription`, { advice: "Physio own note" });
+  check("a doctor limited to their own patients can't write for a patient not sent to them", r.status === 403, r.data);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

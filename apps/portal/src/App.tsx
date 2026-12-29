@@ -18,6 +18,7 @@ import Staff from "./pages/Staff";
 import Tasks from "./pages/Tasks";
 import Receipt from "./pages/Receipt";
 import RxView from "./pages/RxView";
+import RxEdit, { RxWrite } from "./pages/RxEdit";
 import Pharmacy from "./pages/Pharmacy";
 import PharmacyBill from "./pages/PharmacyBill";
 import Tv from "./pages/Tv";
@@ -63,6 +64,8 @@ export default function App() {
       <Route path="/tv" element={<Tv />} />
       <Route path="/receipt/:id" element={<Receipt />} />
       <Route path="/rx/:id" element={<RxView />} />
+      <Route path="/rx/:id/edit" element={<Guard perm="records.clinical"><RxEdit /></Guard>} />
+      <Route path="/visits/:id/rx" element={<Guard perm="records.clinical"><RxWrite /></Guard>} />
       <Route path="/pharmacy/bill/:id" element={<PharmacyBill />} />
       <Route path="/pharmacy" element={<Guard perm="pharmacy.manage"><Pharmacy /></Guard>} />
       <Route path="/" element={<Home />} />
