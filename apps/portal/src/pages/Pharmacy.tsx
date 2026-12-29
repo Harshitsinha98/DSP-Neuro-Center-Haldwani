@@ -23,6 +23,8 @@ const TABS = [
 type Tab = (typeof TABS)[number][0];
 
 const FORMS = ["tablet", "capsule", "syrup", "suspension", "injection", "cream", "ointment", "gel", "drops", "powder", "inhaler", "other"];
+/** Counting unit for each form, so stock reads "40 cap" or "3 bottle". */
+const UNIT_FOR: Record<string, string> = { tablet: "tab", capsule: "cap", syrup: "bottle", suspension: "bottle", injection: "vial", cream: "tube", ointment: "tube", gel: "tube", drops: "bottle", powder: "sachet", inhaler: "inhaler", other: "unit" };
 const fmtExp = (e: string | null) => (e ? `${e.slice(5, 7)}/${e.slice(2, 4)}` : "—");
 const monthsLeft = (e: string) => (Number(e.slice(0, 4)) - Number(istNow().date.slice(0, 4))) * 12 + Number(e.slice(5, 7)) - Number(istNow().date.slice(5, 7));
 
@@ -226,7 +228,7 @@ function ItemSheet({ item, onClose, onSaved }: { item: PhItem | null; onClose: (
           <input className="input" value={f.strength} onChange={(e) => set("strength", e.target.value)} placeholder="75 mg" />
         </Field>
         <Field label="Form" className="sm:col-span-2">
-          <select className="input" value={f.form} onChange={(e) => set("form", e.target.value)}>
+          <select className="input" value={f.form} onChange={(e) => setF({ ...f, form: e.target.value, unit: UNIT_FOR[e.target.value] ?? f.unit })}>
             {FORMS.map((x) => (
               <option key={x}>{x}</option>
             ))}
@@ -438,11 +440,13 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
       const g = (k: string) => (idx[k]! >= 0 ? r[idx[k]!]?.trim() : undefined);
       const form = (g("form") ?? "").toLowerCase();
       const gst = num(g("gstRate"));
+      const f = FORMS.find((x) => form.startsWith(x.slice(0, 3))) ?? (/(cap)/.test(form) ? "capsule" : /syr|syp/.test(form) ? "syrup" : "tablet");
       return {
+        unit: UNIT_FOR[f] ?? "tab",
         name: g("name") ?? "",
         generic: g("generic") ?? "",
         strength: g("strength") ?? "",
-        form: FORMS.find((f) => form.startsWith(f.slice(0, 3))) ?? (/(cap)/.test(form) ? "capsule" : /syr|syp/.test(form) ? "syrup" : "tablet"),
+        form: f,
         packSize: Math.max(1, Math.round(num(g("packSize")?.replace(/\D+$/, "")) ?? 10)),
         hsn: (g("hsn") ?? "3004").replace(/\D/g, "") || "3004",
         gstRate: [0, 5, 12, 18, 28].includes(gst ?? -1) ? gst : 12,
