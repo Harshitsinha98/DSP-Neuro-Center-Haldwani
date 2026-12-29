@@ -164,7 +164,8 @@ workflowRoutes.get("/board", requirePermission("bookings.view"), async (c) => {
   if (!isDate(date)) throw new ApiError(422, "date must be YYYY-MM-DD");
   const me = c.get("user");
   // Doctors who don't run the desk only ever get their own patients.
-  const pool = me.role === "admin" || can(c, "frontdesk.manage");
+  // The clinic's own doctors (doctor profile + full rights) share general OPD. The IT admin is not a doctor.
+  const pool = me.isDoctor && can(c, "frontdesk.manage");
   const mine = c.req.query("mine") === "1" || (me.role === "doctor" && !pool);
   // Mine = assigned to me, referred to me, or (for the clinic's own doctors) general OPD not tied to anyone.
   const filter = mine

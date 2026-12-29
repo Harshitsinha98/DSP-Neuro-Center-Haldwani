@@ -26,7 +26,7 @@ export default function Staff() {
         sub={user?.role === "admin" ? "Create accounts for doctors and staff and choose what each person can do." : "Create staff accounts and choose what each person can do."}
         actions={
           <>
-            {(user?.role === "admin" || user?.role === "doctor") && (
+            {user?.isDoctor && (
               <button type="button" className="btn btn-ghost" onClick={() => setMyProfile(true)}>
                 <Stethoscope size={18} /> My prescription letterhead
               </button>
@@ -139,7 +139,7 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
   const grantable = (Object.keys(PERMISSIONS) as Permission[]).filter((p) => !data.forbidden.includes(p) && myPerms.includes(p));
   const doctorGrantable = (Object.keys(PERMISSIONS) as Permission[]).filter((p) => !data.doctorForbidden.includes(p) && myPerms.includes(p));
   const isDoctor = role === "doctor";
-  const editDoctor = myRole === "admin" && (isDoctor || (person?.role === "admin" && !!person.doctor));
+  const editDoctor = myRole === "admin" && isDoctor;
 
   return (
     <Sheet open onClose={onClose} title={person ? `Manage ${person.name}` : "Add person"} wide>
@@ -214,6 +214,9 @@ function PersonSheet({ person, data, myRole, myPerms, onClose, onSaved }: { pers
         {editDoctor && (
           <>
             <div className="border-t border-rule pt-5">
+              <div className="mb-4 rounded-2xl bg-paper-2 px-3">
+                <Toggle checked={Boolean(doctor.isPrimary)} onChange={(v) => setDoctor({ ...doctor, isPrimary: v })} label="Clinic's main doctor" hint="General OPD and visits not booked with a particular doctor go to this doctor by default." />
+              </div>
               <p className="mb-3 font-semibold">Prescription letterhead</p>
               <DoctorLetterhead d={doctor} set={setDoctor} />
             </div>

@@ -28,7 +28,7 @@ authRoutes.post("/login", async (c) => {
   if (!(await hitRateLimit(db, `login:ip:${ip}`, 30, 15))) throw new ApiError(429, "Too many attempts. Wait 15 minutes.");
   if (!(await hitRateLimit(db, `login:user:${username}`, 6, 15))) throw new ApiError(429, "Too many attempts for this username. Wait 15 minutes.");
 
-  const row = await db.prepare("SELECT * FROM users WHERE username = ?").bind(username).first<any>();
+  const row = await db.prepare("SELECT u.*, (SELECT 1 FROM doctor_profiles d WHERE d.user_id = u.id) AS is_doctor FROM users u WHERE u.username = ?").bind(username).first<any>();
   const ok = await verifyPassword(body.password, row?.password_hash ?? DUMMY_HASH);
   if (!row || !ok) throw new ApiError(401, "Wrong username or password");
   if (row.active !== 1) throw new ApiError(403, "This account is disabled. Contact the admin.");

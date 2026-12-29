@@ -27,6 +27,7 @@ export const doctorSchema = z.object({
   linesHi: z.array(z.string().trim().max(120)).max(4).default([]),
   feeMode: z.enum(["none", "extra"]).default("none"),
   fee: z.number().int().min(0).max(100_000).nullable().default(null),
+  isPrimary: z.boolean().optional(), // the clinic's main doctor: general OPD and visits not tied to anyone
   recordAccess: z
     .object({ scope: z.enum(["all", "assigned"]), hide: z.array(z.enum(Object.keys(RECORD_SECTIONS) as [RecordSection, ...RecordSection[]])).max(10) })
     .default({ scope: "all", hide: [] }),
@@ -188,7 +189,10 @@ staffRoutes.patch("/:id", async (c) => {
   if (target.role === "doctor" && body.permissions !== undefined) (sets.push("permissions = ?"), values.push(JSON.stringify(cleanDoctorPermissions(body.permissions, me.permissions))));
   if (body.departments !== undefined) (sets.push("departments = ?"), values.push(JSON.stringify(body.departments)));
   if (body.active !== undefined) (sets.push("active = ?"), values.push(body.active ? 1 : 0));
-  if (body.doctor && me.role === "admin" && target.role !== "staff") await upsertDoctor(db, target.id, body.doctor).run();
+  if (body.doctor && me.role === "admin" && target.role !== "staff") {
+    await upsertDoctor(db, target.id, body.doctor).run();
+    if (body.doctor.isPrimary) await db.batch([db.prepare("UPDATE doctor_profiles SET is_primary = CASE WHEN user_id = ? THEN 1 ELSE 0 END").bind(target.id)]);
+  }
   if (sets.length === 0) return c.json({ ok: true });
   sets.push("updated_at = ?");
   values.push(nowIso());

@@ -519,5 +519,17 @@ let physio;
   check("finished visit is recorded under the doctor who saw the patient", after.assigned_doctor_id === mk.data.id, after.assigned_doctor_id);
 }
 
+// ─── The IT admin is not a doctor; the clinic's main doctor is its own account ──
+{
+  const meA = (await admin.call("GET", "/auth/me")).data.user;
+  check("admin account is not a doctor (no queue, no letterhead)", meA.role === "admin" && meA.isDoctor === false, meA);
+  const docs = (await desk.call("GET", "/doctors")).data.doctors;
+  check("clinic's main doctor is the separate doctor account", docs[0]?.isPrimary && docs[0].name === "Smoke Clinic Doctor" && !docs.some((d) => d.name === "Smoke Admin"), docs);
+  const second = (await admin.call("GET", "/staff")).data.users.find((u) => u.username === "dr.second");
+  r = await admin.call("PATCH", `/staff/${second.id}`, { doctor: { ...second.doctor, isPrimary: true } });
+  const docs2 = (await desk.call("GET", "/doctors")).data.doctors;
+  check("admin can make another doctor the main doctor", r.status === 200 && docs2.filter((d) => d.isPrimary).length === 1 && docs2[0].id === second.id, docs2);
+}
+
 console.log(failures ? `\n${failures} workflow check(s) failed` : "\nAll workflow checks passed");
 process.exit(failures ? 1 : 0);

@@ -29,6 +29,8 @@ export type AuthUser = {
   staffType: string | null;
   permissions: Permission[];
   mustChangePassword: boolean;
+  /** Has a doctor profile: own queue and letterhead. The IT admin is not a doctor. */
+  isDoctor: boolean;
 };
 
 export type AppEnv = {

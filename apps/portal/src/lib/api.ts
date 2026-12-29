@@ -9,6 +9,7 @@ export type User = {
   staffType: string | null;
   permissions: Permission[];
   mustChangePassword: boolean;
+  isDoctor?: boolean;
 };
 
 export type Appointment = {

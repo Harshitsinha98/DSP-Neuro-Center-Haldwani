@@ -116,7 +116,7 @@ export default function Doctor() {
   // Patients another doctor referred to me, and my own patients (or everyone's, when "All doctors" is on).
   const referred = all.filter((v) => consultOf(v));
   // General OPD (not tied to one doctor) belongs to every doctor with full rights.
-  const pool = user?.role === "admin" || can("frontdesk.manage");
+  const pool = Boolean(user?.isDoctor) && can("frontdesk.manage");
   const isMine = (v: Visit) => v.assigned_doctor_id === user?.id || (!v.assigned_doctor_id && pool);
   const visits = all.filter((v) => allDoctors || (isMine(v) && !(consultOf(v) && v.assigned_doctor_id !== user?.id && !pool)));
   const withMe = referred.find((v) => consultOf(v)?.status === "in_progress");

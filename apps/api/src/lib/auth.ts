@@ -19,6 +19,7 @@ type UserRow = {
   permissions: string;
   active: number;
   must_change_password: number;
+  is_doctor?: number | null;
 };
 
 export function toAuthUser(row: UserRow): AuthUser {
@@ -31,6 +32,7 @@ export function toAuthUser(row: UserRow): AuthUser {
     staffType: row.staff_type,
     permissions: effectivePermissions(row.role, JSON.parse(row.permissions || "[]")),
     mustChangePassword: row.must_change_password === 1,
+    isDoctor: Boolean(row.is_doctor),
   };
 }
 
@@ -68,7 +70,8 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!token) throw new ApiError(401, "Please log in");
   const id = await sha256Hex(token);
   const row = await c.env.DB.prepare(
-    `SELECT s.expires_at, u.id, u.name, u.phone, u.username, u.role, u.staff_type, u.permissions, u.active, u.must_change_password
+    `SELECT s.expires_at, u.id, u.name, u.phone, u.username, u.role, u.staff_type, u.permissions, u.active, u.must_change_password,
+            (SELECT 1 FROM doctor_profiles d WHERE d.user_id = u.id) AS is_doctor
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`,
   )
     .bind(id)

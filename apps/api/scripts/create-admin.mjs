@@ -48,7 +48,7 @@ const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 const sql = `INSERT INTO users (id, name, username, phone, password_hash, role, staff_type, permissions, active, must_change_password, created_at, updated_at)
 VALUES (${q(id)}, ${q(name)}, ${q(username)}, ${phone ? q(phone) : "NULL"}, ${q(hash)}, ${q(role)}, ${staffType ? q(staffType) : "NULL"}, ${q(JSON.stringify(role === "doctor" ? doctorPerms : staffPerms))}, 1, 1, ${q(now)}, ${q(now)});
-${role === "staff" ? "" : `INSERT INTO doctor_profiles (user_id, name_hi, speciality_en, speciality_hi, degrees_en, degrees_hi, title_en, title_hi, reg_no, lines_en, lines_hi, is_primary, created_at, updated_at)
+${role !== "doctor" ? "" : `INSERT INTO doctor_profiles (user_id, name_hi, speciality_en, speciality_hi, degrees_en, degrees_hi, title_en, title_hi, reg_no, lines_en, lines_hi, is_primary, created_at, updated_at)
   SELECT ${q(id)}, COALESCE(json_extract(value, '$.doctorNameHi'), ''), 'Neurosurgery', 'न्यूरोसर्जरी', COALESCE(json_extract(value, '$.degreesEn'), ''), COALESCE(json_extract(value, '$.degreesHi'), ''),
          COALESCE(json_extract(value, '$.titleEn'), ''), COALESCE(json_extract(value, '$.titleHi'), ''), COALESCE(json_extract(value, '$.regNo'), ''),
          COALESCE(json_extract(value, '$.linesEn'), '[]'), COALESCE(json_extract(value, '$.linesHi'), '[]'),

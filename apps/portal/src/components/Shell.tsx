@@ -139,7 +139,8 @@ export default function Shell({ children }: { children: ReactNode }) {
   const { departments } = useLive();
   // Doctors and admins only see "My tasks" if they were put in a department (e.g. also run X-ray).
   const showTasks = user?.role === "staff" || departments.some((d) => d !== "reception");
-  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => (!i.perm || can(i.perm)) && (i.badge !== "tasks" || showTasks)) })).filter((g) => g.items.length);
+  // Doctor console is for doctors (a doctor profile), not for the IT admin.
+  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => (!i.perm || can(i.perm)) && (i.badge !== "tasks" || showTasks) && (i.to !== "/doctor" || user?.isDoctor)) })).filter((g) => g.items.length);
   const flat = groups.flatMap((g) => g.items);
   const current = flat.find((i) => loc.pathname === i.to || (i.to !== "/" && loc.pathname.startsWith(i.to)));
   const mobile = flat.slice(0, 5);
