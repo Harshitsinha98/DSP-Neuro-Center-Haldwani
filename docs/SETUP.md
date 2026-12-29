@@ -206,6 +206,18 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 - **Admin banner:** the portal warns the admin when reminders/cron stop, WhatsApp messages fail, or no backup ran for 2 days (`GET /api/system/status`).
 - **Uptime alert:** a free UptimeRobot keyword monitor on `/api/health`; steps in [BACKUP.md → Monitoring](BACKUP.md#monitoring).
 
+## 4k. Daily rules after the audit (tell the staff)
+
+- **Send for tests:** Patients → open the patient → **Send for tests** (reception, doctors, admin). Pick tests, Rt/Lt/Both, "Referred by" (outside doctor's name prints on the Lotus bill). Uses today's visit if one is open, else makes a tests-only visit (token LAB-01, no consultation fee). The Desk "Arrived" card has the same button.
+- **Tests:** technicians can **Remove** (with reason), move to **Another department**, or mark **Sample taken, report later**; those show under **Reports pending** until the report is uploaded and marked ready (the doctor gets "New results"). Share a report on WhatsApp from the patient file (link works 180 days).
+- **Bill:** lines from tests, pharmacy and consultation are fixed; changing or removing one needs a reason. Discount needs a reason; reception can give up to 10% (Settings → Billing rules). UPI and card need the UTR / slip number. Only the admin cancels a bill; the visit then goes back to Checkout to bill again.
+- **Complete without bill** when something was charged: admin only, with a reason. **Reports → Unbilled visits** lists them.
+- **Day close:** Reports → Collections → Close day (reception), Pharmacy → Day close (pharmacy). After closing, only the admin can bill that day.
+- **Firms:** DSP receipt lists clinic charges and "collected on behalf of" Lotus Diagnostic and Daksh Medical Store. **Reports → Firm settlement** shows what to transfer to each firm. Enter each firm's GSTIN (Settings → Lotus Diagnostic; Pharmacy → Store & GST, registration type Regular) and UPI IDs (Settings → Payments).
+- **Online bookings:** WhatsApp consent is a separate tick. Unconfirmed bookings with WhatsApp consent are cancelled after 4 hours; bookings without it stay in "Unconfirmed" for reception to call.
+- **Doctor leave:** Staff → doctor → Leave days. Holidays and leave days stop reminders; you can cancel that day's bookings with one WhatsApp each.
+- **Phones:** each staff phone taps **Turn on alerts** once (web push for buzzes and new tasks).
+
 ## 5. Things still to confirm with the clinic
 
 - Which timing is correct: letterhead (10–2, 4–6) or the infographic (10–7)? The site uses the letterhead; staff can change it in *Settings → Timings*.
