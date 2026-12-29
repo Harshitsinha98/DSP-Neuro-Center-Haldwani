@@ -137,7 +137,7 @@ const pub = (await (await fetch(`${B}/public/bookings/${q2.code}/queue?t=bad-tok
 check("queue needs the private link", pub.error !== undefined, pub);
 {
   const { execFileSync } = await import("node:child_process");
-  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT manage_token FROM appointments WHERE id = '${q2.id}'`], { encoding: "utf8" });
+  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", `SELECT manage_token FROM appointments WHERE id = '${q2.id}'`], { encoding: "utf8" });
   const tok = JSON.parse(out)[0].results[0].manage_token;
   const qq = (await (await fetch(`${B}/public/bookings/${q2.code}/queue?t=${tok}`)).json()).queue;
   if (qq?.today) check("patient sees queue position and time", qq.state === "waiting" && qq.ahead >= 0 && /^\d\d:\d\d$/.test(qq.expectedAt) && qq.nowServing.length === 1, qq);
@@ -198,7 +198,7 @@ const sugg = (await admin.call("GET", "/prescriptions/medicines?q=prega")).data.
 check("medicine suggestions from past prescriptions", sugg?.[0]?.name === "Tab. Pregabalin 75 mg" && sugg[0].dose === "0-0-1", sugg);
 {
   const { execFileSync } = await import("node:child_process");
-  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT share_token FROM prescriptions WHERE id = '${rxId}'`], { encoding: "utf8" });
+  const out = execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", `SELECT share_token FROM prescriptions WHERE id = '${rxId}'`], { encoding: "utf8" });
   const tok = JSON.parse(out)[0].results[0].share_token;
   const pub = await (await fetch(`${B}/public/prescriptions/${rxId}?t=${tok}`)).json();
   check("patient link shows prescription without phone", pub.rx?.number && pub.rx.patient.phone === undefined && pub.rx.data.medicines.length === 2, pub);
@@ -272,7 +272,7 @@ let physio;
 // ─── Second doctor: referral, own prescription, fee, record access, WhatsApp timing ──
 {
   const { execFileSync } = await import("node:child_process");
-  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", q], { encoding: "utf8" }))[0].results;
+  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", q], { encoding: "utf8" }))[0].results;
   const mkDoc = await admin.call("POST", "/staff", {
     name: "Dr Physio Sharma", username: "dr.physio", role: "doctor",
     doctor: { specialityEn: "Physiotherapy", degreesEn: "BPT, MPT", regNo: "UKPC 123", feeMode: "extra", fee: 300, recordAccess: { scope: "assigned", hide: ["billing", "contact"] } },
@@ -429,7 +429,7 @@ let physio;
   check("counter sale paid in cash", r.status === 201 && r.data.total === 150, r.data);
   const share = (await ph.call("GET", `/pharmacy/sales/${r.data.id}/share`)).data;
   check("bill can be sent on WhatsApp", share.waUrl?.startsWith("https://wa.me/919800012345"), share);
-  const tokRow = JSON.parse((await import("node:child_process")).execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", `SELECT share_token FROM pharmacy_sales WHERE id = '${r.data.id}'`], { encoding: "utf8" }))[0].results[0];
+  const tokRow = JSON.parse((await import("node:child_process")).execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", `SELECT share_token FROM pharmacy_sales WHERE id = '${r.data.id}'`], { encoding: "utf8" }))[0].results[0];
   const pubBill = await (await fetch(`${B}/public/pharmacy/bills/${r.data.id}?t=${tokRow.share_token}`)).json();
   check("patient's bill link works; sale split across batches when one runs out", pubBill.sale?.number && pubBill.lines.length === 2 && pubBill.lines.some((l) => l.batch === "PG-SOON" && l.qty === 5) && pubBill.sale.share_token === undefined, pubBill.lines);
 
@@ -534,7 +534,7 @@ let physio;
 // ─── Doctors and the admin can correct any prescription later ─────────────
 {
   const { execFileSync } = await import("node:child_process");
-  const row = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", "SELECT r.id, r.appointment_id, r.number, u.username FROM prescriptions r JOIN users u ON u.id = r.doctor_id WHERE u.username = 'dr.physio' AND r.status = 'final' LIMIT 1"], { encoding: "utf8" }))[0].results[0];
+  const row = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", "SELECT r.id, r.appointment_id, r.number, u.username FROM prescriptions r JOIN users u ON u.id = r.doctor_id WHERE u.username = 'dr.physio' AND r.status = 'final' LIMIT 1"], { encoding: "utf8" }))[0].results[0];
   const q = `?rx=${row.id}`;
   r = await desk.call("GET", `/visits/${row.appointment_id}/prescription${q}`);
   check("staff cannot open another doctor's prescription for editing", r.status === 403);
@@ -576,7 +576,7 @@ let physio;
 // ─── Test list, per-test amounts, Lotus Diagnostic bill, QR payments ──────
 {
   const { execFileSync } = await import("node:child_process");
-  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--json", "--command", q], { encoding: "utf8" }))[0].results;
+  const sql = (q) => JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", "--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state", "--json", "--command", q], { encoding: "utf8" }))[0].results;
   let t = (await admin.call("GET", "/tests/search?q=knee xray")).data.tests;
   check("test search: words in any order", t[0]?.name === "X-ray Both Knee AP/Lat", t.map((x) => x.name));
   t = (await admin.call("GET", "/tests/search?q=mri ls")).data.tests;

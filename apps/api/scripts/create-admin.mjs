@@ -58,7 +58,7 @@ ${role !== "doctor" ? "" : `INSERT INTO doctor_profiles (user_id, name_hi, speci
 const file = join(tmpdir(), `dsp-admin-${Date.now()}.sql`);
 writeFileSync(file, sql);
 try {
-  execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", args.remote ? "--remote" : "--local", `--file=${file}`], { stdio: "inherit" });
+  execFileSync("npx", ["wrangler", "d1", "execute", "dsp_neuro", ...(args.remote ? ["--remote"] : ["--local", "--persist-to", process.env.SMOKE_STATE ?? ".wrangler/state"]), `--file=${file}`], { stdio: "inherit" });
 } finally {
   unlinkSync(file);
 }
