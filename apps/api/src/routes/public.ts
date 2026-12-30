@@ -488,10 +488,10 @@ publicRoutes.get("/prescriptions/:id", async (c) => {
   const appt = await getAppointment(db, rx.appointment_id);
   if (await shareLinkExpired(c, [rx.signed_at, rx.shared_at], appt.patient_phone)) return expiredLink(c);
   const strip = (d: Awaited<ReturnType<typeof rxDocument>>) => ({ ...d, patient: { ...d.patient, phone: undefined } });
-  const doc = await rxDocument(db, rx, appt);
+  const doc = await rxDocument(db, rx, appt, c.env.PUBLIC_SITE_URL);
   // Every doctor the patient saw that day: the same link shows all of the visit's prescriptions.
   const { results: siblings } = await db.prepare("SELECT * FROM prescriptions WHERE appointment_id = ? AND id != ? AND status = 'final' ORDER BY signed_at").bind(rx.appointment_id, rx.id).all<any>();
-  const others = await Promise.all(siblings.map(async (r) => strip(await rxDocument(db, r, appt))));
+  const others = await Promise.all(siblings.map(async (r) => strip(await rxDocument(db, r, appt, c.env.PUBLIC_SITE_URL))));
   c.header("Cache-Control", "no-store");
   return c.json({ rx: strip(doc), others });
 });

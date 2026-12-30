@@ -130,6 +130,7 @@ const settingSchemas = {
     timingEn: z.string().max(120),
     closedHi: z.string().max(60),
     footerNote: z.string().max(80),
+    bookingQr: z.boolean().default(true),
   }),
   display: z.object({ showFees: z.boolean(), onlinePayment: z.boolean().default(false) }),
   lotus: z.object({

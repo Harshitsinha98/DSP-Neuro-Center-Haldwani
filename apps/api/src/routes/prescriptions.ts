@@ -93,8 +93,20 @@ function vitalsSnapshot(v: Record<string, number | null> | null): Record<string,
   return out;
 }
 
+/**
+ * Height is measured once in a while, not every visit. When today's vitals have a weight but no
+ * height, use the last height on record so the pad can still show BMI.
+ */
+async function withKnownHeight(db: D1Database, patientId: string, v: Record<string, string>) {
+  if (v.Ht || !v.Wt) return v;
+  const last = await db.prepare("SELECT height_cm FROM vitals WHERE patient_id = ? AND height_cm IS NOT NULL ORDER BY recorded_at DESC LIMIT 1").bind(patientId).first<{ height_cm: number }>();
+  const wt = parseFloat(v.Wt);
+  if (!last?.height_cm || !(wt > 0)) return v;
+  return { ...v, Ht: `${last.height_cm} cm`, BMI: (wt / (last.height_cm / 100) ** 2).toFixed(1) };
+}
+
 /** Everything needed to draw the pad: letterhead, patient line, the prescription. */
-export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentView) {
+export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentView, siteUrl: string) {
   const { clinic } = await getSettings(db, ["clinic"]);
   const pad = await db.prepare("SELECT value FROM settings WHERE key = 'rx_pad'").first<{ value: string }>();
   const doctor = await db.prepare("SELECT name FROM users WHERE id = ?").bind(rx.doctor_id).first<{ name: string }>();
@@ -120,6 +132,8 @@ export async function rxDocument(db: D1Database, rx: RxRow, appt: AppointmentVie
     doctorName: doctor?.name ?? "",
     patient: { name: appt.patient_name, uid: appt.patient_uid, age: appt.patient_age, gender: appt.patient_gender, phone: appt.patient_phone as string | null | undefined },
     visit: { date: appt.date, token: tokenLabel(appt), service: appt.service_name_en },
+    // The "scan to book" QR on the pad opens the website's booking page.
+    bookUrl: `${siteUrl.replace(/\/$/, "")}/book?service=consultation`,
   };
 }
 
@@ -185,7 +199,7 @@ prescriptionRoutes.get("/visits/:id/prescription", requirePermission("patients.v
   const access = await assertPatientAccess(c, appt.patient_id);
   const ownOnly = access.hide.includes("history") ? me.id : null;
   let rx = await rxForRequest(c, appt);
-  const vitals = access.hide.includes("vitals") ? {} : vitalsSnapshot(await latestVitals(db, appt.patient_id));
+  const vitals = access.hide.includes("vitals") ? {} : await withKnownHeight(db, appt.patient_id, vitalsSnapshot(await latestVitals(db, appt.patient_id)));
   const history = await historyFor(db, appt.patient_id, appt.id, ownOnly);
   // Other doctors' prescriptions from this same visit (e.g. the referring doctor's).
   const { results: sameVisit } = await db
@@ -206,7 +220,7 @@ prescriptionRoutes.get("/visits/:id/prescription", requirePermission("patients.v
     });
     rx = { id: "", number: null, appointment_id: appt.id, patient_id: appt.patient_id, doctor_id: await writerFor(c), data: JSON.stringify(blank), status: "new", version: 0, share_token: "", created_at: nowIso(), updated_at: nowIso(), signed_at: null };
   }
-  const doc = await rxDocument(db, rx, appt);
+  const doc = await rxDocument(db, rx, appt, c.env.PUBLIC_SITE_URL);
   if (access.hide.includes("contact")) doc.patient.phone = null;
   return c.json({
     rx: doc,
@@ -473,7 +487,7 @@ prescriptionRoutes.get("/prescriptions/:id", requirePermission("patients.view"),
     const working = await db.prepare("SELECT 1 FROM tasks WHERE appointment_id = ? AND assigned_to = ? AND kind = 'consult'").bind(rx.appointment_id, me.id).first();
     if (!working) throw new ApiError(403, "Other doctors' prescriptions are hidden for your account");
   }
-  const doc = await rxDocument(db, rx, await getAppointment(db, rx.appointment_id));
+  const doc = await rxDocument(db, rx, await getAppointment(db, rx.appointment_id), c.env.PUBLIC_SITE_URL);
   if (access.hide.includes("contact")) doc.patient.phone = null;
   // Read audit: who opened which prescription.
   await auditStmt(db, me.id, "view", "prescription", rx.id, { patient: rx.patient_id }).run();

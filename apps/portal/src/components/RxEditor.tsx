@@ -5,7 +5,7 @@
  * sends it to the patient on WhatsApp and (optionally) prints at reception.
  */
 import { addDays, istNow, type Department } from "@dsp/shared";
-import { RxLabel, RxPaper, RxSymbol, RxTriangle, allergyIsAlert, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
+import { RxBookQr, RxLabel, RxPaper, RxSymbol, RxTriangle, allergyIsAlert, showBookQr, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
 import { ArrowCounterClockwise, CheckCircle, Copy, Plus, Printer, SealCheck, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import { ApiError, del, get, post, put } from "../lib/api";
@@ -538,9 +538,10 @@ function EditBody({ ed }: { ed: RxEditorState }) {
     set("vitals")(next);
   };
   const bmi = d.vitals.BMI || bmiOf(d.vitals);
+  const bookUrl = ed.doc && showBookQr(ed.doc) ? ed.doc.bookUrl : null;
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em]">
-      <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
+      <aside className="flex flex-col gap-[1em] border-r border-[#d9dde6] pr-[1.2em]">
         <div>
           <div className="flex items-center justify-between">
             <RxLabel>Vitals</RxLabel>
@@ -557,14 +558,23 @@ function EditBody({ ed }: { ed: RxEditorState }) {
                 <input className="rx-in min-w-0 font-semibold" value={d.vitals[k] ?? ""} placeholder={k === "Ht" ? "cm" : k === "Wt" ? "kg" : undefined} onChange={(e) => setVital(k, e.target.value)} />
               </label>
             ))}
-            <p className="flex items-baseline gap-[0.3em]" title="From weight and height">
-              <span className="shrink-0 text-[#5b6478]">BMI</span>
-              <span className="font-semibold">{bmi || <span className="text-[0.85em] font-normal text-[#9aa3b5]">Wt + Ht</span>}</span>
-            </p>
           </div>
+          {/* BMI under the vitals, worked out from weight and height as they are typed. */}
+          <p className="mt-[0.45em] flex items-baseline gap-[0.4em] border-t border-dotted border-[#c9d0de] pt-[0.35em] text-[0.85em] tabular-nums" title="From weight and height">
+            <span className="shrink-0 text-[#5b6478]">BMI</span>
+            {bmi ? (
+              <>
+                <b>{bmi}</b>
+                <span className="text-[0.85em] text-[#9aa3b5]">kg/m²</span>
+              </>
+            ) : (
+              <span className="text-[0.85em] font-normal text-[#9aa3b5]">fills in from Wt and Ht</span>
+            )}
+          </p>
         </div>
         {field("Examination", "examination", "SLR +ve at 40° (L)…")}
         <Investigations list={d.investigations} onChange={set("investigations")} />
+        {bookUrl && <RxBookQr url={bookUrl} />}
       </aside>
       <section className="min-w-0">
         <div className="space-y-[0.8em] border-b border-[#d9dde6] pb-[1em]">

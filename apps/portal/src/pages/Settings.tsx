@@ -17,6 +17,7 @@ type AllSettings = {
   display: { showFees: boolean; onlinePayment?: boolean };
   rx_pad: RxPad | null;
   razorpayReady: boolean;
+  siteUrl?: string;
   reminders: Record<string, any>;
   lotus: LotusSettings | null;
   payments: { upiId: string; upiName: string; razorpayQr: boolean; lotusUpiId?: string; lotusUpiName?: string; dakshUpiId?: string; dakshUpiName?: string };
@@ -662,7 +663,8 @@ function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => vo
     doctorName: pad.doctorNameEn,
     patient: { name: "Sample Patient", uid: "DSP-00001", age: 45, gender: "male" },
     visit: { date: istNow().date, token: "C-01", service: "Consultation" },
-    data: { complaints: "Low back pain radiating to left leg × 3 months", history: "", examination: "SLR +ve at 40° (L)", vitals: { BP: "130/84", Pulse: "78" }, diagnosis: "PIVD L4-L5", medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", instructions: "" }], investigations: [{ name: "MRI LS spine", department: null }], advice: "Avoid forward bending. Physiotherapy for 10 days.", followupDate: null, pharmacy: true },
+    bookUrl: data.siteUrl ? `${data.siteUrl}/book?service=consultation` : null,
+    data: { complaints: "Low back pain radiating to left leg × 3 months", history: "", examination: "SLR +ve at 40° (L)", vitals: { BP: "130/84", Pulse: "78", Wt: "72 kg", Ht: "170 cm", BMI: "24.9" }, diagnosis: "PIVD L4-L5", medicines: [{ name: "Tab. Pregabalin 75 mg", dose: "0-0-1", timing: "After food", duration: "15 days", instructions: "" }], investigations: [{ name: "MRI LS spine", department: null }], advice: "Avoid forward bending. Physiotherapy for 10 days.", followupDate: null, pharmacy: true },
   };
   return (
     <div className="grid gap-6 xl:grid-cols-[1fr_1.1fr]">
@@ -679,6 +681,9 @@ function RxPadSettings({ data, onSaved }: { data: AllSettings; onSaved: () => vo
             <input className="input" value={(pad[k] as string) ?? ""} onChange={(e) => setPad({ ...pad, [k]: e.target.value })} />
           </Field>
         ))}
+        <div className="sm:col-span-2">
+          <Toggle checked={pad.bookingQr !== false} onChange={(v) => setPad({ ...pad, bookingQr: v })} label="“Scan to book” QR on the prescription" hint="A small QR at the bottom of the left column. Patients scan it to book their next visit." />
+        </div>
         <p className="text-sm text-muted sm:col-span-2">
           These lines are the same on every doctor's prescription. Each doctor's name, degrees, title and registration number come from their profile (Staff → Manage, or “My prescription letterhead”). Clinic name, address and phones come from Clinic info.
         </p>

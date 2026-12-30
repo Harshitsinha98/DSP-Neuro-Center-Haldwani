@@ -4,6 +4,7 @@
  * printing at reception, by departments and on the patient's WhatsApp link.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BrandQr } from "./brandqr";
 
 export type RxMedicine = { name: string; dose: string; timing: string; duration: string; instructions: string; itemId?: string };
 export type RxSide = "Rt" | "Lt" | "Both";
@@ -37,6 +38,8 @@ export type RxPad = {
   timingEn: string;
   closedHi: string;
   footerNote: string;
+  /** Print the "scan to book" QR on the pad. On unless set to false. */
+  bookingQr?: boolean;
 };
 export type RxDoc = {
   id: string;
@@ -52,6 +55,8 @@ export type RxDoc = {
   doctorName: string;
   patient: { name: string; uid: string; age: number | null; gender: string | null; phone?: string };
   visit: { date: string; token: string; service: string };
+  /** Where the booking QR on the pad leads (the website's booking page). */
+  bookUrl?: string | null;
 };
 
 export const NAVY = "#2b3f6c";
@@ -187,6 +192,27 @@ export function RxTriangle({ title = "Diagnosis" }: { title?: string }) {
   );
 }
 
+/**
+ * "Scan to book" QR at the foot of the left column, in the space that is usually empty
+ * beside the medicines. It sits at the bottom of the column, so it adds no height to the page.
+ */
+export function RxBookQr({ url }: { url: string }) {
+  return (
+    <div className="rx-bookqr mt-auto flex items-center gap-[0.7em] border-t border-dotted border-[#c9d0de] pt-[0.9em]">
+      <BrandQr value={url} title="Scan to book an appointment" className="aspect-square w-[6.4em] shrink-0 rounded-[0.4em] ring-1 ring-[#d9dde6]" />
+      <p className="min-w-0 leading-tight">
+        <span className="block text-[0.95em] font-semibold" style={{ ...HINDI, color: NAVY }}>
+          स्कैन करें
+        </span>
+        <span className="block text-[0.8em]" style={{ ...HINDI, color: "#1c1c1c" }}>
+          अपॉइंटमेंट बुक करें
+        </span>
+        <span className="mt-[0.25em] block text-[0.66em] text-[#5b6478]">Scan to book your next visit</span>
+      </p>
+    </div>
+  );
+}
+
 export function RxSymbol() {
   return (
     <span className="text-[2.6em] leading-none font-semibold" style={{ ...SERIF, color: NAVY }} aria-label="Rx">
@@ -221,15 +247,17 @@ export const allergyIsAlert = (a?: string) => !!a?.trim() && !/^\s*(no|nil|none|
  * Read-only body. Left: vitals, examination, tests.
  * Right: diagnosis (a triangle, no label) on top, then complaints and history, a line, then ℞ and the medicines.
  */
-export function RxReadBody({ data }: { data: RxData }) {
+export function RxReadBody({ data, bookUrl }: { data: RxData; bookUrl?: string | null }) {
   const vitals = { ...(data.vitals ?? {}) };
   if (!vitals.BMI && bmiOf(vitals)) vitals.BMI = bmiOf(vitals);
-  const vit = Object.entries(vitals).filter(([, v]) => v);
+  const bmi = vitals.BMI;
+  // BMI gets its own line under the vitals instead of sitting in the grid.
+  const vit = Object.entries(vitals).filter(([k, v]) => v && k !== "BMI");
   const hasHistory = [data.diagnosis, data.complaints, data.history, data.medicationHistory, data.allergies, data.personalHistory].some((x) => x?.trim());
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em] text-[#1c1c1c]">
-      <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
-        {vit.length > 0 && (
+      <aside className="flex flex-col gap-[1em] border-r border-[#d9dde6] pr-[1.2em]">
+        {(vit.length > 0 || bmi) && (
           <div>
             <RxLabel>Vitals</RxLabel>
             <dl className="mt-[0.3em] grid grid-cols-2 gap-x-[0.6em] gap-y-[0.15em] text-[0.85em] tabular-nums">
@@ -240,6 +268,13 @@ export function RxReadBody({ data }: { data: RxData }) {
                 </div>
               ))}
             </dl>
+            {bmi && (
+              <p className="mt-[0.45em] flex items-baseline gap-[0.4em] border-t border-dotted border-[#c9d0de] pt-[0.35em] text-[0.85em] tabular-nums">
+                <span className="text-[#5b6478]">BMI</span>
+                <b>{bmi}</b>
+                <span className="text-[0.85em] text-[#9aa3b5]">kg/m²</span>
+              </p>
+            )}
           </div>
         )}
         <Block label="Examination" text={data.examination} />
@@ -253,6 +288,7 @@ export function RxReadBody({ data }: { data: RxData }) {
             </ul>
           </div>
         )}
+        {bookUrl && <RxBookQr url={bookUrl} />}
       </aside>
       <div>
         {hasHistory && (
@@ -371,6 +407,9 @@ export function RxFooter({ doc }: { doc: Pick<RxDoc, "pad"> }) {
  * cut off: letterhead on page 1, signature and footer at the end, no medicine
  * split across two pages. `onLength` tells the editor when that happens.
  */
+/** The booking QR is on unless the pad setting turns it off. */
+export const showBookQr = (doc: Pick<RxDoc, "pad" | "bookUrl">) => Boolean(doc.bookUrl) && doc.pad.bookingQr !== false;
+
 export function RxPaper({ doc, children, className = "", onLength }: { doc: RxDoc; children?: ReactNode; className?: string; grow?: boolean; onLength?: (long: boolean) => void }) {
   const ref = useRef<HTMLElement>(null);
   const [w, setW] = useState(794);
@@ -412,7 +451,7 @@ export function RxPaper({ doc, children, className = "", onLength }: { doc: RxDo
       )}
       <RxLetterhead doc={doc} />
       <RxPatientLine doc={doc} />
-      {children ?? <RxReadBody data={doc.data} />}
+      {children ?? <RxReadBody data={doc.data} bookUrl={showBookQr(doc) ? doc.bookUrl : null} />}
       <div className="rx-end mt-auto">
         <RxSignature doc={doc} />
         <RxFooter doc={doc} />
