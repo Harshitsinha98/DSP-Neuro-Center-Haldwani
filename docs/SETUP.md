@@ -218,6 +218,15 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 - **Doctor leave:** Staff → doctor → Leave days. Holidays and leave days stop reminders; you can cancel that day's bookings with one WhatsApp each.
 - **Phones:** each staff phone taps **Turn on alerts** once (web push for buzzes and new tasks).
 
+## 4l. Pharmacy barcodes (Marg-style)
+
+- **Scanner:** any USB or Bluetooth scanner in keyboard mode that presses Enter after the code (most do out of the box). A 2D imager reads both strip barcodes and the QR/DataMatrix on packs; a red-laser (1D) scanner reads only strip barcodes. No driver or setting in the portal: just plug it in and scan on the Pharmacy screens.
+- **First scan of a medicine:** the portal asks "which medicine is this?" Pick it once (strip, or box of N strips). After that the code is known. CSV import also takes a `barcode` column.
+- **Counter bill:** each scan adds one strip (or box). Scanning with no bill open starts a counter bill. Batch-specific codes pin that batch; otherwise first-to-expire.
+- **Purchase entry:** scans add the line; batch and expiry from GS1 QR/DataMatrix codes are filled in (yellow until checked). After saving, **Print labels** makes our own stickers (DK0000001…) for packs without a barcode: 50×25 or 38×25 mm label rolls, or A4 sticker sheets. Thermal printer: set the label size in the printer driver, Margins None, Scale 100 %.
+- **Stock:** scan to open a medicine. **Count stock** for physical verification by scanning; shortages are written off with a reason, extra stock needs the admin.
+- **Phone:** **Camera** scans with the device's camera. **Phone as scanner** shows a QR on the computer; open it on a phone logged into the portal (or go to /scan and type the 6-digit code) and every scan on the phone lands on the computer's bill.
+
 ## 5. Things still to confirm with the clinic
 
 - Which timing is correct: letterhead (10–2, 4–6) or the infographic (10–7)? The site uses the letterhead; staff can change it in *Settings → Timings*.
