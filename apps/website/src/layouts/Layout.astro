@@ -1,5 +1,6 @@
 ---
 import "../styles/global.css";
+import { MadeBy, PoweredByInfiskies } from "@dsp/ui";
 import Logo from "../components/Logo.astro";
 import Icon from "../components/Icon.astro";
 import { CLINIC, CONDITIONS, DOCTOR, PRASHANT, SERVICES, prettyPhone, t, tel, type Lang } from "../data/content";
@@ -99,8 +100,11 @@ const globe = "M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,10
 
     <header id="site-header" class="fixed inset-x-0 top-0 z-50 px-2.5 pt-2.5 sm:px-5 sm:pt-4" data-scrolled="false" data-hidden="false">
       <div class="hdr-shell relative mx-auto max-w-[82rem]">
-        <div class="hdr-bar relative z-10 flex h-[3.6rem] items-center justify-between gap-3 rounded-full pr-1.5 pl-4 sm:h-16 sm:pr-2 sm:pl-6">
-          <a href={href(lang, "/")} aria-label="DSP Neuro Center home" class="hdr-logo shrink-0"><Logo lang={lang} /></a>
+        <div class="hdr-bar relative z-10 flex h-[4.1rem] items-center justify-between gap-3 rounded-full pr-1.5 pl-4 sm:h-[4.3rem] sm:pr-2 sm:pl-6">
+          <div class="flex shrink-0 flex-col">
+            <a href={href(lang, "/")} aria-label="DSP Neuro Center home" class="hdr-logo"><Logo lang={lang} /></a>
+            <PoweredByInfiskies client:idle className="mt-[3px] ml-[2.75rem]" />
+          </div>
           <nav aria-label="Main" class="hidden lg:block">
             <ul class="flex items-center gap-0.5 text-[0.95rem] font-medium text-ink-2">
               {nav.map((n) => (
@@ -273,8 +277,9 @@ const globe = "M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,10
       <div aria-hidden="true" class="pointer-events-none select-none overflow-hidden">
         <p class="footer-mark display translate-y-[18%] text-center leading-none whitespace-nowrap text-white/[0.06]">DSP Neuro</p>
       </div>
-      <div class="container-x flex flex-col gap-3 border-t border-white/10 py-6 text-xs text-paper/50 sm:flex-row sm:justify-between">
+      <div class="container-x flex flex-col gap-3 border-t border-white/10 pt-6 pb-28 text-xs text-paper/50 sm:flex-row md:pb-6 sm:justify-between">
         <span>© {new Date().getFullYear()} DSP Neuro Center · {ui.footer.rights}</span>
+        <MadeBy />
         <a href={href(lang, "/privacy")} class="link-underline">{ui.footer.privacy}</a>
       </div>
     </footer>

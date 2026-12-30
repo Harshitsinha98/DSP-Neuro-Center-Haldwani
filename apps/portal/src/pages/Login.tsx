@@ -1,3 +1,4 @@
+import { MadeBy, PoweredByInfiskies } from "@dsp/ui";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { Field } from "../components/ui";
@@ -42,6 +43,7 @@ export default function Login() {
           }}
         >
           <img src="/icon.svg" alt="" className="size-11 rounded-xl" />
+          <PoweredByInfiskies className="mt-2" />
           <h1 className="mt-6 text-3xl font-semibold tracking-tight">Staff login</h1>
           <p className="mt-2 text-muted">Use the username and password your admin gave you.</p>
           <div className="mt-8 space-y-4">
@@ -57,6 +59,7 @@ export default function Login() {
             {busy ? "Logging in…" : "Log in"}
           </button>
           <p className="mt-6 text-xs text-faint">Forgot your password? Ask the admin or doctor to reset it.</p>
+          <MadeBy className="mt-10 text-xs text-faint" />
         </form>
       </div>
     </div>

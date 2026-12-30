@@ -1,3 +1,4 @@
+import { MadeBy, PoweredByInfiskies } from "@dsp/ui";
 import { VersionLine } from "../lib/pwa";
 import type { Permission } from "@dsp/shared";
 import { formatTime12, istNow } from "@dsp/shared";
@@ -344,6 +345,7 @@ export default function Shell({ children }: { children: ReactNode }) {
             </p>
           </div>
         </div>
+        <PoweredByInfiskies light className="mt-2 ml-2" />
         <nav className="mt-8 flex-1 space-y-6 overflow-y-auto" aria-label="Main">
           {groups.map((g) => (
             <div key={g.group}>
@@ -378,6 +380,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         </div>
         <div className="mt-2 px-1">
           <VersionLine dark />
+          <MadeBy className="mt-1.5 text-xs text-paper/40" />
         </div>
       </aside>
 
@@ -456,6 +459,8 @@ export default function Shell({ children }: { children: ReactNode }) {
           </button>
           <div className="px-1 pt-1">
             <VersionLine />
+            <MadeBy className="mt-1.5 text-xs text-faint" />
+            <PoweredByInfiskies className="mt-2" />
           </div>
         </div>
       </Sheet>
