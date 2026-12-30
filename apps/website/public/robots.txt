@@ -8,4 +8,4 @@ Disallow: /lab-bill
 Disallow: /en/lab-bill
 Disallow: /en/rx
 Disallow: /en/booking
-Sitemap: https://dspneurocenter.in/sitemap-index.xml
+Sitemap: https://dspneurocenter.com/sitemap-index.xml

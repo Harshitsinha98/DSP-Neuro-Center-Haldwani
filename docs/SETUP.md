@@ -136,6 +136,15 @@ When `dspneurocenter.in` is on Cloudflare: uncomment `routes` in `apps/api/wrang
 to the real hosts, redeploy the Worker, attach the custom domains to the two Pages projects, and delete the two `functions/` folders.
 Meta secrets are set (CodeSkate app, Embedded Signup config `4111602345799200`). For the Connect button to open on the temporary portal, `dsp-portal-95g.pages.dev` must be in the CodeSkate app's App domains and *Allowed domains for the JavaScript SDK*; the webhook override points to `https://dsp-website-ds4.pages.dev/api/whatsapp/webhook` until the domain is attached (reconnect WhatsApp after the domain switch so the override URL updates).
 
+## 4b-1. Live domain (dspneurocenter.com)
+
+- Bought at Namecheap, nameservers `guy.ns.cloudflare.com` / `princess.ns.cloudflare.com`.
+- Cloudflare DNS: `dspneurocenter.com` and `www` → CNAME `dsp-website-ds4.pages.dev` (proxied); `portal` → CNAME `dsp-portal-95g.pages.dev` (proxied). Mail forwarding records (MX/TXT) from Namecheap left as they were.
+- Pages custom domains: `dspneurocenter.com`, `www.dspneurocenter.com` → dsp-website; `portal.dspneurocenter.com` → dsp-portal. Each Pages project forwards `/api/*` to the Worker, so no Worker routes are needed.
+- Worker vars: `PUBLIC_SITE_URL = https://dspneurocenter.com`, `PORTAL_URL = https://portal.dspneurocenter.com`. The old pages.dev addresses still work (links already sent, webhooks).
+- Always Use HTTPS is on. Optional: Rules → Redirect Rules → "www to apex" (301 to `https://dspneurocenter.com${path}`).
+- Bot check: keep it off for `/api/*` (Razorpay and Meta webhooks, the portal's background calls). See chat notes / Security → WAF custom rules.
+
 ## 4c. How patients get back to their token
 
 1. **WhatsApp:** after the patient confirms, the reply contains the token, time and private booking link.

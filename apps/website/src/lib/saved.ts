@@ -51,7 +51,7 @@ export function icsFor(b: { code: string; date: string; slotStart: string; slotE
     "VERSION:2.0",
     "PRODID:-//DSP Neuro Center//Booking//EN",
     "BEGIN:VEVENT",
-    `UID:${b.code}@dspneurocenter.in`,
+    `UID:${b.code}@dspneurocenter.com`,
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`,
     `DTSTART:${toUtc(b.date, b.slotStart)}`,
     `DTEND:${toUtc(b.date, b.slotEnd)}`,

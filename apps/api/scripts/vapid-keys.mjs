@@ -5,7 +5,7 @@
  *   node scripts/vapid-keys.mjs
  *   npx wrangler secret put VAPID_PUBLIC_KEY    # paste the public key
  *   npx wrangler secret put VAPID_PRIVATE_KEY   # paste the private key
- *   npx wrangler secret put VAPID_SUBJECT       # optional, e.g. mailto:admin@dspneurocenter.in
+ *   npx wrangler secret put VAPID_SUBJECT       # optional, e.g. mailto:admin@dspneurocenter.com
  *
  * Changing the keys later means every phone has to tap "Turn on alerts" again.
  */

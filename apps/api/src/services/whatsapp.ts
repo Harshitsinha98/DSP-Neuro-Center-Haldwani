@@ -125,7 +125,7 @@ export const TEMPLATES = {
     name: "dsp_prescription_ready",
     body:
       "DSP Neuro Center, हल्द्वानी से आपका पर्चा (प्रिस्क्रिप्शन) तैयार है।\n\nतारीख: {{1}}\nपर्चा देखने और डाउनलोड करने के लिए: {{2}}\n\nदवा डॉक्टर के बताए अनुसार ही लें। कोई सवाल हो तो क्लिनिक पर कॉल करें।",
-    example: ["सोमवार, 12 जनवरी", "https://dspneurocenter.in/rx?id=rx_abc&t=xyz"],
+    example: ["सोमवार, 12 जनवरी", "https://dspneurocenter.com/rx?id=rx_abc&t=xyz"],
   },
   turn_soon: {
     name: "dsp_turn_soon",
@@ -149,19 +149,19 @@ export const TEMPLATES = {
     name: "dsp_followup_due",
     body:
       "नमस्ते {{1}}, डॉ. दीपक सिंह पँवार ने {{2}} को आपका फ़ॉलो-अप रखा है। अपनी सुविधा का समय यहाँ से बुक करें: {{3}}\n\nपिछली बार की रिपोर्ट और दवाइयाँ साथ लाएँ।",
-    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book"],
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.com/book"],
   },
   followup_missed: {
     name: "dsp_followup_missed",
     body:
       "नमस्ते {{1}}, आपका फ़ॉलो-अप {{2}} को था। अगर अभी तक नहीं दिखाया है तो यहाँ से समय बुक करें: {{3}}\n\nकोई परेशानी हो तो क्लिनिक पर कॉल करें: {{4}}। धन्यवाद।",
-    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book", "+91 70555 95111"],
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.com/book", "+91 70555 95111"],
   },
   validity_ending: {
     name: "dsp_followup_validity",
     body:
       "नमस्ते {{1}}, आपकी पिछली OPD जाँच की फ़ॉलो-अप वैधता {{2}} तक है। ज़रूरत हो तो समय यहाँ से बुक करें: {{3}} धन्यवाद।",
-    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.in/book"],
+    example: ["रमेश", "सोमवार, 12 जनवरी", "https://dspneurocenter.com/book"],
   },
 } as const;
 

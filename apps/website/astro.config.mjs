@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
-  site: "https://dspneurocenter.in",
+  site: "https://dspneurocenter.com",
   trailingSlash: "ignore",
   integrations: [
     react(),
