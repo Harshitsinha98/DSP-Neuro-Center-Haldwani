@@ -47,7 +47,7 @@ const avatars = [{ slug: "deepak-singh-panwar" }, { slug: "prashant-joshi" }, { 
 const docSub = (d: typeof DOCTOR) => `${d.degrees} · ${t(d.role, lang)}`;
 // Big hero tile: the doctors, then the whole team (links to the team section).
 const peopleSlides: HeroSlide[] = [
-  { src: "/photos/gallery/doctor-1280.webp", srcSet: "/photos/gallery/doctor-640.webp 640w, /photos/gallery/doctor-1280.webp 1280w", alt: t(DOCTOR.name, lang), focus: "50% 45%", title: t(DOCTOR.name, lang), sub: docSub(DOCTOR) },
+  { src: "/photos/gallery/doctor-hero-1280.webp", srcSet: "/photos/gallery/doctor-hero-640.webp 640w, /photos/gallery/doctor-hero-1280.webp 1280w", alt: t(DOCTOR.name, lang), focus: "48% 24%", title: t(DOCTOR.name, lang), sub: docSub(DOCTOR) },
   { src: "/photos/team/prashant-joshi-stage-720.webp", alt: t(PRASHANT.name, lang), focus: "78% 32%", title: t(PRASHANT.name, lang), sub: docSub(PRASHANT) },
   { src: "/photos/gallery/team-1280.webp", srcSet: "/photos/gallery/team-640.webp 640w, /photos/gallery/team-1280.webp 1280w", alt: lang === "hi" ? "डॉ. दीपक सिंह पँवार क्लिनिक की टीम के साथ" : "Dr. Deepak Singh Panwar with the clinic team", focus: "58% 50%", title: ui.team.count(teamCount), sub: ui.team.meet, href: "#team" },
 ];
