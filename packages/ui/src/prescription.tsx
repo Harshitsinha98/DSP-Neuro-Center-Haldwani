@@ -174,6 +174,19 @@ export function RxLabel({ children }: { children: ReactNode }) {
   return <p className="text-[0.72em] font-bold tracking-[0.08em] uppercase" style={{ color: NAVY }}>{children}</p>;
 }
 
+/**
+ * The doctor's shorthand for "diagnosis": a small triangle (Δ). The pad shows only
+ * the triangle, never the word; screen readers still hear "Diagnosis".
+ */
+export function RxTriangle({ title = "Diagnosis" }: { title?: string }) {
+  return (
+    <svg viewBox="0 0 20 18" width="1.25em" height="1.1em" role="img" aria-label={title} className="mt-[0.18em] shrink-0" style={{ color: NAVY }}>
+      <title>{title}</title>
+      <path d="M10 2.2 18 16H2Z" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function RxSymbol() {
   return (
     <span className="text-[2.6em] leading-none font-semibold" style={{ ...SERIF, color: NAVY }} aria-label="Rx">
@@ -205,18 +218,17 @@ export function bmiOf(vitals: Record<string, string>) {
 export const allergyIsAlert = (a?: string) => !!a?.trim() && !/^\s*(no|nil|none|nkda)\b/i.test(a);
 
 /**
- * Read-only body. Left: diagnosis, vitals, examination, tests.
- * Right: complaints and history, then a line, then ℞ and the medicines.
+ * Read-only body. Left: vitals, examination, tests.
+ * Right: diagnosis (a triangle, no label) on top, then complaints and history, a line, then ℞ and the medicines.
  */
 export function RxReadBody({ data }: { data: RxData }) {
   const vitals = { ...(data.vitals ?? {}) };
   if (!vitals.BMI && bmiOf(vitals)) vitals.BMI = bmiOf(vitals);
   const vit = Object.entries(vitals).filter(([, v]) => v);
-  const hasHistory = [data.complaints, data.history, data.medicationHistory, data.allergies, data.personalHistory].some((x) => x?.trim());
+  const hasHistory = [data.diagnosis, data.complaints, data.history, data.medicationHistory, data.allergies, data.personalHistory].some((x) => x?.trim());
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em] text-[#1c1c1c]">
       <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
-        <Block label="Diagnosis" text={data.diagnosis} />
         {vit.length > 0 && (
           <div>
             <RxLabel>Vitals</RxLabel>
@@ -245,6 +257,12 @@ export function RxReadBody({ data }: { data: RxData }) {
       <div>
         {hasHistory && (
           <div className="mb-[1em] space-y-[0.8em] border-b border-[#d9dde6] pb-[1em]">
+            {data.diagnosis?.trim() && (
+              <div className="flex items-start gap-[0.55em]">
+                <RxTriangle />
+                <p className="min-w-0 text-[0.98em] font-semibold whitespace-pre-wrap">{data.diagnosis}</p>
+              </div>
+            )}
             <Block label="Chief complaints" text={data.complaints} />
             <Block label="Past history" text={data.history} />
             <Block label="Medication history" text={data.medicationHistory} />

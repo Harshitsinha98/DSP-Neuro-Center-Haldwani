@@ -5,7 +5,7 @@
  * sends it to the patient on WhatsApp and (optionally) prints at reception.
  */
 import { addDays, istNow, type Department } from "@dsp/shared";
-import { RxLabel, RxPaper, RxSymbol, allergyIsAlert, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
+import { RxLabel, RxPaper, RxSymbol, RxTriangle, allergyIsAlert, bmiOf, doseHi, type RxData, type RxDoc, type RxInvestigation, type RxMedicine } from "@dsp/ui";
 import { ArrowCounterClockwise, CheckCircle, Copy, Plus, Printer, SealCheck, Trash, WhatsappLogo } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import { ApiError, del, get, post, put } from "../lib/api";
@@ -541,7 +541,6 @@ function EditBody({ ed }: { ed: RxEditorState }) {
   return (
     <div className="grid flex-1 grid-cols-[34%_1fr] gap-[5%] px-[6%] pt-[1.4em] pb-[1em]">
       <aside className="space-y-[1em] border-r border-[#d9dde6] pr-[1.2em]">
-        {field("Diagnosis", "diagnosis", "PIVD L4-L5…")}
         <div>
           <div className="flex items-center justify-between">
             <RxLabel>Vitals</RxLabel>
@@ -569,6 +568,13 @@ function EditBody({ ed }: { ed: RxEditorState }) {
       </aside>
       <section className="min-w-0">
         <div className="space-y-[0.8em] border-b border-[#d9dde6] pb-[1em]">
+          {/* Diagnosis: only the triangle on the pad, never the word. */}
+          <div className="flex items-start gap-[0.55em]">
+            <RxTriangle />
+            <div className="min-w-0 flex-1">
+              <SuggestText field="diagnosis" className="text-[0.98em] font-semibold" placeholder="Diagnosis, e.g. PIVD L4-L5…" value={d.diagnosis ?? ""} onChange={(v) => set("diagnosis")(v)} onTemplate={(id) => applySet(id)} aria-label="Diagnosis" />
+            </div>
+          </div>
           {field("Chief complaints", "complaints", "Low back pain × 3 months…")}
           {field("Past history", "history", "DM, HTN, past surgery…")}
           {field("Medication history", "medicationHistory", "On antihypertensives, thyroxine…")}
