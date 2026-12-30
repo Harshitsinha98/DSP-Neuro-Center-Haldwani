@@ -13,6 +13,7 @@ import Receipt from "./pages/Receipt";
 import RxView from "./pages/RxView";
 import PharmacyBill from "./pages/PharmacyBill";
 import LabInvoicePage from "./pages/LabInvoice";
+import BookingQr from "./pages/BookingQr";
 import Labels from "./pages/Labels";
 
 // Screens load when first opened, so the phone starts faster.
@@ -97,6 +98,7 @@ export default function App() {
         <Route path="/lab-invoice/:id" element={<LabInvoicePage />} />
         {/* Barcode stickers print page; checks login and pharmacy.manage itself. */}
         <Route path="/pharmacy/labels" element={<Labels />} />
+        <Route path="/booking-qr" element={<BookingQr />} />
         <Route
           path="/scan"
           element={

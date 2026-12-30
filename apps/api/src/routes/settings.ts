@@ -77,7 +77,7 @@ settingsRoutes.get("/", requirePermission("bookings.view"), async (c) => {
   const { tokenEncrypted: _secret, ...whatsapp } = s.whatsapp;
   const extra = await c.env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('lotus', 'payments')").all<{ key: string; value: string }>();
   const ext = Object.fromEntries(extra.results.map((r) => [r.key, JSON.parse(r.value)]));
-  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env), lotus: ext.lotus ?? null, payments: ext.payments ?? { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false }, billing: await getBillingRules(c.env.DB) });
+  return c.json({ ...s, whatsapp, services, closures, rx_pad: pad ? JSON.parse(pad.value) : null, razorpayReady: await razorpayReady(c.env), lotus: ext.lotus ?? null, payments: ext.payments ?? { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false }, billing: await getBillingRules(c.env.DB), siteUrl: c.env.PUBLIC_SITE_URL });
 });
 
 const sessionSchema = z.object({

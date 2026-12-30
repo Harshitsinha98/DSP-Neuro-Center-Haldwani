@@ -542,6 +542,14 @@ function Clinic({ data, onSaved }: { data: AllSettings; onSaved: () => void }) {
         if (await save(() => put("/settings/clinic", c), "Clinic details saved")) onSaved();
       }}
     >
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-ember-soft px-4 py-3 sm:col-span-2">
+        <span className="text-sm">
+          <b>Booking QR poster</b> · patients scan it to book a token (A4 / A5 / table card / sticker)
+        </span>
+        <a href="/booking-qr" target="_blank" rel="noopener" className="btn btn-primary btn-sm">
+          Open & print
+        </a>
+      </div>
       <fieldset disabled={!can("settings.manage")} className="contents">
         <Field label="Name (English)">
           <input className="input" value={c.nameEn} onChange={(e) => set("nameEn", e.target.value)} />
