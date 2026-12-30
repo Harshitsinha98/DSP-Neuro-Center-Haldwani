@@ -86,7 +86,7 @@ type TrackCaps = MediaTrackCapabilities & { torch?: boolean; zoom?: { min: numbe
  * The live camera with an aim box. `onCode` gets each read (raw text). In
  * continuous mode the same code is ignored until it has been out of view for 2 s.
  */
-export function CameraView({ active, onCode, continuous = false, className = "", tall = false }: { active: boolean; onCode: (raw: string) => void; continuous?: boolean; className?: string; tall?: boolean }) {
+export function CameraView({ active, onCode, continuous = false, className = "", tall = false, ignore }: { active: boolean; onCode: (raw: string) => void; continuous?: boolean; className?: string; tall?: boolean; ignore?: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -163,6 +163,8 @@ export function CameraView({ active, onCode, continuous = false, className = "",
       }
       if (!live) return;
       setStarting(false);
+      // A code just read elsewhere (the counter camera that opened this bill) is not read again while it stays in view.
+      if (ignore) seen.current = { code: ignore, at: Date.now() };
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
       const tick = async () => {
@@ -342,14 +344,14 @@ export function TypeCode({ onCode, label = "Type code" }: { onCode: (raw: string
   );
 }
 
-export function CameraScanSheet({ open, onClose, onCode, title = "Scan barcode", continuous = false }: { open: boolean; onClose: () => void; onCode: (raw: string) => void; title?: string; continuous?: boolean }) {
+export function CameraScanSheet({ open, onClose, onCode, title = "Scan barcode", continuous = false, ignore }: { open: boolean; onClose: () => void; onCode: (raw: string) => void; title?: string; continuous?: boolean; ignore?: string }) {
   const got = (raw: string) => {
     onCode(raw);
     if (!continuous) onClose();
   };
   return (
     <Sheet open={open} onClose={onClose} title={title}>
-      {open && <CameraView active={open} onCode={got} continuous={continuous} />}
+      {open && <CameraView active={open} onCode={got} continuous={continuous} ignore={ignore} />}
       <div className="mt-3 flex items-center justify-between gap-2">
         <TypeCode onCode={got} />
         <button type="button" className="btn btn-primary" onClick={onClose}>

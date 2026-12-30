@@ -7,15 +7,22 @@
  * is pinned to the scanned batch.
  *
  * Scanning (USB / Bluetooth scanner, camera or a paired phone) adds one strip
- * per scan, or more for a code linked as a box; an unknown code opens ScanLink.
+ * per scan, or a whole box for a BOX label or a code linked as a box; an
+ * unknown code opens ScanLink.
+ *
+ * Counter bill: typing a name (2+ letters) or mobile (4+ digits) offers patient
+ * records and earlier counter customers (CustomerPicker). Picking a patient
+ * fills name, mobile and the doctor of a recent visit, links the bill to the
+ * record, and offers the medicines of an unbilled prescription of the last 7
+ * days (the same visit draft as a bill from the doctor's list).
  */
-import { Plus, Printer, QrCode, Trash, WhatsappLogo } from "@phosphor-icons/react";
+import { ClipboardText, Plus, Printer, QrCode, Trash, UserCircle, WhatsappLogo, X } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { playBeep, useBarcodeScanner } from "../lib/scanner";
 import { QrCollect, usePayOptions } from "./QrCollect";
-import { fmtExp, ItemSearch, lookupScan, packWord, saleProblem, ScanLink, ScanTools, type PhItem, type ScanBatch } from "./ScanLink";
+import { fmtExp, ItemSearch, lookupScan, packWord, saleProblem, scanAmount, ScanLink, ScanTools, useTouchFirst, type PhItem, type ScanBatch, type ScanResult } from "./ScanLink";
 import { Field, Hi, Sheet, Skeleton, useAsync, useToast } from "./ui";
 
 export { ItemSearch, type PhItem } from "./ScanLink";
@@ -38,12 +45,132 @@ type Line = { key: string; item: PhItem; qty: number; discountPct: number; from?
 export const rupee = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const est = (l: Line) => ((l.item.mrp ?? 0) / l.item.packSize) * l.qty * (1 - l.discountPct / 100);
 
-export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDone }: { appointmentId?: string; initialScan?: string; scanInto?: RefObject<((raw: string) => void) | null>; onClose: () => void; onDone: () => void }) {
+/** A patient record or an earlier counter customer, from GET /pharmacy/customers. */
+type CustPatient = {
+  id: string;
+  uid: string;
+  name: string;
+  phone: string | null;
+  age: number | null;
+  gender: string | null;
+  lastVisit: { date: string; doctorName: string | null } | null;
+  prescription: { id: string; number: string; appointmentId: string; doctorName: string; signedAt: string } | null;
+};
+type CustWalkIn = { name: string; phone: string | null; lastDate: string; bills: number };
+type Picked = { kind: "patient"; p: CustPatient } | { kind: "walkin"; c: CustWalkIn };
+
+const shortDate = (d: string) => new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Kolkata" });
+const daysAgo = (d: string) => Math.round((Date.parse(`${new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86400_000);
+const ageSex = (p: Pick<CustPatient, "age" | "gender">) => [p.age != null ? `${p.age}` : "", p.gender ? p.gender[0]!.toUpperCase() : ""].filter(Boolean).join(" ");
+
+/** The search behind the name and mobile boxes: 2+ letters or 4+ digits, a short pause, newest answer wins. */
+function useCustomerSearch(text: string, active: boolean) {
+  const [res, setRes] = useState<{ q: string; patients: CustPatient[]; customers: CustWalkIn[] } | null>(null);
+  useEffect(() => {
+    const q = text.trim();
+    const digits = q.replace(/\D/g, "");
+    const ok = digits.length >= 4 && digits.length >= q.replace(/[\s+-]/g, "").length - 1 ? true : q.replace(/[^\p{L}]/gu, "").length >= 2;
+    if (!active || !ok) return setRes(null);
+    let live = true;
+    const t = setTimeout(() => {
+      get<{ patients: CustPatient[]; customers: CustWalkIn[] }>(`/pharmacy/customers?q=${encodeURIComponent(q)}`)
+        .then((r) => live && setRes({ q, ...r }))
+        .catch(() => live && setRes(null));
+    }, 180);
+    return () => ((live = false), clearTimeout(t));
+  }, [text, active]);
+  return res;
+}
+
+/** Name or mobile box with the matching patients / earlier customers under it. */
+function CustomerInput({ value, onChange, onPick, phone = false, linked }: { value: string; onChange: (v: string) => void; onPick: (p: Picked) => void; phone?: boolean; linked: boolean }) {
+  const [focus, setFocus] = useState(false);
+  const [hi, setHi] = useState(0);
+  const [typed, setTyped] = useState(false);
+  // Only while staff type here (not when a pick filled the box).
+  const res = useCustomerSearch(value, focus && typed && !linked);
+  const options: Picked[] = res ? [...res.patients.map((p) => ({ kind: "patient" as const, p })), ...res.customers.map((c) => ({ kind: "walkin" as const, c }))] : [];
+  const open = focus && options.length > 0;
+  const pick = (o?: Picked) => {
+    if (!o) return;
+    setTyped(false);
+    onPick(o);
+  };
+  return (
+    <div className="relative">
+      <input
+        className={`input ${phone ? "num" : ""}`}
+        inputMode={phone ? "tel" : undefined}
+        autoComplete="off"
+        role="combobox"
+        aria-expanded={open}
+        aria-autocomplete="list"
+        placeholder={phone ? "Mobile, or 4+ digits to search" : "Type 2+ letters to find the patient"}
+        value={value}
+        onChange={(e) => (setTyped(true), setHi(0), onChange(e.target.value))}
+        onFocus={() => setFocus(true)}
+        onBlur={() => setTimeout(() => setFocus(false), 150)}
+        onKeyDown={(e) => {
+          if (!open) return;
+          if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(h + 1, options.length - 1)));
+          else if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(h - 1, 0)));
+          else if (e.key === "Enter") (e.preventDefault(), pick(options[hi]));
+          else if (e.key === "Escape") setTyped(false);
+        }}
+      />
+      {open && (
+        <ul className="absolute inset-x-0 z-40 mt-1 max-h-80 min-w-[18rem] overflow-auto rounded-xl bg-card p-1 shadow-xl ring-1 ring-black/10 sm:min-w-[26rem]" role="listbox">
+          {options.map((o, n) => (
+            <li key={o.kind === "patient" ? o.p.id : `w${n}`} role="option" aria-selected={n === hi}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(o)} className={`flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left text-sm ${n === hi ? "bg-paper-2" : ""}`}>
+                {o.kind === "patient" ? (
+                  <>
+                    <UserCircle size={20} weight="fill" className="mt-0.5 shrink-0 text-sky" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block">
+                        <b>{o.p.name}</b> <span className="num text-xs text-muted">{[o.p.uid, ageSex(o.p), o.p.phone].filter(Boolean).join(" · ")}</span>
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {o.p.lastVisit ? `Last visit ${shortDate(o.p.lastVisit.date)}${o.p.lastVisit.doctorName ? ` · ${o.p.lastVisit.doctorName}` : ""}` : "No visit yet"}
+                        {o.p.prescription && <span className="chip ml-1.5 bg-ember-soft text-ember-deep">Rx not billed</span>}
+                      </span>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <UserCircle size={20} className="mt-0.5 shrink-0 text-faint" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block">
+                        <b>{o.c.name}</b> <span className="num text-xs text-muted">{o.c.phone ?? ""}</span>
+                      </span>
+                      <span className="block text-xs text-muted">
+                        Counter customer · {o.c.bills} {o.c.bills === 1 ? "bill" : "bills"}, last {shortDate(o.c.lastDate)}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function BillMaker({ appointmentId: visitId, initialScan, scanInto, onClose, onDone }: { appointmentId?: string; initialScan?: string; scanInto?: RefObject<((raw: string) => void) | null>; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
+  // On a phone a bill started by a camera scan opens its camera at once, to scan the next strips.
+  const touch = useTouchFirst();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [missing, setMissing] = useState<Draft["lines"]>([]);
   const [customer, setCustomer] = useState({ name: "", phone: "", doctor: "" });
+  // Counter bill: the patient record picked in the customer box, and the visit whose prescription was added.
+  const [patient, setPatient] = useState<CustPatient | null>(null);
+  const [rxVisit, setRxVisit] = useState<string | null>(null);
+  const [rxBusy, setRxBusy] = useState(false);
+  const appointmentId = visitId ?? rxVisit ?? undefined;
   // Cash until the draft says the visit bill can still take the medicines.
   const [payMode, setPayMode] = useState<"checkout" | "cash" | "upi_qr" | "rzp_qr" | "upi" | "card">("cash");
   const [busy, setBusy] = useState(false);
@@ -54,7 +181,8 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
   const cap = settings.data?.rules.pharmacyDiscountCapPct ?? 20;
   const capFor = user?.role === "admin" ? 100 : cap;
   const taxed = settings.data ? settings.data.taxMode === "regular" : true;
-  const canCheckout = Boolean(appointmentId && draft?.checkout?.allowed);
+  // The visit bill ("Add to visit bill") is offered only on a bill opened from the doctor's list.
+  const canCheckout = Boolean(visitId && draft?.checkout?.allowed);
   const opts = usePayOptions("pharmacy"); // Daksh's own UPI ID when set
   // Exact bill total from the server while the QR is on screen; lines are locked meanwhile.
   const [qrAmount, setQrAmount] = useState<number | null>(null);
@@ -71,7 +199,7 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
   const putLines = (next: Line[]) => ((linesRef.current = next), setLines(next));
 
   /** One scan of a known medicine: add its units to the same medicine + batch line, or a new line. */
-  function addScanned(item: PhItem, units: number, batch: ScanBatch | null, batches: ScanBatch[]) {
+  function addScanned(item: PhItem, units: number, batch: ScanBatch | null, batches: ScanBatch[], kind: ScanResult["kind"] = null) {
     const problem = saleProblem({ item, batch, batches });
     if (problem) {
       playBeep(false);
@@ -92,7 +220,10 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
     if (onLines > item.stock || qty > inStock) {
       playBeep(false);
       toast(`Only ${Math.min(inStock, item.stock)} ${item.unit} of ${item.name} in stock`, "error");
-    } else playBeep(true);
+    } else {
+      playBeep(true);
+      toast(`+ ${scanAmount(item, units, kind)} · ${item.name}`);
+    }
   }
 
   async function onScan(raw: string) {
@@ -108,14 +239,14 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
         setLink(raw);
         return;
       }
-      addScanned(r.item, r.packUnits ?? r.item.packSize, r.batch, r.batches);
+      addScanned(r.item, r.packUnits ?? r.item.packSize, r.batch, r.batches, r.kind);
     } catch (e) {
       playBeep(false);
       toast(e instanceof Error ? e.message : String(e), "error");
     }
   }
   // Paused while linking a new code, after saving, and until the visit's prescription has loaded (it sets the lines).
-  useBarcodeScanner(onScan, { enabled: !link && !done && (!appointmentId || draft != null) });
+  useBarcodeScanner(onScan, { enabled: !link && !done && (!visitId || draft != null) });
   // Scans from a phone paired on the page behind this sheet come here while it is open.
   const onScanRef = useRef(onScan);
   onScanRef.current = onScan;
@@ -134,8 +265,8 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
   }, [initialScan]);
 
   useEffect(() => {
-    if (!appointmentId) return;
-    get<Draft>(`/pharmacy/visits/${appointmentId}/draft`)
+    if (!visitId) return;
+    get<Draft>(`/pharmacy/visits/${visitId}/draft`)
       .then((d) => {
         setDraft(d);
         if (d.checkout?.allowed) setPayMode("checkout");
@@ -144,7 +275,48 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
         setMissing(d.lines.filter((l) => !l.item));
       })
       .catch((e) => toast(e.message, "error"));
-  }, [appointmentId]);
+  }, [visitId]);
+
+  /** Counter bill: a patient or an earlier customer picked from the list. */
+  function pickCustomer(o: Picked) {
+    if (o.kind === "walkin") {
+      setPatient(null);
+      setCustomer((c) => ({ ...c, name: o.c.name, phone: o.c.phone ?? c.phone }));
+      return;
+    }
+    const p = o.p;
+    setPatient(p);
+    // The doctor of a visit in the last 30 days (needed for Schedule H1, printed on the bill).
+    const recent = p.lastVisit?.doctorName && daysAgo(p.lastVisit.date) <= 30 ? p.lastVisit.doctorName : "";
+    setCustomer((c) => ({ name: p.name, phone: p.phone ?? c.phone, doctor: recent || c.doctor }));
+  }
+  function unlinkPatient() {
+    setPatient(null);
+    if (rxVisit) {
+      // The prescription's medicines stay on the bill as ordinary lines, without the visit.
+      setRxVisit(null);
+      setDraft(null);
+      setMissing([]);
+    }
+  }
+  /** "Add medicines from prescription": the visit draft, as on a bill from the doctor's list. */
+  async function addFromRx(appt: string) {
+    setRxBusy(true);
+    try {
+      const d = await get<Draft>(`/pharmacy/visits/${appt}/draft`);
+      setDraft(d);
+      setRxVisit(appt);
+      if (d.doctorName) setCustomer((c) => ({ ...c, doctor: d.doctorName ?? c.doctor }));
+      const add = d.lines.filter((l) => l.item).map((l, i) => ({ key: `rx-${Date.now()}-${i}`, item: l.item!, qty: l.qty ?? l.item!.packSize, discountPct: 0, from: `${l.medicine.name} · ${[l.medicine.dose, l.medicine.duration].filter(Boolean).join(" × ")}` }));
+      putLines([...linesRef.current, ...add]);
+      setMissing(d.lines.filter((l) => !l.item));
+      toast(`${add.length} medicine${add.length === 1 ? "" : "s"} added from ${d.prescriptions.map((x) => x.number).join(", ")}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setRxBusy(false);
+    }
+  }
 
   const total = useMemo(() => Math.round(lines.reduce((s, l) => s + est(l), 0)), [lines]);
   const short = lines.filter((l) => l.qty > l.item.stock);
@@ -152,6 +324,7 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
 
   const saleBody = () => ({
     appointmentId,
+    ...(patient && !visitId ? { patientId: patient.id } : {}),
     taskId: draft?.task && ["pending", "in_progress"].includes(draft.task.status) ? draft.task.id : undefined,
     customerName: customer.name.trim(),
     customerPhone: customer.phone.trim() || undefined,
@@ -217,8 +390,8 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
   }
 
   return (
-    <Sheet open onClose={onClose} title={appointmentId ? `Medicines · ${draft?.patient.name ?? ""}` : "New counter bill"} wide>
-      {appointmentId && !draft ? (
+    <Sheet open onClose={onClose} title={visitId ? `Medicines · ${draft?.patient.name ?? ""}` : "New counter bill"} wide>
+      {visitId && !draft ? (
         <Skeleton className="h-64" />
       ) : (
         <div className="space-y-5">
@@ -229,26 +402,64 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
             </p>
           )}
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Patient / customer">
-              <input className="input" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} />
-            </Field>
-            <Field label="Mobile (for WhatsApp)">
-              <input className="input num" inputMode="tel" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} />
-            </Field>
+            {visitId ? (
+              <>
+                <Field label="Patient / customer">
+                  <input className="input" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} />
+                </Field>
+                <Field label="Mobile (for WhatsApp)">
+                  <input className="input num" inputMode="tel" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} />
+                </Field>
+              </>
+            ) : (
+              <>
+                <Field label="Patient / customer">
+                  <CustomerInput value={customer.name} linked={Boolean(patient)} onPick={pickCustomer} onChange={(v) => (patient && unlinkPatient(), setCustomer({ ...customer, name: v }))} />
+                </Field>
+                <Field label="Mobile (for WhatsApp)">
+                  <CustomerInput phone value={customer.phone} linked={Boolean(patient)} onPick={pickCustomer} onChange={(v) => (patient && unlinkPatient(), setCustomer({ ...customer, phone: v }))} />
+                </Field>
+              </>
+            )}
             <Field label="Doctor" hint={needsDoctor ? "Needed for Schedule H1 medicines" : undefined}>
               <input className="input" value={customer.doctor} onChange={(e) => setCustomer({ ...customer, doctor: e.target.value })} />
             </Field>
           </div>
 
+          {patient && !visitId && (
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-sky-soft px-4 py-2.5 text-sm">
+              <UserCircle size={20} weight="fill" className="text-sky" />
+              <span className="min-w-0 flex-1">
+                Bill linked to <b>{patient.name}</b> <span className="num text-muted">{[patient.uid, ageSex(patient)].filter(Boolean).join(" · ")}</span>
+                {patient.lastVisit && (
+                  <span className="block text-xs text-muted">
+                    Last visit {shortDate(patient.lastVisit.date)}
+                    {patient.lastVisit.doctorName ? ` · ${patient.lastVisit.doctorName}` : ""}
+                  </span>
+                )}
+              </span>
+              {patient.prescription && !rxVisit && (
+                <button type="button" className="btn btn-ember btn-sm" disabled={rxBusy || qrAmount != null} onClick={() => addFromRx(patient.prescription!.appointmentId)}>
+                  <ClipboardText size={16} /> {rxBusy ? "Adding…" : `Add medicines from prescription ${patient.prescription.number} (${patient.prescription.doctorName})`}
+                </button>
+              )}
+              {rxVisit && <span className="chip bg-sage-soft text-sage">From {draft?.prescriptions.map((x) => x.number).join(", ")}</span>}
+              <button type="button" className="grid size-8 place-items-center rounded-lg text-muted hover:bg-paper-2" onClick={unlinkPatient} disabled={qrAmount != null} aria-label="Unlink the patient record">
+                <X size={16} />
+              </button>
+            </div>
+          )}
+
           <fieldset disabled={qrAmount != null} className="min-w-0">
             <p className="label">Medicines</p>
             <div className="mb-2">
-              <ScanTools onCode={onScan} last={lastScan} />
+              <ScanTools onCode={onScan} last={lastScan} startCamera={touch ? initialScan : undefined} />
             </div>
             <ul className="space-y-2">
               {lines.map((l, i) => (
-                <li key={l.key} className={`grid grid-cols-[1fr_6rem_5rem_6rem_2.5rem] items-center gap-2 rounded-2xl p-3 ring-1 transition-colors duration-500 ${flash === l.key ? "bg-sage-soft ring-2 ring-sage" : "bg-card ring-rule"}`}>
-                  <span className="min-w-0">
+                <li key={l.key} className={`grid grid-cols-[5.5rem_6.5rem_1fr_2.5rem] items-center gap-2 rounded-2xl p-3 ring-1 transition-colors duration-500 sm:grid-cols-[1fr_6rem_5rem_6rem_2.5rem] ${flash === l.key ? "bg-sage-soft ring-2 ring-sage" : "bg-card ring-rule"}`}>
+                  {/* Phone: the name on its own row, quantity / discount / amount under it. */}
+                  <span className="col-span-4 min-w-0 sm:col-span-1">
                     <span className="block truncate font-semibold">
                       {l.item.name} {l.item.strength}
                       {l.item.schedule && <span className="chip ml-1.5 bg-ember-soft text-ember-deep">Sch {l.item.schedule}</span>}
@@ -330,7 +541,7 @@ export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDon
               ))}
             </div>
             {payMode === "checkout" && <p className="mt-1 text-xs text-faint">Patient pays at reception together with the consultation and tests.</p>}
-            {appointmentId && draft && !canCheckout && <p className="mt-1 text-xs font-semibold text-amber">{draft.checkout?.reason ?? "Collect at the pharmacy"}</p>}
+            {visitId && draft && !canCheckout && <p className="mt-1 text-xs font-semibold text-amber">{draft.checkout?.reason ?? "Collect at the pharmacy"}</p>}
             {isQr && qrAmount != null && !paidQr && (
               <div className="mt-3">
                 <QrCollect

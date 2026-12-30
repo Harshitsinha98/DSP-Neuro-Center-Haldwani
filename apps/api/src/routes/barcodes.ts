@@ -1,9 +1,12 @@
 /**
  * Barcodes for Daksh Medical Store, Marg-style.
  *
- * - Own stickers: GET /labels gives every batch of a purchase (or a list of
- *   batches) its own Code 128 code DK0000001… (made once per batch, kept for
- *   ever) with what the sticker prints: name, batch, expiry, MRP.
+ * - Own stickers (QR by default, Code 128 as the other style): /labels gives
+ *   what to print for a purchase, a list of batches (GET) or a list of medicines
+ *   (POST, the bulk print). Every label has a STRIP code and a BOX code DK0000001…
+ *   (services/owncodes.ts: made once, kept for ever). A batch label carries the
+ *   batch's own codes, so scanning it sells exactly that batch (MRP, expiry); a
+ *   medicine label (no batch) carries the medicine's codes.
  * - Phone as scanner: the counter computer opens a pairing (QR + 6-digit code),
  *   a phone logged into the portal sends each scan to /relay/:id, and the
  *   computer polls /relay/:id?after=<seq>. Pairings last 12 h; the daily
@@ -13,16 +16,16 @@
  * staff type on the phone; it is unique among live pairs. Joining still needs a
  * login with pharmacy rights (or the same user), so 6 digits are enough.
  */
-import { ownCode } from "@dsp/shared";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { can, requirePermission } from "../lib/auth";
 import { numericCode, randomToken } from "../lib/crypto";
-import { auditStmt, hitRateLimit, nowIso } from "../lib/db";
+import { hitRateLimit, nowIso } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
-import { r2 } from "../services/pharmacy";
+import { ensureOwnCodes, ownKey } from "../services/owncodes";
+import { currentMonth, r2 } from "../services/pharmacy";
 
 export const barcodeRoutes = new Hono<AppEnv>();
 const manage = requirePermission("pharmacy.manage");
@@ -31,70 +34,135 @@ const PAIR_HOURS = 12;
 /** Codes older than this are dropped from a pairing when the phone sends a new one. */
 const RELAY_KEEP_MS = 30 * 60_000;
 const MAX_LABEL_BATCHES = 200;
+const MAX_LABEL_ITEMS = 500;
+const MAX_COPIES = 200;
 
+/** One label line: a batch (batch_id set) or a medicine without batch. */
 type LabelRow = {
-  batch_id: string;
+  batch_id: string | null;
   item_id: string;
   name: string;
   strength: string;
   form: string;
   pack_size: number;
   unit: string;
-  batch: string;
-  expiry: string;
-  mrp_unit: number;
+  box_strips: number;
+  item_mrp: number | null;
+  batch: string | null;
+  expiry: string | null;
+  mrp_unit: number | null;
+  /** Units: the batch's stock, or the medicine's stock for a medicine label. */
   qty: number;
+  /** Packs bought on the purchase (with free packs), purchase labels only. */
   packs: number | null;
   mrp_pack: number | null;
 };
 
-const LABEL_COLS = `b.id AS batch_id, b.item_id, i.name, i.strength, i.form, i.pack_size, i.unit, b.batch, b.expiry, b.mrp_unit, b.qty`;
+const ITEM_COLS = `i.name, i.strength, i.form, i.pack_size, i.unit, i.box_strips, i.mrp AS item_mrp`;
+const LABEL_COLS = `b.id AS batch_id, b.item_id, ${ITEM_COLS}, b.batch, b.expiry, b.mrp_unit, b.qty`;
+/** In-date stock of a medicine, in units. */
+const STOCK = `(SELECT COALESCE(SUM(qty), 0) FROM pharmacy_batches x WHERE x.item_id = i.id AND x.qty > 0 AND x.expiry >= ?)`;
+const clampCopies = (n: number) => Math.min(MAX_COPIES, Math.max(0, Math.floor(n)));
 
-/** Own codes for these batches; missing ones are made now. Map batchId → code. */
-async function ensureOwnCodes(db: D1Database, rows: { batch_id: string; item_id: string }[], userId: string) {
-  const ids = [...new Set(rows.map((r) => r.batch_id))];
-  const read = async () => {
-    const out = new Map<string, string>();
-    if (!ids.length) return out;
+/** Labels with codes (made now when missing), MRPs and suggested copies. */
+async function buildLabels(c: Context<AppEnv>, rows: LabelRow[]) {
+  const db = c.env.DB;
+  const codes = await ensureOwnCodes(
+    db,
+    rows.map((r) => ({ itemId: r.item_id, batchId: r.batch_id })),
+    c.get("user").id,
+  );
+  const itemIds = [...new Set(rows.map((r) => r.item_id))];
+  const mfr = itemIds.length
+    ? (
+        await db
+          .prepare("SELECT code, item_id, pack_units FROM pharmacy_barcodes WHERE source = 'mfr' AND item_id IN (SELECT value FROM json_each(?)) ORDER BY created_at")
+          .bind(JSON.stringify(itemIds))
+          .all<{ code: string; item_id: string; pack_units: number }>()
+      ).results
+    : [];
+  const st = await db.prepare("SELECT value FROM settings WHERE key = 'pharmacy'").first<{ value: string }>();
+  const storeName = (JSON.parse(st?.value ?? "{}") as { storeName?: string }).storeName || "Daksh Medical Store";
+
+  const labels = rows.flatMap((r) => {
+    const own = codes.get(ownKey(r.item_id, r.batch_id));
+    if (!own) return [];
+    const pack = Math.max(1, r.pack_size || 1);
+    const boxOf = Math.max(1, r.box_strips || 1);
+    // Pack MRP: what the purchase said, else the batch's unit MRP × pack, else the medicine's MRP.
+    const mrpPack = r.mrp_pack ?? (r.mrp_unit != null ? r.mrp_unit * pack : r.item_mrp);
+    const stripsHeld = r.packs != null ? Math.ceil(r.packs) : Math.ceil(Math.max(0, r.qty) / pack);
+    // Nothing in stock (a new medicine): one strip label and one box label to start with.
+    const strips = stripsHeld > 0 ? clampCopies(stripsHeld) : 1;
+    const boxes = stripsHeld > 0 ? clampCopies(stripsHeld / boxOf) : 1;
+    return [
+      {
+        key: ownKey(r.item_id, r.batch_id),
+        /** The strip code (kept as `code` for older screens). */
+        code: own.strip,
+        stripCode: own.strip,
+        boxCode: own.box,
+        batchId: r.batch_id,
+        itemId: r.item_id,
+        name: r.name,
+        strength: r.strength,
+        form: r.form,
+        packSize: pack,
+        unit: r.unit,
+        boxStrips: boxOf,
+        batch: r.batch,
+        expiry: r.expiry,
+        mrpPack: mrpPack != null ? r2(mrpPack) : null,
+        mrpUnit: mrpPack != null ? r2(mrpPack / pack) : null,
+        mrpBox: mrpPack != null ? r2(mrpPack * boxOf) : null,
+        stock: r.qty,
+        suggestedCopies: Math.max(1, strips),
+        suggestedStrips: strips,
+        suggestedBoxes: boxes,
+        mfrCodes: mfr.filter((m) => m.item_id === r.item_id).map((m) => ({ code: m.code, packUnits: m.pack_units })),
+      },
+    ];
+  });
+  return { store: { name: storeName }, labels };
+}
+
+/** Medicines in the order asked: one label each (mode item), or one per batch in stock (mode batch). */
+async function itemRows(db: D1Database, ids: string[], mode: "item" | "batch") {
+  const m = currentMonth();
+  const { results: items } = await db
+    .prepare(`SELECT NULL AS batch_id, i.id AS item_id, ${ITEM_COLS}, NULL AS batch, NULL AS expiry, NULL AS mrp_unit, ${STOCK} AS qty, NULL AS packs, NULL AS mrp_pack FROM pharmacy_items i WHERE i.id IN (SELECT value FROM json_each(?))`)
+    .bind(m, JSON.stringify(ids))
+    .all<LabelRow>();
+  const byItem = new Map(items.map((r) => [r.item_id, r]));
+  const batches = new Map<string, LabelRow[]>();
+  if (mode === "batch") {
     const { results } = await db
-      .prepare(`SELECT code, batch_id FROM pharmacy_barcodes WHERE source = 'own' AND batch_id IN (${ids.map(() => "?").join(",")})`)
-      .bind(...ids)
-      .all<{ code: string; batch_id: string }>();
-    for (const r of results) out.set(r.batch_id, r.code);
-    return out;
-  };
-  const have = await read();
-  const missing = ids.filter((id) => !have.has(id));
-  if (!missing.length) return have;
-  // Reserve a block of numbers in one write. Two staff opening the same labels at once
-  // both reserve; the loser's inserts are ignored by the one-own-code-per-batch index and
-  // its numbers are simply skipped (gaps are harmless).
-  const top = await db
-    .prepare("INSERT INTO counters (name, value) VALUES ('barcode_own', ?) ON CONFLICT(name) DO UPDATE SET value = value + excluded.value RETURNING value")
-    .bind(missing.length)
-    .first<{ value: number }>();
-  if (!top) throw new ApiError(500, "Could not number the labels");
-  const first = top.value - missing.length + 1;
-  const itemOf = new Map(rows.map((r) => [r.batch_id, r.item_id]));
-  const ts = nowIso();
-  await db.batch([
-    ...missing.map((bid, k) =>
-      db
-        .prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, batch_id, pack_units, source, created_by, created_at) VALUES (?, ?, ?, 0, 'own', ?, ?)")
-        .bind(ownCode(first + k), itemOf.get(bid)!, bid, userId, ts),
-    ),
-    auditStmt(db, userId, "barcode_labels", "pharmacy", null, { created: missing.length, from: ownCode(first) }),
-  ]);
-  return read();
+      .prepare(
+        `SELECT ${LABEL_COLS}, NULL AS packs, NULL AS mrp_pack FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id
+         WHERE b.item_id IN (SELECT value FROM json_each(?)) AND b.qty > 0 AND b.expiry >= ? ORDER BY b.expiry, b.created_at`,
+      )
+      .bind(JSON.stringify(ids), m)
+      .all<LabelRow>();
+    for (const b of results) batches.set(b.item_id, [...(batches.get(b.item_id) ?? []), b]);
+  }
+  return [...new Set(ids)].flatMap((id) => {
+    const it = byItem.get(id);
+    if (!it) return [];
+    // No batch in stock: a medicine label (no Exp / batch) instead.
+    return batches.get(id) ?? [it];
+  });
 }
 
 barcodeRoutes.get("/labels", manage, async (c) => {
   const db = c.env.DB;
   const purchase = c.req.query("purchase")?.trim();
-  const batchIds = (c.req.query("batches") ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const list = (k: string) =>
+    (c.req.query(k) ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const batchIds = list("batches");
+  const itemIds = list("items");
   let rows: LabelRow[];
   if (purchase) {
     if (!(await db.prepare("SELECT 1 FROM pharmacy_purchases WHERE id = ?").bind(purchase).first())) throw new ApiError(404, "Purchase not found");
@@ -113,52 +181,36 @@ barcodeRoutes.get("/labels", manage, async (c) => {
     if (batchIds.length > MAX_LABEL_BATCHES) throw new ApiError(422, `At most ${MAX_LABEL_BATCHES} batches at a time`);
     const found = (
       await db
-        .prepare(`SELECT ${LABEL_COLS}, NULL AS packs, NULL AS mrp_pack FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id WHERE b.id IN (${batchIds.map(() => "?").join(",")})`)
-        .bind(...batchIds)
+        .prepare(`SELECT ${LABEL_COLS}, NULL AS packs, NULL AS mrp_pack FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id WHERE b.id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify(batchIds))
         .all<LabelRow>()
     ).results;
     const byId = new Map(found.map((r) => [r.batch_id, r]));
     rows = [...new Set(batchIds)].map((id) => byId.get(id)).filter((r): r is LabelRow => Boolean(r));
     if (!rows.length) throw new ApiError(404, "Batch not found");
+  } else if (itemIds.length) {
+    if (itemIds.length > MAX_LABEL_ITEMS) throw new ApiError(422, `At most ${MAX_LABEL_ITEMS} medicines at a time`);
+    rows = await itemRows(db, itemIds, c.req.query("mode") === "batch" ? "batch" : "item");
+    if (!rows.length) throw new ApiError(404, "Medicine not found");
   } else {
-    throw new ApiError(422, "Choose a purchase or batches");
+    throw new ApiError(422, "Choose a purchase, batches or medicines");
   }
+  return c.json(await buildLabels(c, rows));
+});
 
-  const codes = await ensureOwnCodes(db, rows, c.get("user").id);
-  const itemIds = [...new Set(rows.map((r) => r.item_id))];
-  const mfr = itemIds.length
-    ? (
-        await db
-          .prepare(`SELECT code, item_id, pack_units FROM pharmacy_barcodes WHERE source = 'mfr' AND item_id IN (${itemIds.map(() => "?").join(",")}) ORDER BY created_at`)
-          .bind(...itemIds)
-          .all<{ code: string; item_id: string; pack_units: number }>()
-      ).results
-    : [];
-  const st = await db.prepare("SELECT value FROM settings WHERE key = 'pharmacy'").first<{ value: string }>();
-  const storeName = (JSON.parse(st?.value ?? "{}") as { storeName?: string }).storeName || "Daksh Medical Store";
-
-  const labels = rows.map((r) => {
-    const pack = Math.max(1, r.pack_size || 1);
-    const packs = r.packs != null ? Math.ceil(r.packs) : Math.ceil(r.qty / pack);
-    return {
-      code: codes.get(r.batch_id)!,
-      batchId: r.batch_id,
-      itemId: r.item_id,
-      name: r.name,
-      strength: r.strength,
-      form: r.form,
-      packSize: pack,
-      unit: r.unit,
-      batch: r.batch,
-      expiry: r.expiry,
-      mrpPack: r2(r.mrp_pack ?? r.mrp_unit * pack),
-      mrpUnit: r2(r.mrp_unit),
-      stock: r.qty,
-      suggestedCopies: Math.min(200, Math.max(1, packs)),
-      mfrCodes: mfr.filter((m) => m.item_id === r.item_id).map((m) => ({ code: m.code, packUnits: m.pack_units })),
-    };
-  });
-  return c.json({ store: { name: storeName }, labels });
+/** Bulk print: many medicines (too many for a link). Makes any missing codes. */
+barcodeRoutes.post("/labels", manage, async (c) => {
+  const body = await readJson(
+    c,
+    z.object({
+      itemIds: z.array(z.string().min(1).max(40)).min(1, "Choose at least one medicine").max(MAX_LABEL_ITEMS, `At most ${MAX_LABEL_ITEMS} medicines at a time`),
+      // batch: one label per batch in stock (with Exp / batch); item: the medicine only.
+      mode: z.enum(["batch", "item"]).default("item"),
+    }),
+  );
+  const rows = await itemRows(c.env.DB, body.itemIds, body.mode);
+  if (!rows.length) throw new ApiError(404, "Medicine not found");
+  return c.json(await buildLabels(c, rows));
 });
 
 // ─── Phone as scanner ──────────────────────────────────────────────────────

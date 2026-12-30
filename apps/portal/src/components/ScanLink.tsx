@@ -16,7 +16,30 @@ import { CameraScanSheet } from "./CameraScan";
 import { PhoneScannerButton } from "./PhoneScanner";
 import { Field, Sheet, Toggle, useToast } from "./ui";
 
-export type PhItem = { id: string; name: string; generic: string; strength: string; form: string; packSize: number; unit: string; hsn: string; gstRate: number; mrp: number | null; schedule: string; stock: number; nextExpiry: string | null; reorderLevel: number; manufacturer: string; rack: string; active: boolean };
+export type PhItem = {
+  id: string;
+  name: string;
+  generic: string;
+  strength: string;
+  form: string;
+  packSize: number;
+  unit: string;
+  hsn: string;
+  gstRate: number;
+  mrp: number | null;
+  schedule: string;
+  stock: number;
+  nextExpiry: string | null;
+  reorderLevel: number;
+  manufacturer: string;
+  rack: string;
+  active: boolean;
+  /** Strips (packs) in one box: a BOX label adds packSize × boxStrips units. */
+  boxStrips: number;
+  createdAt?: string;
+  /** Only in the stock list: a company barcode is linked. */
+  hasCompanyCode?: boolean;
+};
 
 export const FORMS = ["tablet", "capsule", "syrup", "suspension", "injection", "cream", "ointment", "gel", "drops", "powder", "inhaler", "other"];
 /** Counting unit for each form, so stock reads "40 cap" or "3 bottle". */
@@ -37,10 +60,36 @@ export type ScanResult = {
   /** Units one scan adds (one strip unless the code was linked as a box). */
   packUnits: number | null;
   source: "mfr" | "own" | null;
+  /** Our own label: STRIP or BOX (null for a company barcode). */
+  kind: "strip" | "box" | null;
   /** The medicine's batches in stock. */
   batches: ScanBatch[];
 };
 export const lookupScan = (raw: string) => get<ScanResult>(`/pharmacy/scan?code=${encodeURIComponent(raw)}`);
+
+/** What one scan added, for the toast: "1 strip", "1 box (10 strips)", "30 tab". */
+export function scanAmount(item: Pick<PhItem, "form" | "packSize" | "unit" | "boxStrips">, units: number, kind: ScanResult["kind"]) {
+  const word = packWord(item.form);
+  const pack = Math.max(1, item.packSize);
+  if (kind === "box" || (units > pack && units % pack === 0 && units / pack === item.boxStrips)) return `1 box (${units / pack} ${word}s)`;
+  if (units === pack) return `1 ${word}`;
+  if (units % pack === 0) return `${units / pack} ${word}s`;
+  return `${units} ${item.unit}`;
+}
+
+/** A phone or tablet (touch screen, no mouse): the camera is the scanner there. */
+export function useTouchFirst() {
+  const q = "(pointer: coarse) and (hover: none)";
+  const [touch, setTouch] = useState(() => typeof matchMedia === "function" && matchMedia(q).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const m = matchMedia(q);
+    const on = () => setTouch(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return touch;
+}
 
 /** Why a scanned medicine can't go on a bill, or null. */
 export function saleProblem(r: Pick<ScanResult, "item" | "batch" | "batches">): string | null {
@@ -125,9 +174,31 @@ export function ItemSearch({ onPick, onCode, placeholder = "Search medicine by b
 
 // ─── Scanner strip ────────────────────────────────────────────────────────
 
-/** "Ready for scanner · Camera · Phone": the USB scanner works anywhere on the screen; camera and phone feed the same `onCode`. */
-export function ScanTools({ onCode, label = "Pharmacy counter", hint = "scan a strip or box", last }: { onCode: (raw: string) => void; label?: string; hint?: string; last?: string | null }) {
-  const [cam, setCam] = useState(false);
+/**
+ * "Ready for scanner · Camera · Phone": the USB / 2D scanner works anywhere on the screen; camera and phone feed the same `onCode`.
+ * On a phone the camera comes first as one big button (it keeps scanning until Done); the scanner hint stays, smaller.
+ * `once`: the camera closes after one read (the counter page, where the read opens a bill with its own camera).
+ * `startCamera`: the code that opened this screen; the camera opens at once and doesn't read that strip again
+ * (a bill started by a camera scan on a phone carries on scanning).
+ */
+export function ScanTools({ onCode, label = "Pharmacy counter", hint = "scan a strip or box", last, once = false, startCamera }: { onCode: (raw: string) => void; label?: string; hint?: string; last?: string | null; once?: boolean; startCamera?: string }) {
+  const [cam, setCam] = useState(Boolean(startCamera));
+  const touch = useTouchFirst();
+  if (touch)
+    return (
+      <div className="space-y-1.5 rounded-2xl bg-sage-soft/60 p-2">
+        <button type="button" className="btn btn-primary h-14 w-full text-base" onClick={() => setCam(true)}>
+          <Camera size={22} weight="fill" /> Scan with camera
+        </button>
+        <div className="flex items-center gap-2 px-1 text-xs text-muted">
+          <Barcode size={14} className="shrink-0 text-sage" />
+          {/* Wraps instead of one long line: a nowrap line would make the phone page wider than the screen. */}
+          <span className="line-clamp-2 min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]">{last ? <span className="num">Last: {last}</span> : `Scanner also works · ${hint}`}</span>
+          <PhoneScannerButton onCode={onCode} label={label} />
+        </div>
+        <CameraScanSheet open={cam} onClose={() => setCam(false)} onCode={onCode} title="Scan medicine" continuous={!once} ignore={startCamera} />
+      </div>
+    );
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-sage-soft/60 px-3 py-2 text-sm">
       <span className="flex items-center gap-2 font-semibold text-sage">
@@ -142,7 +213,7 @@ export function ScanTools({ onCode, label = "Pharmacy counter", hint = "scan a s
         <Camera size={16} /> Camera
       </button>
       <PhoneScannerButton onCode={onCode} label={label} />
-      <CameraScanSheet open={cam} onClose={() => setCam(false)} onCode={onCode} title="Scan medicine" continuous />
+      <CameraScanSheet open={cam} onClose={() => setCam(false)} onCode={onCode} title="Scan medicine" continuous={!once} ignore={startCamera} />
     </div>
   );
 }
@@ -167,6 +238,7 @@ export function ItemSheet({ item, barcode = "", onClose, onSaved }: { item: PhIt
     reorderLevel: item?.reorderLevel ?? 0,
     rack: item?.rack ?? "",
     active: item?.active ?? true,
+    boxStrips: item?.boxStrips ?? 10,
   });
   const [code, setCode] = useState(barcode);
   const set = (k: keyof typeof f, v: unknown) => setF({ ...f, [k]: v });
@@ -215,6 +287,9 @@ export function ItemSheet({ item, barcode = "", onClose, onSaved }: { item: PhIt
         <Field label="Unit" className="sm:col-span-1">
           <input className="input" value={f.unit} onChange={(e) => set("unit", e.target.value)} placeholder="tab / ml / bottle" />
         </Field>
+        <Field label={`${packWord(f.form) === "strip" ? "Strips" : "Packs"} / box`} hint="BOX label" className="sm:col-span-1">
+          <input className="input num" inputMode="numeric" value={f.boxStrips} onChange={(e) => set("boxStrips", Math.min(1000, Number(e.target.value.replace(/\D/g, "")) || 1))} />
+        </Field>
         <Field label="MRP per pack ₹" className="sm:col-span-1">
           <input className="input num" inputMode="decimal" value={f.mrp ?? ""} onChange={(e) => set("mrp", e.target.value === "" ? null : Number(e.target.value))} />
         </Field>
@@ -242,7 +317,7 @@ export function ItemSheet({ item, barcode = "", onClose, onSaved }: { item: PhIt
         <Field label="Order when stock falls to" hint="In units; 0 = use sales pace" className="sm:col-span-2">
           <input className="input num" inputMode="numeric" value={f.reorderLevel} onChange={(e) => set("reorderLevel", Number(e.target.value.replace(/\D/g, "")) || 0)} />
         </Field>
-        <Field label="Rack" className="sm:col-span-2">
+        <Field label="Rack" className="sm:col-span-1">
           <input className="input" value={f.rack} onChange={(e) => set("rack", e.target.value)} />
         </Field>
         <div className="sm:col-span-2 sm:pt-6">

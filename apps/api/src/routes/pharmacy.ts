@@ -36,6 +36,7 @@ import {
   type BatchRow,
   type TaxMode,
 } from "../services/pharmacy";
+import { ensureOwnCodes, ownKey } from "../services/owncodes";
 import { maybeSendPrescriptions } from "../services/rxsend";
 import { advance } from "./workflow";
 import { refUsed, useCollect } from "./collect";
@@ -65,6 +66,9 @@ type ItemRow = {
   reorder_level: number;
   rack: string;
   active: number;
+  /** Strips (packs) in one box. */
+  box_strips: number;
+  created_at: string;
 };
 
 const STOCK_SQL = `(SELECT COALESCE(SUM(qty), 0) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.expiry >= ?)`;
@@ -150,11 +154,14 @@ const itemSchema = z.object({
   reorderLevel: z.number().int().min(0).max(100_000).default(0),
   rack: z.string().trim().max(20).default(""),
   active: z.boolean().default(true),
+  // Strips (packs) per box, for the BOX label: one box scan adds packSize × boxStrips units.
+  // Left out = 10 for a new medicine, unchanged when editing.
+  boxStrips: z.number().int().min(1).max(1000).optional(),
 });
 
 const itemValues = (b: z.infer<typeof itemSchema>) => [b.name, b.generic, b.strength, b.form, b.packSize, b.unit, b.manufacturer, b.hsn, b.gstRate, b.mrp, b.schedule, b.reorderLevel, b.rack, b.active ? 1 : 0];
 
-function itemView(i: ItemRow & { stock?: number; next_expiry?: string | null }) {
+function itemView(i: ItemRow & { stock?: number; next_expiry?: string | null; has_mfr?: number }) {
   return {
     id: i.id,
     name: i.name,
@@ -171,8 +178,11 @@ function itemView(i: ItemRow & { stock?: number; next_expiry?: string | null }) 
     reorderLevel: i.reorder_level,
     rack: i.rack,
     active: i.active === 1,
+    boxStrips: i.box_strips ?? 10,
     stock: i.stock ?? 0,
     nextExpiry: i.next_expiry ?? null,
+    createdAt: i.created_at,
+    ...(i.has_mfr != null ? { hasCompanyCode: i.has_mfr === 1 } : {}),
   };
 }
 
@@ -182,11 +192,12 @@ pharmacyRoutes.get("/items", manage, async (c) => {
   const like = `%${q.replace(/[%_]/g, "")}%`;
   const { results } = await c.env.DB.prepare(
     `SELECT i.*, ${STOCK_SQL} AS stock,
-            (SELECT MIN(expiry) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.qty > 0 AND b.expiry >= ?) AS next_expiry
+            (SELECT MIN(expiry) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.qty > 0 AND b.expiry >= ?) AS next_expiry,
+            EXISTS (SELECT 1 FROM pharmacy_barcodes bc WHERE bc.item_id = i.id AND bc.source = 'mfr') AS has_mfr
      FROM pharmacy_items i WHERE (? = '' OR i.name LIKE ? OR i.generic LIKE ?) ORDER BY i.active DESC, i.name LIMIT 500`,
   )
     .bind(currentMonth(), currentMonth(), q, like, like)
-    .all<ItemRow & { stock: number; next_expiry: string | null }>();
+    .all<ItemRow & { stock: number; next_expiry: string | null; has_mfr: number }>();
   return c.json({ items: results.map(itemView) });
 });
 
@@ -222,14 +233,16 @@ pharmacyRoutes.post("/items", manage, async (c) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, box_strips, id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(...itemValues(b), id, ts, ts),
+      .bind(...itemValues(b), b.boxStrips ?? 10, id, ts, ts),
     ...keys.map((k) => linkStmt(db, k, id, me.id, ts)),
     ...(keys.length ? [auditStmt(db, me.id, "barcode_link", "pharmacy", id, { item: b.name, codes: keys })] : []),
   ]);
-  return c.json({ id }, 201);
+  // Its STRIP and BOX QR codes are ready at once, for printing labels.
+  const own = (await ensureOwnCodes(db, [{ itemId: id }], me.id)).get(ownKey(id));
+  return c.json({ id, codes: own ?? null }, 201);
 });
 
 pharmacyRoutes.put("/items/:id", manage, async (c) => {
@@ -243,9 +256,9 @@ pharmacyRoutes.put("/items/:id", manage, async (c) => {
   const [r] = await db.batch([
     db
       .prepare(
-        `UPDATE pharmacy_items SET name = ?, generic = ?, strength = ?, form = ?, pack_size = ?, unit = ?, manufacturer = ?, hsn = ?, gst_rate = ?, mrp = ?, schedule = ?, reorder_level = ?, rack = ?, active = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE pharmacy_items SET name = ?, generic = ?, strength = ?, form = ?, pack_size = ?, unit = ?, manufacturer = ?, hsn = ?, gst_rate = ?, mrp = ?, schedule = ?, reorder_level = ?, rack = ?, active = ?, box_strips = COALESCE(?, box_strips), updated_at = ? WHERE id = ?`,
       )
-      .bind(...itemValues(b), ts, id),
+      .bind(...itemValues(b), b.boxStrips ?? null, ts, id),
     // Inserts nothing when the medicine doesn't exist (the batch is checked below).
     ...keys.map((k) => db.prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, pack_units, source, created_by, created_at) SELECT ?, id, 0, 'mfr', ?, ? FROM pharmacy_items WHERE id = ?").bind(k, me.id, ts, id)),
   ]);
@@ -332,13 +345,13 @@ pharmacyRoutes.get("/scan", async (c) => {
   const m = currentMonth();
   const row = await db
     .prepare(
-      `SELECT bc.batch_id AS bc_batch, bc.pack_units AS bc_units, bc.source AS bc_source, i.*, ${STOCK_SQL} AS stock,
+      `SELECT bc.batch_id AS bc_batch, bc.pack_units AS bc_units, bc.source AS bc_source, bc.pack_kind AS bc_kind, i.*, ${STOCK_SQL} AS stock,
               (SELECT MIN(expiry) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.qty > 0 AND b.expiry >= ?) AS next_expiry
        FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code = ?`,
     )
     .bind(m, m, p.code)
-    .first<ItemRow & { stock: number; next_expiry: string | null; bc_batch: string | null; bc_units: number; bc_source: string }>();
-  if (!row) return c.json({ parsed, match: "none", item: null, batch: null, packUnits: null, source: null, batches: [] });
+    .first<ItemRow & { stock: number; next_expiry: string | null; bc_batch: string | null; bc_units: number; bc_source: string; bc_kind: string | null }>();
+  if (!row) return c.json({ parsed, match: "none", item: null, batch: null, packUnits: null, source: null, kind: null, batches: [] });
   const { results } = await db
     .prepare("SELECT * FROM pharmacy_batches WHERE item_id = ? AND (qty > 0 OR id = ? OR upper(batch) = upper(?)) ORDER BY expiry, created_at")
     .bind(row.id, row.bc_batch ?? "", p.batch ?? "")
@@ -351,14 +364,18 @@ pharmacyRoutes.get("/scan", async (c) => {
     batch = same.find((b) => b.qty > 0 && sellable(b.expiry)) ?? same.find((b) => b.qty > 0) ?? same[0];
   }
   const withCost = can(c, "pharmacy.manage");
+  // Our own labels say STRIP or BOX (codes from before 0021 have no kind: they are strip labels).
+  const kind = row.bc_source === "own" ? (row.bc_kind === "box" ? "box" : "strip") : null;
+  const pack = Math.max(1, row.pack_size || 1);
   return c.json({
     parsed,
     match: batch ? "batch" : "item",
     item: itemView(row),
     batch: batch ? batchView(batch, withCost) : null,
-    // Units one scan adds: what the code was linked with, else one pack (strip).
-    packUnits: row.bc_units || row.pack_size,
+    // Units one scan adds: what the code was linked with, else one strip, or one full box for a BOX label.
+    packUnits: row.bc_units || (kind === "box" ? pack * Math.max(1, row.box_strips || 1) : pack),
     source: row.bc_source,
+    kind,
     batches: results.filter((b) => b.qty > 0).map((b) => batchView(b, withCost)),
   });
 });
@@ -404,14 +421,20 @@ pharmacyRoutes.post("/barcodes", manage, async (c) => {
 });
 
 pharmacyRoutes.get("/items/:id/barcodes", manage, async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT bc.code, bc.pack_units, bc.source, bc.batch_id, b.batch, b.expiry, bc.created_at, u.name AS created_name
-     FROM pharmacy_barcodes bc LEFT JOIN pharmacy_batches b ON b.id = bc.batch_id LEFT JOIN users u ON u.id = bc.created_by
-     WHERE bc.item_id = ? ORDER BY bc.source, bc.created_at LIMIT 200`,
-  )
-    .bind(c.req.param("id"))
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  if (!(await db.prepare("SELECT 1 FROM pharmacy_items WHERE id = ?").bind(id).first())) throw new ApiError(404, "Medicine not found");
+  // Medicines from before QR labels get their STRIP and BOX codes the first time they are opened.
+  const own = (await ensureOwnCodes(db, [{ itemId: id }], c.get("user").id)).get(ownKey(id)) ?? null;
+  const { results } = await db
+    .prepare(
+      `SELECT bc.code, bc.pack_units, bc.source, CASE WHEN bc.source = 'own' THEN COALESCE(bc.pack_kind, 'strip') END AS pack_kind, bc.batch_id, b.batch, b.expiry, bc.created_at, u.name AS created_name
+       FROM pharmacy_barcodes bc LEFT JOIN pharmacy_batches b ON b.id = bc.batch_id LEFT JOIN users u ON u.id = bc.created_by
+       WHERE bc.item_id = ? ORDER BY bc.source, bc.batch_id IS NOT NULL, bc.created_at, bc.code LIMIT 200`,
+    )
+    .bind(id)
     .all();
-  return c.json({ barcodes: results });
+  return c.json({ barcodes: results, own });
 });
 
 pharmacyRoutes.delete("/barcodes/:code", manage, async (c) => {
@@ -482,9 +505,12 @@ pharmacyRoutes.post("/items/:id/stock", manage, async (c) => {
 });
 
 /**
- * Bulk import from a spreadsheet (CSV parsed in the browser). Creates missing
- * medicines and, when batch/expiry/qty are given and the admin imports,
- * opening stock. Expired rows get no stock.
+ * Bulk import from a spreadsheet (Excel .xlsx or CSV, read in the browser).
+ * Creates missing medicines and, when batch/expiry/qty are given and the admin
+ * imports, opening stock. Expired rows get no stock. Every medicine in the file
+ * gets its STRIP and BOX QR codes, so the labels can be printed straight after;
+ * `itemIds` (all medicines of the file, in file order) is what the "Print QR
+ * labels" button prints.
  */
 pharmacyRoutes.post("/import", manage, async (c) => {
   const body = await readJson(
@@ -515,24 +541,28 @@ pharmacyRoutes.post("/import", manage, async (c) => {
   const ts = nowIso();
   const warnings: string[] = [];
   const codes = new Map<string, { itemId: string; name: string }>();
+  const itemIds: string[] = [];
+  const createdIds: string[] = [];
   for (const r of body.rows) {
     let item = await db.prepare("SELECT * FROM pharmacy_items WHERE lower(name) = lower(?) AND lower(strength) = lower(?)").bind(r.name, r.strength).first<ItemRow>();
-    if (item && (r.mrp != null || r.unit !== item.unit)) {
-      // Importing the same list again fills in MRP and the counting unit.
-      await db.prepare("UPDATE pharmacy_items SET mrp = COALESCE(?, mrp), unit = ?, updated_at = ? WHERE id = ?").bind(r.mrp, r.unit || item.unit, ts, item.id).run();
+    if (item && (r.mrp != null || r.unit !== item.unit || (r.boxStrips != null && r.boxStrips !== item.box_strips))) {
+      // Importing the same list again fills in MRP, the counting unit and strips per box.
+      await db.prepare("UPDATE pharmacy_items SET mrp = COALESCE(?, mrp), unit = ?, box_strips = COALESCE(?, box_strips), updated_at = ? WHERE id = ?").bind(r.mrp, r.unit || item.unit, r.boxStrips ?? null, ts, item.id).run();
     }
     if (!item) {
       const id = newId("itm");
       await db
         .prepare(
-          `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, box_strips, id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(...itemValues(r), id, ts, ts)
+        .bind(...itemValues(r), r.boxStrips ?? 10, id, ts, ts)
         .run();
       item = (await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(id).first<ItemRow>())!;
       created++;
+      createdIds.push(id);
     }
+    if (!itemIds.includes(item.id)) itemIds.push(item.id);
     if (r.barcode) {
       const key = codeKey(r.barcode);
       if (key.length < 4 || isOwnCode(key)) warnings.push(`${r.name}: barcode "${r.barcode}" can't be used`);
@@ -572,8 +602,10 @@ pharmacyRoutes.post("/import", manage, async (c) => {
       linked = r.meta.changes ?? 0;
     }
   }
+  // STRIP and BOX QR codes for every medicine of the file (new ones, and older ones that had none).
+  const own = await ensureOwnCodes(db, itemIds.map((itemId) => ({ itemId })), me.id);
   await auditStmt(db, me.id, "import", "pharmacy", null, { rows: body.rows.length, created, stocked, skipped, linked }).run();
-  return c.json({ created, stocked, skipped, linked, warnings: warnings.slice(0, 50) });
+  return c.json({ created, stocked, skipped, linked, warnings: warnings.slice(0, 50), itemIds, createdIds, updated: itemIds.length - createdIds.length, qrReady: [...own.keys()].length });
 });
 
 // ─── Suppliers ────────────────────────────────────────────────────────────
@@ -1133,8 +1165,97 @@ pharmacyRoutes.get("/visits/:id/draft", manage, async (c) => {
   });
 });
 
+/**
+ * Who is buying: the counter bill's "Patient / customer" box looks up patient
+ * records (name or mobile) and earlier counter customers who have no patient
+ * record (name + phone from earlier bills). Pharmacy staff don't have
+ * patients.view, so this returns only what the bill needs: name, UID, age /
+ * gender, mobile, the last visit (date, doctor) and a signed prescription of the
+ * last 7 days whose medicines were not billed yet.
+ */
+pharmacyRoutes.get("/customers", manage, async (c) => {
+  const db = c.env.DB;
+  const q = (c.req.query("q") ?? "").trim().slice(0, 40);
+  const digits = q.replace(/\D/g, "");
+  // Mostly digits: a mobile number (4+ digits); else a name (2+ letters).
+  const byPhone = digits.length >= 4 && digits.length >= q.replace(/[\s+-]/g, "").length - 1;
+  if (!byPhone && q.replace(/[^\p{L}]/gu, "").length < 2) return c.json({ patients: [], customers: [] });
+  const term = q.replace(/[%_]/g, "");
+  const phoneLike = `%${digits.slice(-10)}%`;
+  const starts = `${term}%`;
+  const word = `% ${term}%`;
+  const LIMIT = 8;
+  const { results: pts } = await db
+    .prepare(
+      `SELECT p.id, p.uid, p.name, p.phone, p.age, p.gender FROM patients p
+       WHERE p.archived = 0 AND p.merged_into IS NULL AND ${byPhone ? "p.phone LIKE ?" : "(p.name LIKE ? OR p.name LIKE ? OR p.uid = upper(?))"}
+       ORDER BY ${byPhone ? "" : "CASE WHEN p.name LIKE ? THEN 0 ELSE 1 END, "}p.updated_at DESC LIMIT ${LIMIT}`,
+    )
+    .bind(...(byPhone ? [phoneLike] : [starts, word, term, starts]))
+    .all<{ id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null }>();
+  const ids = JSON.stringify(pts.map((p) => p.id));
+  const since = new Date(Date.now() - 7 * 86400_000).toISOString();
+  const [visits, rxs] = pts.length
+    ? await Promise.all([
+        db
+          .prepare(
+            `SELECT patient_id, date, doctor_name FROM (
+               SELECT a.patient_id, a.date,
+                      (SELECT name FROM users WHERE id = COALESCE(a.doctor_id, s.doctor_id, (SELECT user_id FROM doctor_profiles WHERE is_primary = 1 LIMIT 1))) AS doctor_name,
+                      ROW_NUMBER() OVER (PARTITION BY a.patient_id ORDER BY a.date DESC, a.slot_start DESC) AS n
+               FROM appointments a JOIN services s ON s.id = a.service_id
+               WHERE a.patient_id IN (SELECT value FROM json_each(?)) AND a.status IN ('arrived', 'in_consultation', 'completed')
+             ) WHERE n = 1`,
+          )
+          .bind(ids)
+          .all<{ patient_id: string; date: string; doctor_name: string | null }>(),
+        // Signed in the last 7 days, and no paid pharmacy bill for that visit or prescription yet.
+        db
+          .prepare(
+            `SELECT r.patient_id, r.id, r.number, r.appointment_id, r.signed_at, u.name AS doctor_name FROM prescriptions r JOIN users u ON u.id = r.doctor_id
+             WHERE r.patient_id IN (SELECT value FROM json_each(?)) AND r.status = 'final' AND r.signed_at >= ?
+               AND NOT EXISTS (SELECT 1 FROM pharmacy_sales s WHERE s.status = 'paid' AND (s.appointment_id = r.appointment_id OR instr(s.prescription_ids, '"' || r.id || '"') > 0))
+             ORDER BY r.signed_at DESC`,
+          )
+          .bind(ids, since)
+          .all<{ patient_id: string; id: string; number: string; appointment_id: string; signed_at: string; doctor_name: string }>(),
+      ])
+    : [{ results: [] }, { results: [] }];
+  const patients = pts.map((p) => {
+    const v = visits.results.find((x) => x.patient_id === p.id);
+    const rx = rxs.results.find((x) => x.patient_id === p.id);
+    return {
+      id: p.id,
+      uid: p.uid,
+      name: p.name,
+      phone: p.phone ? p.phone.replace(/^91(?=\d{10}$)/, "") : null,
+      age: p.age,
+      gender: p.gender,
+      lastVisit: v ? { date: v.date, doctorName: v.doctor_name } : null,
+      prescription: rx ? { id: rx.id, number: rx.number, appointmentId: rx.appointment_id, doctorName: rx.doctor_name, signedAt: rx.signed_at } : null,
+    };
+  });
+  // Earlier counter bills without a patient record, one line per name + phone.
+  const { results: walk } = await db
+    .prepare(
+      `SELECT MAX(customer_name) AS name, MAX(customer_phone) AS phone, MAX(date) AS last_date, COUNT(*) AS bills FROM pharmacy_sales
+       WHERE patient_id IS NULL AND ${byPhone ? "customer_phone LIKE ?" : "(customer_name LIKE ? OR customer_name LIKE ?)"}
+       GROUP BY lower(trim(customer_name)), COALESCE(customer_phone, '') ORDER BY last_date DESC LIMIT ${LIMIT}`,
+    )
+    .bind(...(byPhone ? [phoneLike] : [starts, word]))
+    .all<{ name: string; phone: string | null; last_date: string; bills: number }>();
+  const known = new Set(patients.map((p) => `${p.name.trim().toLowerCase()}|${p.phone ?? ""}`));
+  const customers = walk
+    .filter((w) => !known.has(`${w.name.trim().toLowerCase()}|${(w.phone ?? "").replace(/^91(?=\d{10}$)/, "")}`))
+    .slice(0, Math.max(0, LIMIT - patients.length))
+    .map((w) => ({ name: w.name, phone: w.phone, lastDate: w.last_date, bills: w.bills }));
+  return c.json({ patients, customers });
+});
+
 const saleSchema = z.object({
   appointmentId: z.string().optional(),
+  // The patient record picked in the bill's customer box (counter bill); a visit bill takes the visit's patient.
+  patientId: z.string().max(40).optional(),
   taskId: z.string().optional(),
   customerName: z.string().trim().min(2).max(80),
   customerPhone: z.string().trim().max(16).optional(),
@@ -1199,8 +1320,13 @@ pharmacyRoutes.post("/sales", manage, async (c) => {
   if (body.appointmentId) {
     const a = await getAppointment(db, body.appointmentId);
     patientId = a.patient_id;
+    if (body.patientId && body.patientId !== a.patient_id) throw new ApiError(422, "This visit belongs to another patient");
   } else if (body.payMode === "checkout") {
     throw new ApiError(422, "A counter sale must be paid at the pharmacy");
+  } else if (body.patientId) {
+    const p = await db.prepare("SELECT id FROM patients WHERE id = ? AND archived = 0 AND merged_into IS NULL").bind(body.patientId).first<{ id: string }>();
+    if (!p) throw new ApiError(422, "Patient record not found. Pick the patient again or type the name.");
+    patientId = p.id;
   }
   if (body.payMode === "checkout") {
     const chk = await checkoutState(db, body.appointmentId!);

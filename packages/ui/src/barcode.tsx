@@ -69,6 +69,8 @@ export type BarcodeLabelData = {
   unit?: string;
   /** Store name printed small at the top. */
   store?: string;
+  /** "STRIP" / "BOX ×10": which pack the sticker goes on. */
+  tag?: string;
 };
 /** Label size in mm. */
 export type LabelSize = { w: number; h: number };
@@ -142,7 +144,10 @@ export function BarcodeLabel({ label, size }: { label: BarcodeLabelData; size: L
           {name}
         </div>
         <div style={{ ...line, fontSize: fs(5.5), display: "flex", justifyContent: "space-between", gap: "1mm" }}>
-          <span style={line}>{label.batch ? `B: ${label.batch}` : ""}</span>
+          <span style={line}>
+            {label.tag && <b>{label.tag} </b>}
+            {label.batch ? `B: ${label.batch}` : ""}
+          </span>
           <span>{label.expiry ? `Exp ${mmyy(label.expiry)}` : ""}</span>
         </div>
         {label.mrpPack != null && (

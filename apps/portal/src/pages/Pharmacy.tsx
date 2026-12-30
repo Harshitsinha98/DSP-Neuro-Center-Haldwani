@@ -3,16 +3,18 @@
  * bills, stock, purchase entry, order list and purchase orders, GST reports.
  */
 import { addDays, formatDateLong, istNow } from "@dsp/shared";
-import { ArrowRight, ArrowUUpLeft, Barcode, CashRegister, ClipboardText, DownloadSimple, FileArrowUp, Package, Pill, Plus, Printer, Receipt, ShoppingCart, Tag, Trash, Truck, WhatsappLogo } from "@phosphor-icons/react";
+import { ArrowRight, ArrowUUpLeft, Barcode, CashRegister, CheckCircle, ClipboardText, DownloadSimple, FileArrowUp, Package, Pill, Plus, Printer, QrCode, Receipt, ShoppingCart, Tag, Trash, Truck, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BillMaker, rupee } from "../components/PharmacyBill";
+import { kindTag, QrSvg } from "../components/QrLabel";
 import { FORMS, ItemSearch, ItemSheet, lookupScan, packWord, ScanLink, ScanTools, UNIT_FOR, type PhItem, type ScanBatch, type ScanResult } from "../components/ScanLink";
 import { Empty, Field, Hi, PageHead, Sheet, Skeleton, Toggle, useAsync, useDialog, useToast } from "../components/ui";
 import { del, get, patch, post, put } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
 import { looksLikeCode, playBeep, useBarcodeScanner } from "../lib/scanner";
+import { saveLabelSelection } from "./Labels";
 
 const TABS = [
   ["counter", "Counter"],
@@ -74,15 +76,16 @@ function Counter() {
   const onCounterCode = (raw: string) => (intoBill.current ? intoBill.current(raw) : startWithScan(raw));
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-      <section>
-        <div className="mb-3 flex items-center justify-between">
+      <section className="min-w-0">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="display text-2xl">From the doctors</h2>
           <button type="button" className="btn btn-primary" onClick={() => (setFirstScan(undefined), setWalkIn(true))}>
             <Plus size={18} /> Counter bill<Hi>काउंटर बिल</Hi>
           </button>
         </div>
         <div className="mb-4">
-          <ScanTools onCode={onCounterCode} hint="scan a medicine to start a counter bill" />
+          {/* One camera read opens the bill; the bill then has its own camera (opened at once on a phone). */}
+          <ScanTools onCode={onCounterCode} hint="scan a medicine to start a counter bill" once />
         </div>
         {!tasks.data ? (
           <Skeleton className="h-40" />
@@ -242,6 +245,8 @@ function Stock() {
   // batchId: the batch a scanned code names, highlighted in the detail.
   const [detail, setDetail] = useState<{ id: string; batchId?: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  // Bulk QR print: all medicines, or only the ones just imported.
+  const [bulk, setBulk] = useState<{ only?: string[] } | null>(null);
   const [link, setLink] = useState<string | null>(null);
   const [countOpen, setCountOpen] = useState(false);
   const [lastScan, setLastScan] = useState<string | null>(null);
@@ -262,7 +267,7 @@ function Stock() {
       toast(e instanceof Error ? e.message : String(e), "error");
     }
   };
-  useBarcodeScanner(onScan, { enabled: !edit && !detail && !importOpen && !link && !countOpen });
+  useBarcodeScanner(onScan, { enabled: !edit && !detail && !importOpen && !link && !countOpen && !bulk });
   return (
     <div>
       <div className="mb-3">
@@ -285,7 +290,10 @@ function Stock() {
           <ClipboardText size={16} /> Count stock
         </button>
         <button type="button" className="btn btn-ghost" onClick={() => setImportOpen(true)}>
-          <FileArrowUp size={16} /> Import from Excel (CSV)
+          <FileArrowUp size={16} /> Import from Excel
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={() => setBulk({})}>
+          <QrCode size={16} /> Print QR labels
         </button>
       </div>
       {!items.data ? (
@@ -342,20 +350,21 @@ function Stock() {
       )}
       {edit && <ItemSheet item={edit === "new" ? null : edit} onClose={() => setEdit(null)} onSaved={() => (setEdit(null), items.reload())} />}
       {detail && <ItemDetail id={detail.id} highlight={detail.batchId} onClose={() => (setDetail(null), items.reload())} />}
-      {importOpen && <ImportSheet onClose={() => (setImportOpen(false), items.reload())} />}
+      {importOpen && <ImportSheet onClose={() => (setImportOpen(false), items.reload())} onPrint={(ids) => (setImportOpen(false), items.reload(), setBulk({ only: ids }))} />}
+      {bulk && <BulkPrintSheet only={bulk.only} onClose={() => setBulk(null)} />}
       {link && <ScanLink raw={link} onClose={() => setLink(null)} onLinked={(item) => (setLink(null), setDetail({ id: item.id }), items.reload())} />}
       {countOpen && <StockCountSheet onClose={() => (setCountOpen(false), items.reload())} />}
     </div>
   );
 }
 
-type ItemCode = { code: string; pack_units: number; source: "mfr" | "own"; batch_id: string | null; batch: string | null; expiry: string | null; created_at: string; created_name: string | null };
+type ItemCode = { code: string; pack_units: number; source: "mfr" | "own"; pack_kind: "strip" | "box" | null; batch_id: string | null; batch: string | null; expiry: string | null; created_at: string; created_name: string | null };
 
 function ItemDetail({ id, highlight, onClose }: { id: string; highlight?: string; onClose: () => void }) {
   const toast = useToast();
   // Stock goes up only through a supplier bill; the admin can add opening stock or a counting surplus.
   const admin = useAuth().user?.role === "admin";
-  const codes = useAsync(() => get<{ barcodes: ItemCode[] }>(`/pharmacy/items/${id}/barcodes`), [id]);
+  const codes = useAsync(() => get<{ barcodes: ItemCode[]; own: { strip: string; box: string } | null }>(`/pharmacy/items/${id}/barcodes`), [id]);
   const [newCode, setNewCode] = useState("");
   const [mark, setMark] = useState(highlight);
   const markRef = useRef<HTMLLIElement>(null);
@@ -424,6 +433,27 @@ function ItemDetail({ id, highlight, onClose }: { id: string; highlight?: string
               {d.data.batches.length === 0 && <li className="px-4 py-3 text-sm text-faint">Out of stock</li>}
             </ul>
           </div>
+          {codes.data?.own && (
+            <div>
+              <p className="label">QR labels (no batch)</p>
+              <div className="grid grid-cols-2 gap-3">
+                {(["strip", "box"] as const).map((kind) => (
+                  <div key={kind} className="flex items-center gap-3 rounded-2xl bg-card p-3 ring-1 ring-rule">
+                    <QrSvg value={codes.data!.own![kind]} moduleMm={0.9} className="shrink-0" />
+                    <div className="min-w-0">
+                      <p className="chip bg-ink text-paper">{kindTag({ kind, boxStrips: d.data!.item.boxStrips, form: d.data!.item.form, packSize: d.data!.item.packSize, unit: d.data!.item.unit })}</p>
+                      <p className="num mt-1 font-mono text-sm">{codes.data!.own![kind]}</p>
+                      <p className="text-xs text-muted">{kind === "strip" ? `1 ${packWord(d.data!.item.form)} per scan` : `${d.data!.item.boxStrips} ${packWord(d.data!.item.form)}s per scan`}</p>
+                      <a href={`/pharmacy/labels?items=${encodeURIComponent(id)}&kind=${kind}`} target="_blank" rel="noopener" className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-ink-2 hover:text-ember">
+                        <Printer size={14} /> Print
+                      </a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-faint">For labels with Exp and batch, use “Print labels” on a batch above.</p>
+            </div>
+          )}
           <div>
             <p className="label">Barcodes</p>
             <ul className="divide-y divide-rule rounded-2xl ring-1 ring-rule">
@@ -432,9 +462,11 @@ function ItemDetail({ id, highlight, onClose }: { id: string; highlight?: string
                   <span className="flex items-center gap-2">
                     <Barcode size={16} className="text-muted" />
                     <span className="font-mono">{c.code}</span>
-                    <span className={`chip ${c.source === "own" ? "bg-sky-soft text-sky" : "bg-paper-2 text-muted"}`}>{c.source === "own" ? `our sticker · ${c.batch ?? "batch"}` : "company"}</span>
+                    <span className={`chip ${c.source === "own" ? "bg-sky-soft text-sky" : "bg-paper-2 text-muted"}`}>{c.source === "own" ? `our ${c.pack_kind === "box" ? "box" : "strip"} label · ${c.batch ?? "no batch"}` : "company"}</span>
                   </span>
-                  <span className="text-xs text-muted">{c.pack_units ? `${c.pack_units} ${d.data!.item.unit} per scan` : `1 ${packWord(d.data!.item.form)} per scan`}</span>
+                  <span className="text-xs text-muted">
+                    {c.pack_units ? `${c.pack_units} ${d.data!.item.unit} per scan` : c.source === "own" && c.pack_kind === "box" ? `1 box (${d.data!.item.boxStrips} ${packWord(d.data!.item.form)}s) per scan` : `1 ${packWord(d.data!.item.form)} per scan`}
+                  </span>
                   {(c.source === "mfr" || admin) && (
                     <button
                       type="button"
@@ -867,25 +899,27 @@ function StockCountSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** CSV with a header row. Column names are matched loosely (Marg/Excel exports differ). */
+/** Column names, matched loosely (Marg / Excel / other billing exports differ). Only the name is needed. */
 const COLS: Record<string, string[]> = {
-  name: ["name", "item", "item name", "product", "medicine", "brand"],
-  generic: ["generic", "salt", "composition", "content"],
+  name: ["name", "item", "item name", "product", "product name", "medicine", "medicine name", "brand", "brand name", "item description", "description", "particulars"],
+  generic: ["generic", "salt", "composition", "content", "generic name"],
   strength: ["strength"],
-  form: ["form", "type"],
-  packSize: ["pack", "pack size", "packing", "units per pack", "conversion"],
-  hsn: ["hsn", "hsn code"],
-  gstRate: ["gst", "gst%", "gst rate", "tax", "tax%"],
-  mrp: ["mrp", "mrp per pack"],
-  manufacturer: ["company", "manufacturer", "mfr", "mfg"],
+  form: ["form", "type", "dosage form"],
+  packSize: ["pack", "pack size", "packing", "units per pack", "conversion", "unit per strip", "units per strip"],
+  boxStrips: ["box", "strips per box", "box qty", "box strips", "per box", "strips/box", "packs per box", "box packing"],
+  hsn: ["hsn", "hsn code", "hsn/sac"],
+  gstRate: ["gst", "gst%", "gst %", "gst rate", "tax", "tax%", "tax %"],
+  mrp: ["mrp", "mrp per pack", "mrp/pack"],
+  manufacturer: ["company", "manufacturer", "mfr", "mfg", "company name", "mfg by"],
   schedule: ["schedule", "sch"],
   reorderLevel: ["reorder", "reorder level", "min", "min qty"],
-  batch: ["batch", "batch no", "batch no."],
+  batch: ["batch", "batch no", "batch number"],
   expiry: ["expiry", "exp", "exp date", "expiry date"],
-  qty: ["qty", "quantity", "stock", "closing", "closing stock"],
+  qty: ["qty", "quantity", "stock", "closing", "closing stock", "stock qty"],
   costPack: ["rate", "purchase rate", "cost", "ptr"],
-  barcode: ["barcode", "bar code", "barcode no", "barcode no.", "ean", "ean code", "gtin"],
+  barcode: ["barcode", "bar code", "barcode no", "ean", "ean code", "gtin"],
 };
+const normHead = (h: string) => h.toLowerCase().replace(/[.:*_]/g, " ").replace(/\s+/g, " ").trim();
 
 function parseCsv(text: string) {
   const rows: string[][] = [];
@@ -913,6 +947,20 @@ function parseCsv(text: string) {
   return rows;
 }
 
+/** An .xlsx sheet as text cells (the reader is loaded only when a file is chosen). Dates become YYYY-MM. */
+async function readXlsx(file: File): Promise<string[][]> {
+  const { readSheet } = await import("read-excel-file/universal-single-thread");
+  const data = await readSheet(await file.arrayBuffer());
+  return data.map((row) =>
+    row.map((v) => {
+      if (v == null) return "";
+      if (v instanceof Date) return `${v.getUTCFullYear()}-${String(v.getUTCMonth() + 1).padStart(2, "0")}`;
+      if (typeof v === "number") return Number.isInteger(v) ? v.toFixed(0) : String(v);
+      return String(v);
+    }),
+  );
+}
+
 function toExpiry(v: string) {
   const s = v.trim();
   let m = /^(\d{1,2})[/-](\d{2,4})$/.exec(s);
@@ -924,111 +972,336 @@ function toExpiry(v: string) {
   return undefined;
 }
 
-function ImportSheet({ onClose }: { onClose: () => void }) {
-  const toast = useToast();
-  const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState("");
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const onFile = async (file: File) => {
-    const table = parseCsv(await file.text());
-    const head = (table[0] ?? []).map((h) => h.trim().toLowerCase());
-    const idx = Object.fromEntries(Object.entries(COLS).map(([k, names]) => [k, head.findIndex((h) => names.includes(h))]));
-    if (idx.name! < 0) return toast("Could not find a Name / Item column in the first row", "error");
-    const num = (v?: string) => (v && v.trim() !== "" && !Number.isNaN(Number(v.replace(/[,₹\s%]/g, ""))) ? Number(v.replace(/[,₹\s%]/g, "")) : undefined);
-    const out = table.slice(1).map((r) => {
-      const g = (k: string) => (idx[k]! >= 0 ? r[idx[k]!]?.trim() : undefined);
+/** Rows of a stock list → import rows. The header row is found in the first 15 rows (exports start with title lines). */
+function rowsFromTable(table: string[][]) {
+  let headAt = -1;
+  let idx: Record<string, number> = {};
+  for (let r = 0; r < Math.min(15, table.length) && headAt < 0; r++) {
+    const head = (table[r] ?? []).map((h) => normHead(String(h)));
+    const found = Object.fromEntries(Object.entries(COLS).map(([k, names]) => [k, head.findIndex((h) => names.includes(h))]));
+    if (found.name! >= 0) (headAt = r), (idx = found);
+  }
+  if (headAt < 0) return null;
+  const num = (v?: string) => (v && v.trim() !== "" && !Number.isNaN(Number(v.replace(/[,₹\s%]/g, ""))) ? Number(v.replace(/[,₹\s%]/g, "")) : undefined);
+  return table
+    .slice(headAt + 1)
+    .map((r) => {
+      const g = (k: string) => (idx[k]! >= 0 ? String(r[idx[k]!] ?? "").trim() : undefined);
       const form = (g("form") ?? "").toLowerCase();
       const gst = num(g("gstRate"));
-      const f = FORMS.find((x) => form.startsWith(x.slice(0, 3))) ?? (/(cap)/.test(form) ? "capsule" : /syr|syp/.test(form) ? "syrup" : "tablet");
+      const nameText = g("name") ?? "";
+      // Form from the column, else from the name ("… Tab", "… Syp").
+      const hint = form || nameText.toLowerCase();
+      const f =
+        FORMS.find((x) => form.startsWith(x.slice(0, 3))) ??
+        (/\bcap/.test(hint) ? "capsule" : /\b(syr|syp|syrup)\b/.test(hint) ? "syrup" : /\b(susp)\b/.test(hint) ? "suspension" : /\binj/.test(hint) ? "injection" : /\b(drop|drops)\b/.test(hint) ? "drops" : /\b(gel)\b/.test(hint) ? "gel" : /\b(oint)\b/.test(hint) ? "ointment" : /\bcream\b/.test(hint) ? "cream" : "tablet");
+      // "10", "10's", "1x10", "1*15" → the last number; "100 ml" bottles are one unit each.
+      const packText = g("packSize") ?? "";
+      const packNum = /(\d+)\D*$/.exec(packText)?.[1];
+      const pack = /\d\s*(ml|gm|g|mg|kg|l)\b/i.test(packText) ? 1 : packNum ? Number(packNum) : f === "tablet" || f === "capsule" ? 10 : 1;
+      const boxNum = num(/(\d+)/.exec(g("boxStrips") ?? "")?.[1]);
       return {
         unit: UNIT_FOR[f] ?? "tab",
-        name: g("name") ?? "",
-        generic: g("generic") ?? "",
-        strength: g("strength") ?? "",
+        name: nameText.slice(0, 120),
+        generic: (g("generic") ?? "").slice(0, 160),
+        strength: (g("strength") ?? "").slice(0, 40),
         form: f,
-        packSize: Math.max(1, Math.round(num(g("packSize")?.replace(/\D+$/, "")) ?? 10)),
-        hsn: (g("hsn") ?? "3004").replace(/\D/g, "") || "3004",
+        packSize: Math.min(1000, Math.max(1, Math.round(pack))),
+        boxStrips: boxNum && boxNum >= 1 ? Math.min(1000, Math.round(boxNum)) : undefined,
+        hsn: /^\d{4,8}$/.test((g("hsn") ?? "").replace(/\D/g, "")) ? (g("hsn") ?? "").replace(/\D/g, "") : "3004",
         gstRate: [0, 5, 12, 18, 28].includes(gst ?? -1) ? gst : 12,
         mrp: num(g("mrp")) ?? null,
-        manufacturer: g("manufacturer") ?? "",
+        manufacturer: (g("manufacturer") ?? "").slice(0, 80),
         schedule: ["H", "H1", "X", "G"].includes((g("schedule") ?? "").toUpperCase()) ? (g("schedule") ?? "").toUpperCase() : "",
-        reorderLevel: Math.round(num(g("reorderLevel")) ?? 0),
+        reorderLevel: Math.max(0, Math.round(num(g("reorderLevel")) ?? 0)),
         batch: g("batch") || undefined,
         expiry: g("expiry") ? toExpiry(g("expiry")!) : undefined,
-        qty: num(g("qty")) != null ? Math.round(num(g("qty"))!) : undefined,
+        qty: num(g("qty")) != null ? Math.max(0, Math.round(num(g("qty"))!)) : undefined,
         costPack: num(g("costPack")),
-        // Excel shows long numbers as 8.90103E+12: only take a code that is still whole.
+        // Excel shows long numbers as 8.90103E+12 in a CSV: only take a code that is still whole.
         barcode: g("barcode") && !/e\+/i.test(g("barcode")!) ? g("barcode") : undefined,
       };
-    }).filter((r) => r.name.length >= 2);
-    setRows(out);
+    })
+    .filter((r) => r.name.length >= 2 && !/^(total|grand total)\b/i.test(r.name));
+}
+
+const TEMPLATE = [
+  ["Name", "Strength", "Form", "Pack", "Strips per box", "MRP", "GST", "HSN", "Company", "Salt", "Batch", "Expiry", "Qty", "Rate", "Barcode"],
+  ["Doxinate Plus Tab", "", "tablet", "10", "10", "34.88", "12", "3004", "Maneesh Pharma", "Doxylamine + Pyridoxine + Folic acid", "", "", "", "", ""],
+  ["Grilinctus Syrup", "100 ml", "syrup", "1", "6", "118.50", "12", "3004", "Franco-Indian", "Dextromethorphan + Chlorpheniramine", "GS0912", "06/28", "12", "70", ""],
+];
+function downloadTemplate() {
+  const csv = TEMPLATE.map((r) => r.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(",")).join("\r\n");
+  // BOM so Excel opens it as UTF-8.
+  const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: "daksh-medicines-template.csv" });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+type ImportRow = NonNullable<ReturnType<typeof rowsFromTable>>[number];
+type ImportResult = { created: number; updated: number; stocked: number; linked: number; itemIds: string[]; warnings: string[] };
+
+function ImportSheet({ onClose, onPrint }: { onClose: () => void; onPrint: (itemIds: string[]) => void }) {
+  const toast = useToast();
+  const [rows, setRows] = useState<ImportRow[] | null>(null);
+  const [fileName, setFileName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const onFile = async (file: File) => {
+    setResult(null);
+    setRows(null);
+    const ext = file.name.toLowerCase().split(".").pop();
+    if (ext === "xls") return toast("This is an old Excel file (.xls). In Excel use File → Save as → Excel Workbook (.xlsx) or CSV, then choose that file.", "error");
+    if (ext !== "xlsx" && ext !== "csv" && ext !== "txt") return toast("Choose an Excel (.xlsx) or CSV file", "error");
+    setReading(true);
+    try {
+      const table = ext === "xlsx" ? await readXlsx(file) : parseCsv((await file.text()).replace(/^\ufeff/, ""));
+      const out = rowsFromTable(table);
+      if (!out) return toast("Could not find a Name / Item / Product column in the first 15 rows", "error");
+      if (!out.length) return toast("No medicine names found under the header row", "error");
+      setFileName(file.name);
+      setRows(out);
+    } catch (e) {
+      toast(`Could not read this file: ${e instanceof Error ? e.message : String(e)}`, "error");
+    } finally {
+      setReading(false);
+    }
   };
+  async function run() {
+    if (!rows) return;
+    setBusy(true);
+    const sum: ImportResult = { created: 0, updated: 0, stocked: 0, linked: 0, itemIds: [], warnings: [] };
+    try {
+      for (let i = 0; i < rows.length; i += 200) {
+        setProgress(`${i} / ${rows.length}`);
+        const r = await post<{ created: number; updated: number; stocked: number; linked?: number; warnings?: string[]; itemIds: string[] }>("/pharmacy/import", { rows: rows.slice(i, i + 200) });
+        sum.created += r.created;
+        sum.stocked += r.stocked;
+        sum.linked += r.linked ?? 0;
+        sum.warnings.push(...(r.warnings ?? []));
+        for (const id of r.itemIds ?? []) if (!sum.itemIds.includes(id)) sum.itemIds.push(id);
+      }
+      sum.updated = sum.itemIds.length - sum.created;
+      setResult(sum);
+      setRows(null);
+    } catch (e) {
+      // Earlier chunks are saved; importing the same file again only fills in what is missing.
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+      setProgress("");
+    }
+  }
+  if (result)
+    return (
+      <Sheet open onClose={onClose} title="Import done">
+        <div className="space-y-4 text-sm">
+          <div className="rounded-3xl bg-sage-soft p-5 text-center">
+            <CheckCircle size={40} weight="fill" className="mx-auto text-sage" />
+            <p className="display mt-2 text-3xl">
+              <span className="num">{result.itemIds.length}</span> medicines imported
+            </p>
+            <p className="mt-1 text-base font-semibold text-sage">QR codes ready · क्यूआर कोड तैयार</p>
+            <p className="mt-2 text-muted">
+              {result.created} new{result.updated ? `, ${result.updated} already in the list` : ""}
+              {result.stocked ? ` · ${result.stocked} batches of opening stock` : ""}
+              {result.linked ? ` · ${result.linked} company barcodes linked` : ""}
+            </p>
+          </div>
+          <button type="button" className="btn btn-ember h-14 w-full text-base" onClick={() => onPrint(result.itemIds)} disabled={!result.itemIds.length}>
+            <QrCode size={22} /> Print QR labels<Hi>लेबल प्रिंट करें</Hi>
+          </button>
+          <p className="text-center text-xs text-muted">Each medicine has a STRIP label and a BOX label. Next you choose how many of each.</p>
+          {result.warnings.length > 0 && (
+            <div className="rounded-2xl bg-amber-soft p-3 text-amber">
+              <p className="font-semibold">These barcodes were not linked:</p>
+              <ul className="mt-1 max-h-40 list-disc overflow-auto pl-5 text-xs">
+                {result.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <button type="button" className="btn btn-ghost w-full" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </Sheet>
+    );
   return (
     <Sheet open onClose={onClose} title="Import medicines from Excel" wide>
       <div className="space-y-4 text-sm">
-        <p className="text-muted">
-          In Excel (or your billing software) export the stock list as <b>CSV</b>. First row must have column names. Recognised columns: Name, Salt/Generic, Strength, Form, Pack, HSN, GST, MRP (per pack), Company, Schedule, Reorder, Batch, Expiry (MM/YY), Qty (units), Rate (purchase per pack), Barcode (EAN). Rows with batch, expiry and qty become opening stock; a barcode is linked to its medicine.
-        </p>
-        <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-        {warnings.length > 0 && (
-          <div className="rounded-2xl bg-amber-soft p-3 text-amber">
-            <p className="font-semibold">Imported. These barcodes were not linked:</p>
-            <ul className="mt-1 max-h-40 list-disc overflow-auto pl-5 text-xs">
-              {warnings.map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <ol className="list-decimal space-y-1 pl-5 text-ink-2">
+          <li>
+            Choose your stock list: an Excel file (<b>.xlsx</b>) or <b>CSV</b>. Only the medicine <b>Name</b> is needed.
+          </li>
+          <li>Check the first rows, then Import.</li>
+          <li>QR codes are made at once: print the STRIP and BOX labels and stick them on.</li>
+        </ol>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="btn btn-primary cursor-pointer">
+            <FileArrowUp size={18} /> {reading ? "Reading…" : "Choose file"}
+            <input type="file" className="sr-only" accept=".xlsx,.csv,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => (e.target.files?.[0] && onFile(e.target.files[0]), (e.target.value = ""))} />
+          </label>
+          <button type="button" className="btn btn-ghost" onClick={downloadTemplate}>
+            <DownloadSimple size={16} /> Download template
+          </button>
+          {fileName && <span className="text-xs text-muted">{fileName}</span>}
+        </div>
+        <details className="text-xs text-muted">
+          <summary className="cursor-pointer font-semibold">Columns it understands</summary>
+          <p className="mt-1">
+            Name (or Item / Product), and if you have them: Strength, Form, Pack (units per strip), Strips per box (or Box / Box qty), MRP (per strip), GST, HSN, Company, Salt, Schedule, Reorder, Batch, Expiry (MM/YY), Qty (units), Rate (purchase per strip), Barcode. The header row can be anywhere in the first 15 rows. Rows with batch, expiry and qty become opening stock (admin only).
+          </p>
+        </details>
         {rows && (
           <>
             <p>
-              <b>{rows.length}</b> medicines found, {rows.filter((r) => r.batch && r.expiry && r.qty).length} with stock. First rows:
+              <b className="num">{rows.length}</b> medicines found, {rows.filter((r) => r.batch && r.expiry && r.qty).length} with stock. First rows:
             </p>
             <ul className="max-h-48 overflow-auto rounded-xl bg-paper-2 p-3 text-xs">
               {rows.slice(0, 8).map((r, i) => (
                 <li key={i} className="num">
-                  {String(r.name)} {String(r.strength)} · pack {String(r.packSize)} · MRP {String(r.mrp ?? "—")} · GST {String(r.gstRate)}% {r.batch ? `· ${String(r.batch)} ${String(r.expiry)} × ${String(r.qty)}` : ""}
+                  <b>{r.name}</b> {r.strength} · {r.form} · pack {r.packSize}
+                  {r.boxStrips ? ` · box of ${r.boxStrips}` : ""} · MRP {r.mrp ?? "—"} · GST {r.gstRate}% {r.batch ? `· ${r.batch} ${r.expiry ?? ""} × ${r.qty ?? ""}` : ""}
                 </li>
               ))}
             </ul>
-            <button
-              type="button"
-              className="btn btn-primary w-full"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                let created = 0;
-                let stocked = 0;
-                let linked = 0;
-                const warn: string[] = [];
-                try {
-                  for (let i = 0; i < rows.length; i += 200) {
-                    setProgress(`${i} / ${rows.length}`);
-                    const r = await post<{ created: number; stocked: number; linked?: number; warnings?: string[] }>("/pharmacy/import", { rows: rows.slice(i, i + 200) });
-                    created += r.created;
-                    stocked += r.stocked;
-                    linked += r.linked ?? 0;
-                    warn.push(...(r.warnings ?? []));
-                  }
-                  toast(`${created} medicines added, ${stocked} batches of opening stock${linked ? `, ${linked} barcodes linked` : ""}`);
-                  // Barcodes that could not be linked stay on screen to check.
-                  if (warn.length) (setWarnings(warn), setRows(null));
-                  else onClose();
-                } catch (e) {
-                  toast(e instanceof Error ? e.message : String(e), "error");
-                } finally {
-                  setBusy(false);
-                  setProgress("");
-                }
-              }}
-            >
+            <button type="button" className="btn btn-ember h-12 w-full" disabled={busy} onClick={run}>
               {busy ? `Importing ${progress}…` : `Import ${rows.length} medicines`}
             </button>
           </>
         )}
       </div>
+    </Sheet>
+  );
+}
+
+// ─── Bulk QR print ────────────────────────────────────────────────────────
+
+const istDay = (iso?: string) => (iso ? new Date(Date.parse(iso) + 5.5 * 3600_000).toISOString().slice(0, 10) : "");
+/** Suggested copies: strips in stock (whole strips) and full boxes in that; nothing in stock → 1 + 1. */
+const defaultCopies = (i: PhItem) => {
+  const strips = i.stock > 0 ? Math.min(200, Math.ceil(i.stock / Math.max(1, i.packSize))) : 1;
+  return { strips, boxes: i.stock > 0 ? Math.min(200, Math.floor(strips / Math.max(1, i.boxStrips || 10))) : 1 };
+};
+
+/** Stock → "Print QR labels": pick medicines and copies, then open the labels page with exactly those. */
+function BulkPrintSheet({ only, onClose }: { only?: string[]; onClose: () => void }) {
+  const toast = useToast();
+  const list = useAsync(() => get<{ items: PhItem[] }>("/pharmacy/items?q="), []);
+  const [q, setQ] = useState("");
+  const [filter, setFilter] = useState<"all" | "stock" | "today" | "nocode">("all");
+  const [mode, setMode] = useState<"batch" | "item">("batch");
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(only ?? []));
+  const [copies, setCopies] = useState<Record<string, { strips: number; boxes: number }>>({});
+  const today = istNow().date;
+  const all = useMemo(() => {
+    const items = (list.data?.items ?? []).filter((i) => i.active);
+    if (!only) return items;
+    const order = new Map(only.map((id, n) => [id, n]));
+    return items.filter((i) => order.has(i.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  }, [list.data, only]);
+  const shown = all.filter((i) => {
+    if (q.trim() && !`${i.name} ${i.strength} ${i.generic}`.toLowerCase().includes(q.trim().toLowerCase())) return false;
+    if (filter === "stock") return i.stock > 0;
+    if (filter === "today") return istDay(i.createdAt) === today;
+    if (filter === "nocode") return !i.hasCompanyCode;
+    return true;
+  });
+  const cp = (i: PhItem) => copies[i.id] ?? defaultCopies(i);
+  const setCp = (i: PhItem, k: "strips" | "boxes", v: string) => setCopies((c) => ({ ...c, [i.id]: { ...cp(i), [k]: Math.max(0, Math.min(200, Math.floor(Number(v.replace(/\D/g, "")) || 0))) } }));
+  const toggle = (id: string) => setPicked((p) => (p.has(id) ? (p.delete(id), new Set(p)) : new Set(p.add(id))));
+  const chosen = all.filter((i) => picked.has(i.id));
+  const totals = chosen.reduce((s, i) => ({ strips: s.strips + cp(i).strips, boxes: s.boxes + cp(i).boxes }), { strips: 0, boxes: 0 });
+  const open = () => {
+    if (chosen.length > 500) return toast("At most 500 medicines at a time", "error");
+    const key = saveLabelSelection({ mode, items: chosen.map((i) => ({ itemId: i.id, ...cp(i) })) });
+    window.open(`/pharmacy/labels?sel=${key}`, "_blank", "noopener");
+  };
+  return (
+    <Sheet open onClose={onClose} title={only ? "Print QR labels · imported medicines" : "Print QR labels"} wide>
+      {!list.data ? (
+        <Skeleton className="h-64" />
+      ) : (
+        <div className="space-y-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <input className="input max-w-xs" placeholder="Search medicine" value={q} onChange={(e) => setQ(e.target.value)} />
+            {(
+              [
+                ["all", "All"],
+                ["stock", "In stock"],
+                ["today", "Added today"],
+                ["nocode", "No company barcode"],
+              ] as const
+            ).map(([k, t]) => (
+              <button key={k} type="button" aria-pressed={filter === k} className={`chip !px-3 !py-1.5 ${filter === k ? "bg-ink text-paper" : "bg-paper-2 text-ink-2"}`} onClick={() => setFilter(k)}>
+                {t}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked((p) => new Set([...p, ...shown.map((i) => i.id)]))}>
+              Select all{shown.length !== all.length ? ` (${shown.length})` : ""}
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked((p) => new Set([...p].filter((id) => !shown.some((i) => i.id === id))))}>
+              None
+            </button>
+            <span className="text-muted">{chosen.length} chosen</span>
+          </div>
+          <ul className="max-h-[46dvh] divide-y divide-rule overflow-auto rounded-2xl ring-1 ring-rule">
+            {shown.map((i) => {
+              const c = cp(i);
+              return (
+                <li key={i.id} className={`flex flex-wrap items-center gap-3 px-3 py-2 ${picked.has(i.id) ? "bg-sage-soft/50" : ""}`}>
+                  <label className="flex min-w-0 flex-1 items-center gap-3">
+                    <input type="checkbox" className="size-5 shrink-0 accent-ember" checked={picked.has(i.id)} onChange={() => toggle(i.id)} />
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold">
+                        {i.name} <span className="font-normal text-muted">{i.strength}</span>
+                      </span>
+                      <span className="num block text-xs text-muted">
+                        {i.stock > 0 ? `${i.stock} ${i.unit} in stock` : "no stock"} · {i.packSize}/{packWord(i.form)} · box of {i.boxStrips}
+                        {i.hasCompanyCode ? " · company barcode" : ""}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-muted">
+                    Strip
+                    <input className="input num !min-h-9 !w-16 text-right" inputMode="numeric" value={c.strips} onChange={(e) => (setCp(i, "strips", e.target.value), picked.has(i.id) || toggle(i.id))} aria-label={`Strip labels of ${i.name}`} />
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-muted">
+                    Box
+                    <input className="input num !min-h-9 !w-16 text-right" inputMode="numeric" value={c.boxes} onChange={(e) => (setCp(i, "boxes", e.target.value), picked.has(i.id) || toggle(i.id))} aria-label={`Box labels of ${i.name}`} />
+                  </label>
+                </li>
+              );
+            })}
+            {shown.length === 0 && <li className="px-3 py-4 text-center text-faint">No medicines here</li>}
+          </ul>
+          <fieldset className="space-y-1.5">
+            <legend className="label">Labels</legend>
+            <label className="flex items-start gap-2">
+              <input type="radio" className="mt-1" checked={mode === "batch"} onChange={() => setMode("batch")} />
+              <span>
+                <b>One label per batch</b> (with Exp and batch). The copies are shared over the batches in stock, first expiry first; medicines without stock get a label without batch.
+              </span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input type="radio" className="mt-1" checked={mode === "item"} onChange={() => setMode("item")} />
+              <span>
+                <b>Medicine only</b> (no batch, no Exp). The bill picks the batch that expires first.
+              </span>
+            </label>
+          </fieldset>
+          <button type="button" className="btn btn-ember h-12 w-full" disabled={!chosen.length || totals.strips + totals.boxes === 0} onClick={open}>
+            <Printer size={18} /> Open {totals.strips} strip + {totals.boxes} box labels
+          </button>
+        </div>
+      )}
     </Sheet>
   );
 }

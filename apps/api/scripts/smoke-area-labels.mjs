@@ -54,8 +54,9 @@ check("labels: suggested copies = packs bought incl. free (3+1)", lt?.suggestedC
 check("labels: MRP per pack and per unit", lt?.mrpPack === 85 && lt?.mrpUnit === 8.5 && ls?.mrpPack === 110 && lt?.packSize === 10 && lt?.strength === "75 mg", lt);
 const again = await ph.call("GET", `/barcodes/labels?purchase=${purchaseId}`);
 check("labels: opening again gives the same codes", JSON.stringify(again.data.labels?.map((l) => l.code)) === JSON.stringify(L.map((l) => l.code)), again.data);
-const rows = await sql(`SELECT code, batch_id, item_id, source, pack_units FROM pharmacy_barcodes WHERE source = 'own' AND batch_id IN ('${lt?.batchId}', '${ls?.batchId}')`);
-check("labels: stored once per batch as own codes", rows.length === 2 && rows.every((x) => x.pack_units === 0) && rows.find((x) => x.batch_id === lt?.batchId)?.code === lt?.code, rows);
+// Since 0021 each batch has a strip code (`code`) and a box code.
+const rows = await sql(`SELECT code, batch_id, item_id, source, pack_units, pack_kind FROM pharmacy_barcodes WHERE source = 'own' AND batch_id IN ('${lt?.batchId}', '${ls?.batchId}')`);
+check("labels: stored once per batch and kind as own codes", rows.length === 4 && rows.every((x) => x.pack_units === 0) && rows.find((x) => x.batch_id === lt?.batchId && x.pack_kind === "strip")?.code === lt?.code && rows.find((x) => x.batch_id === lt?.batchId && x.pack_kind === "box")?.code === lt?.boxCode, rows);
 
 // Batches param, a new batch, company barcode listed, parallel opens make one code.
 r = await admin.call("POST", `/pharmacy/items/${syr}/stock`, { batch: "LS-2", expiry: nextYear, qty: 7, mrpPack: 110 });
@@ -66,8 +67,8 @@ const [p1, p2] = await Promise.all([ph.call("GET", `/barcodes/labels?batches=${l
 const b1 = p1.data.labels ?? [];
 check("labels: batches param keeps the order asked", p1.status === 200 && b1.length === 2 && b1[0].batchId === ls2 && b1[1].code === lt.code, p1.data);
 check("labels: two staff opening at once get one code for the batch", p2.data.labels?.[0]?.code === b1[0]?.code && Number(b1[0].code.slice(2)) > nums[1], { a: b1[0]?.code, b: p2.data.labels?.[0]?.code });
-const own2 = await sql(`SELECT COUNT(*) AS n FROM pharmacy_barcodes WHERE source = 'own' AND batch_id = '${ls2}'`);
-check("labels: still one own code row for that batch", own2[0].n === 1, own2);
+const own2 = await sql(`SELECT COUNT(*) AS n, COUNT(DISTINCT pack_kind) AS kinds FROM pharmacy_barcodes WHERE source = 'own' AND batch_id = '${ls2}'`);
+check("labels: still one strip and one box code row for that batch", own2[0].n === 2 && own2[0].kinds === 2, own2);
 check("labels: stock batch copies = packs in stock (7 bottles)", b1[0]?.suggestedCopies === 7, b1[0]);
 check("labels: company barcode of the item is listed", b1[0]?.mfrCodes?.some((m) => m.code === "08901234567890"), b1[0]);
 r = await ph.call("GET", "/barcodes/labels?batches=nope");
