@@ -2,7 +2,7 @@
 import "../styles/global.css";
 import Logo from "../components/Logo.astro";
 import Icon from "../components/Icon.astro";
-import { CLINIC, CONDITIONS, DOCTOR, SERVICES, prettyPhone, t, tel, type Lang } from "../data/content";
+import { CLINIC, CONDITIONS, DOCTOR, PRASHANT, SERVICES, prettyPhone, t, tel, type Lang } from "../data/content";
 import { UI, href } from "../data/ui";
 
 interface Props {
@@ -48,12 +48,16 @@ const jsonLd = {
     { "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"], opens: "16:00", closes: "18:00" },
   ],
   aggregateRating: { "@type": "AggregateRating", ratingValue: CLINIC.rating, reviewCount: CLINIC.reviews },
-  employee: { "@type": "Physician", name: DOCTOR.name.en, description: `${DOCTOR.degrees}, ${DOCTOR.role.en}` },
+  employee: [
+    { "@type": "Physician", name: DOCTOR.name.en, description: `${DOCTOR.degrees}, ${DOCTOR.role.en}` },
+    { "@type": "Person", name: PRASHANT.name.en, jobTitle: PRASHANT.role.en, description: PRASHANT.degrees },
+  ],
 };
 const nav = [
   { label: ui.nav.services, to: href(lang, "/#services"), mega: "services" },
   { label: ui.nav.conditions, to: href(lang, "/#conditions"), mega: "conditions" },
   { label: ui.nav.doctor, to: href(lang, "/#doctor") },
+  { label: ui.nav.team, to: href(lang, "/#team") },
   { label: ui.nav.gallery, to: href(lang, "/gallery") },
   { label: ui.nav.visit, to: href(lang, "/#visit") },
 ];
@@ -384,6 +388,8 @@ const globe = "M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,10
         color: var(--color-ink-2);
         transition: background-color 200ms, color 200ms;
       }
+      /* Six section links + CTA must fit in the bar between 1024 and 1280 px. */
+      @media (min-width: 1024px) and (max-width: 1279px) { .hdr-link { padding: 0 0.6rem; } }
       .hdr-link:hover, .hdr-link[aria-expanded="true"] { background: var(--color-paper-2); color: var(--color-ink); }
       .hdr-chev { opacity: 0.55; transition: transform 300ms var(--ease-out-quint); }
       .hdr-link[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }

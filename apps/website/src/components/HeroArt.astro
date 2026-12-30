@@ -1,0 +1,168 @@
+---
+/**
+ * Line drawings behind the hero headline: a neuron with a brain-wave trace on
+ * the left, a spine on the right (brain · spine · nerves). Pure SVG + CSS, no
+ * JavaScript except the tiny pointer-parallax script in Home.astro that sets
+ * --px/--py. Lines draw in on load; signal dots travel along the axon.
+ * Reduced motion: drawn statically, no travelling dots.
+ */
+
+// Vertebrae along a gentle S-curve, small at the neck and larger towards the lower back.
+const N = 17;
+const vertebrae = Array.from({ length: N }, (_, k) => {
+  const t = k / (N - 1);
+  const y = 54 + t * 540;
+  const x = 160 + 30 * Math.sin(t * Math.PI * 1.55 + 0.35);
+  const dx = 30 * Math.PI * 1.55 * Math.cos(t * Math.PI * 1.55 + 0.35) / 540;
+  const angle = (-Math.atan(dx) * 180) / Math.PI;
+  const w = 30 + t * 26;
+  const h = 15 + t * 7;
+  return { x, y, w, h, angle, k };
+});
+const cord = vertebrae.map((v, k) => `${k ? "L" : "M"}${v.x.toFixed(1)},${v.y.toFixed(1)}`).join(" ");
+// Nerve roots leaving the spine every few levels, alternating sides.
+const roots = vertebrae.filter((v) => v.k % 3 === 1).flatMap((v) => {
+  const r = v.w / 2;
+  return [
+    `M${(v.x - r).toFixed(1)},${(v.y + 4).toFixed(1)} c-14,4 -26,14 -40,30`,
+    `M${(v.x + r).toFixed(1)},${(v.y + 4).toFixed(1)} c14,4 26,14 40,30`,
+  ];
+});
+
+const axon = "M262,262 C300,300 302,360 270,402 C238,444 234,482 260,512";
+const eeg = "M0,470 L54,470 l8,-9 l8,16 l7,-38 l8,58 l7,-36 l6,9 L136,470 l10,-6 l10,6 L214,470 l6,-24 l7,44 l6,-28 l6,8 L300,470 l8,-5 l8,5 L420,470";
+---
+<div class="hero-art pointer-events-none absolute inset-x-0 top-0 h-[46rem] overflow-hidden" aria-hidden="true">
+  <!-- Soft colour mesh that slowly drifts -->
+  <div class="hero-blob hero-blob-a"></div>
+  <div class="hero-blob hero-blob-b"></div>
+  <div class="hero-blob hero-blob-c"></div>
+
+  <svg class="hero-neuron" viewBox="0 0 420 640" fill="none">
+    <g class="art-layer" style="--depth:1">
+      <g stroke="currentColor" stroke-width="1.3" stroke-linecap="round" class="text-ink/25">
+        <path class="draw" style="--d:0" pathLength="1" d="M250,250 C215,220 190,170 150,150" />
+        <path class="draw" style="--d:3" pathLength="1" d="M150,150 C130,140 118,112 112,84" />
+        <path class="draw" style="--d:4" pathLength="1" d="M150,150 C120,150 92,138 64,118" />
+        <path class="draw" style="--d:1" pathLength="1" d="M250,250 C205,258 160,240 118,250" />
+        <path class="draw" style="--d:4" pathLength="1" d="M118,250 C92,256 66,280 40,284" />
+        <path class="draw" style="--d:5" pathLength="1" d="M118,250 C100,232 72,222 44,224" />
+        <path class="draw" style="--d:2" pathLength="1" d="M250,250 C246,206 262,160 252,118" />
+        <path class="draw" style="--d:5" pathLength="1" d="M252,118 C246,90 258,62 282,46" />
+        <path class="draw" style="--d:6" pathLength="1" d="M252,118 C230,100 214,96 196,72" />
+        <path class="draw" style="--d:2" pathLength="1" d="M250,250 C276,222 312,214 344,190" />
+        <path class="draw" style="--d:6" pathLength="1" d="M344,190 C360,178 366,160 384,150" />
+      </g>
+      <g fill="currentColor" class="text-ink/30">
+        <circle class="node" style="--d:7" cx="112" cy="84" r="2.6" />
+        <circle class="node" style="--d:7" cx="64" cy="118" r="2.6" />
+        <circle class="node" style="--d:7" cx="40" cy="284" r="2.6" />
+        <circle class="node" style="--d:7" cx="44" cy="224" r="2.6" />
+        <circle class="node" style="--d:7" cx="282" cy="46" r="2.6" />
+        <circle class="node" style="--d:7" cx="196" cy="72" r="2.6" />
+        <circle class="node" style="--d:7" cx="384" cy="150" r="2.6" />
+      </g>
+    </g>
+    <g class="art-layer" style="--depth:1.8">
+      <path class="draw text-ember/55" style="--d:3" pathLength="1" d={axon} stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <g stroke="currentColor" stroke-width="1.4" stroke-linecap="round" class="text-ember/45">
+        <path class="draw" style="--d:8" pathLength="1" d="M260,512 C276,532 300,538 322,534" />
+        <path class="draw" style="--d:8" pathLength="1" d="M260,512 C258,538 266,560 286,578" />
+        <path class="draw" style="--d:8" pathLength="1" d="M260,512 C238,530 214,534 196,532" />
+      </g>
+      <g fill="currentColor" class="text-ember/60">
+        <circle class="node" style="--d:10" cx="322" cy="534" r="3" />
+        <circle class="node" style="--d:10" cx="286" cy="578" r="3" />
+        <circle class="node" style="--d:10" cx="196" cy="532" r="3" />
+      </g>
+      <circle class="soma-ring" cx="250" cy="250" r="26" stroke="currentColor" stroke-width="1.2" />
+      <circle class="soma node" style="--d:0" cx="250" cy="250" r="12" />
+      <circle class="pulse" r="3.5" fill="currentColor">
+        <animateMotion dur="3.4s" begin="2.2s" repeatCount="indefinite" path={axon} keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.45 0 0.55 1" />
+      </circle>
+    </g>
+    <g class="art-layer" style="--depth:0.6">
+      <path class="draw eeg text-ember/40" style="--d:9" pathLength="1" d={eeg} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+      <circle class="pulse pulse-eeg" r="3" fill="currentColor">
+        <animateMotion dur="5s" begin="3s" repeatCount="indefinite" path={eeg} />
+      </circle>
+    </g>
+  </svg>
+
+  <svg class="hero-spine" viewBox="0 0 300 640" fill="none">
+    <g class="art-layer" style="--depth:1.4">
+      <path class="draw text-ember/35" style="--d:1" pathLength="1" d={cord} stroke="currentColor" stroke-width="1.4" stroke-dasharray="1" />
+      <g stroke="currentColor" stroke-width="1.2" stroke-linecap="round" class="text-ink/20">
+        {roots.map((d, k) => <path class="draw" style={`--d:${6 + (k % 6)}`} pathLength="1" d={d} />)}
+      </g>
+      {vertebrae.map((v) => (
+        <g class="vert" style={`--d:${v.k}`} transform={`translate(${v.x.toFixed(1)} ${v.y.toFixed(1)}) rotate(${v.angle.toFixed(1)})`}>
+          <rect x={-v.w / 2} y={-v.h / 2} width={v.w} height={v.h} rx={v.h / 2.4} class="vert-body" />
+          <line x1={-v.w / 2 - 6} y1="0" x2={-v.w / 2} y2="0" class="vert-wing" />
+          <line x1={v.w / 2} y1="0" x2={v.w / 2 + 6} y2="0" class="vert-wing" />
+        </g>
+      ))}
+    </g>
+  </svg>
+</div>
+
+<style>
+  .hero-art { color: var(--color-ink); }
+  .hero-neuron, .hero-spine {
+    position: absolute;
+    top: 7rem;
+    height: auto;
+    opacity: 0.42;
+  }
+  .hero-neuron { left: -7rem; width: min(17rem, 52vw); }
+  .hero-spine { right: -3.5rem; width: min(12rem, 36vw); }
+  @media (min-width: 640px) {
+    .hero-neuron, .hero-spine { opacity: 0.8; }
+    .hero-neuron { left: -2rem; width: min(24rem, 34vw); }
+    .hero-spine { right: -1rem; width: min(17rem, 24vw); }
+  }
+  @media (min-width: 1024px) {
+    .hero-neuron, .hero-spine { top: 4.5rem; }
+    .hero-neuron { left: max(-2rem, calc(50vw - 46rem)); width: min(28rem, 30vw); }
+    .hero-spine { right: max(0rem, calc(50vw - 44rem)); width: min(19rem, 20vw); }
+  }
+  @media (min-width: 1280px) {
+    .hero-neuron, .hero-spine { opacity: 1; }
+  }
+  .art-layer {
+    transform: translate3d(calc(var(--px, 0) * var(--depth) * -10px), calc(var(--py, 0) * var(--depth) * -8px), 0);
+    transition: transform 900ms var(--ease-out-quint);
+  }
+  .soma { fill: var(--color-ember-soft); stroke: var(--color-ember); stroke-width: 1.6; }
+  .soma-ring { color: var(--color-ember); opacity: 0.35; transform-origin: 250px 250px; transform-box: view-box; }
+  .pulse { color: var(--color-ember); filter: drop-shadow(0 0 4px rgba(214, 67, 28, 0.7)); }
+  .vert-body { fill: rgba(255, 255, 255, 0.7); stroke: rgba(21, 23, 28, 0.22); stroke-width: 1.2; }
+  .vert-wing { stroke: rgba(21, 23, 28, 0.2); stroke-width: 1.2; stroke-linecap: round; }
+
+  .hero-blob { position: absolute; border-radius: 999px; filter: blur(60px); opacity: 0.9; }
+  .hero-blob-a { width: 34rem; height: 22rem; left: 50%; top: -9rem; margin-left: -17rem; background: rgba(214, 67, 28, 0.16); }
+  .hero-blob-b { width: 26rem; height: 20rem; left: -8rem; top: 14rem; background: rgba(76, 132, 186, 0.13); }
+  .hero-blob-c { width: 28rem; height: 22rem; right: -9rem; top: 8rem; background: rgba(47, 107, 85, 0.11); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: art-draw 1600ms var(--ease-out-quint) forwards; animation-delay: calc(var(--d, 0) * 110ms + 500ms); }
+    .node { opacity: 0; animation: art-fade 700ms ease-out forwards; animation-delay: calc(var(--d, 0) * 110ms + 700ms); }
+    .vert { opacity: 0; animation: art-fade 800ms var(--ease-out-quint) forwards; animation-delay: calc(var(--d, 0) * 60ms + 450ms); }
+    .soma-ring { animation: art-breathe 3.4s ease-in-out 2s infinite; }
+    .pulse { opacity: 0; animation: art-fade 400ms 2.2s forwards; }
+    .pulse-eeg { animation-delay: 3s; }
+    .hero-blob-a { animation: blob-a 18s ease-in-out infinite alternate; }
+    .hero-blob-b { animation: blob-b 22s ease-in-out infinite alternate; }
+    .hero-blob-c { animation: blob-c 20s ease-in-out infinite alternate; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse { display: none; }
+    .art-layer { transform: none; }
+  }
+  @keyframes art-draw { to { stroke-dashoffset: 0; } }
+  @keyframes art-fade { to { opacity: 1; } }
+  @keyframes art-breathe { 50% { transform: scale(1.35); opacity: 0; } }
+  @keyframes blob-a { to { transform: translate3d(6rem, 3rem, 0) scale(1.1); } }
+  @keyframes blob-b { to { transform: translate3d(5rem, -3rem, 0) scale(1.15); } }
+  @keyframes blob-c { to { transform: translate3d(-6rem, 4rem, 0) scale(0.95); } }
+</style>
