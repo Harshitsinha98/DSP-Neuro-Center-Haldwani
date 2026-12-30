@@ -5,3 +5,4 @@ export * from "./booking";
 export * from "./format";
 export * from "./workflow";
 export * from "./clinical";
+export * from "./barcode";
