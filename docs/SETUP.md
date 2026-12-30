@@ -179,7 +179,7 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 ## 4g. Pharmacy (Daksh Medical Store)
 
 1. Pharmacy → Store & GST: GSTIN, drug licence numbers, pharmacist. These print on every bill.
-2. Pharmacy → Stock → Import from Excel (CSV) to bring in the current stock list, or add medicines one by one.
+2. Pharmacy → Stock → **Excel: import / download / clear** to bring in the current stock list (see 4l), or add medicines one by one.
 3. Purchase entry for every distributor bill (batch, expiry, packs, free, rate, MRP).
 4. Patients sent by the doctor appear on Counter → Make bill. Medicines come from the signed prescriptions, quantity from dose × days, batch first-to-expire. "Add to visit bill" puts the amount on the reception bill; or collect cash/UPI/card at the counter.
 5. Order list → tick → purchase order → "Send to supplier" (WhatsApp) → "Goods received" opens purchase entry.
@@ -220,7 +220,40 @@ Prescription on WhatsApp: default "when the visit is over". One message per visi
 
 ## 4l. Pharmacy QR labels and barcodes (the simple flow)
 
-1. **Import the medicines.** Pharmacy → Stock → **Import from Excel**. Choose the stock list as **.xlsx** or **CSV** (an old .xls: open it in Excel and *Save as* .xlsx or CSV). Only the medicine **Name** column is needed; the header row may sit under title lines (Marg exports). Optional columns: Strength, Form, Pack (units per strip), **Strips per box** (or Box / Box qty, default 10), MRP per strip, GST, HSN, Company, Salt, Batch, Expiry, Qty, Rate, Barcode. **Download template** gives a CSV with the headers and two example rows.
+1. **Import the medicines.** Pharmacy → Stock → **Excel: import / download / clear** opens one sheet with three choices:
+   - **Download stock as Excel** (`dsp-stock-YYYY-MM-DD.xlsx`): every active medicine, one row per batch in stock (a medicine without stock gets one row without a batch), in exactly the import columns. It is the backup before clearing and the easiest template: fill it and import it back. A second sheet "How to fill" repeats the column list.
+   - **Import from Excel**: choose an **.xlsx** or **CSV** (an old .xls: *Save as* .xlsx or CSV in Excel). The header row may sit under title lines (Marg exports). **Download template** gives an .xlsx with the headers and three example rows (a tablet strip, a capsule, a syrup). The preview shows new / updated medicines, batches, strips, value at MRP, the strips → tablets conversion and every row problem with its row number. Rows with a problem are skipped, the rest is imported. The admin chooses **Add to current stock** (default: the same batch already in stock gets the strips added) or **Replace all stock with this file** (all stock becomes 0 first, then the file; medicines not in the file stay with 0). Pharmacy staff can import the medicine list; stock in the file is added only when the admin imports it.
+   - **Clear stock** (admin only): **Make all stock zero** (every batch to 0 with a "reset" move; medicines, QR codes, prices and history stay) or **Delete all medicines and stock** (medicines never used in a sale, purchase, return, order or stock count are deleted with their batches, QR / barcodes and moves; used ones are hidden with stock 0 so old bills and GST reports stay valid; printed QR labels of deleted medicines stop working). The sheet shows the counts first, offers **Download stock first**, and asks to type ZERO or DELETE.
+
+   **What the Excel must contain** (column names are not case-sensitive, any order, extra columns are ignored; one row per batch):
+
+   | Column | Needed? | What to write |
+   |---|---|---|
+   | Name | Required | Medicine name as on the strip, e.g. "Pregabid 75" |
+   | Batch | For stock | Batch number on the strip |
+   | Expiry | For stock | MM/YY, e.g. 04/29 (04/2029, Apr 2029, 30/04/29 and Excel dates also work) |
+   | Stock (strips) | For stock | Full strips / packs in hand (bottles for a syrup) |
+   | MRP | For stock | ₹ per strip / pack, as printed |
+   | Salt | Recommended | e.g. Pregabalin |
+   | Strength | Recommended | e.g. 75 mg |
+   | Form | Recommended | tablet / capsule / syrup / injection / cream / drops / powder / other |
+   | Pack | Recommended | Tablets per strip (1 for a bottle); missing → 10 for tablets / capsules, with a warning |
+   | Box | Recommended | Strips per box (default 10) |
+   | GST % | Recommended | 0 / 5 / 12 / 18 |
+   | HSN | Recommended | e.g. 30049099 |
+   | Company | Recommended | Maker, e.g. Intas |
+   | Purchase rate | Recommended | ₹ per strip, before GST |
+   | Schedule | Recommended | H / H1 / X or blank |
+   | Rack | Recommended | Shelf / rack, e.g. A3 |
+   | Reorder (strips) | Recommended | Order again at this many strips |
+   | Loose | Recommended | Extra tablets besides the full strips |
+   | Barcode | Recommended | Company barcode, if the strip has one |
+
+   - **Stock is in strips.** Tablets saved = Stock (strips) × Pack + Loose (10 strips of 10 + Loose 4 = 104 tablets). The Stock tab shows stock the same way ("10 strips + 4 tab"). A file with an old **Qty / Quantity / Stock** column (no unit) is still read: the preview asks once whether it is in strips or tablets (default strips). A column named "Stock (tablets)" is read as tablets.
+   - **Reorder is always in strips** (any "Reorder" header, also the old "Reorder level" / "Min"); it is saved as strips × Pack.
+   - **Expiry:** expired batches and batches expiring this month get no stock (listed as warnings). If Excel turns a typed 04/29 into a date of this year, the row is refused with a note: type 04/2029, or start with an apostrophe ('04/29).
+   - **Matching:** the company barcode first, then Name + Strength (not case-sensitive; a row without Strength takes the only medicine of that name). Values given in the file (MRP, Pack, Box, GST, HSN, Company, Salt, Form, Schedule, Rack, Reorder) update the medicine; empty cells change nothing. A hidden medicine in the file is shown again. Same medicine + batch twice in the file: added together.
+   - API: `POST /api/pharmacy/import` `{rows, mode: 'add'|'replace', qtyUnit: 'unit'|'strip', dryRun, continues}` (rows may carry `strips` + `loose`; `qty` alone is units as before), `GET /api/pharmacy/stock/export`, `GET /api/pharmacy/stock/clear/preview`, `POST /api/pharmacy/stock/clear` `{mode: 'zero'|'delete', confirm: 'ZERO'|'DELETE'}` (admin).
 2. **QR codes are made at once.** Every medicine gets two codes: a **STRIP** code and a **BOX** code (DK0000001…). The same happens for a medicine added by hand or from an unknown barcode, and for older medicines the first time they are opened.
 3. **Print and stick.** After the import, tap **Print QR labels** (or Stock → **Print QR labels** at any time: search, tick medicines, filters *In stock / Added today / No company barcode*, strip and box copies per medicine). Choose **one label per batch** (prints Exp and batch; scanning sells exactly that batch) or **medicine only** (no batch; the bill takes the batch that expires first). Stick the STRIP label on each strip and the BOX label (black tag "BOX ×10") on the box. Labels after a supplier bill: Purchase entry → **Print labels**. Paper: 50×25 mm roll (default), 38×25 mm roll, A4 65-up or 24-up sheets; the **Barcode** style (Code 128) is still there for 1D-only scanners. Thermal printer: set the label size in the printer driver, Margins None, Scale 100 %.
 4. **Scan with the phone.** Everyone's phone is the scanner: on a phone the Pharmacy screens show a big **Scan with camera** button, and inside a bill, stock count or purchase the camera keeps scanning until **Done**. A STRIP label adds one strip, a BOX label adds the whole box (strips per box × units). A 2D barcode reader (USB / Bluetooth, keyboard mode with Enter) works anywhere on the screen as before; **Phone as scanner** still sends a phone's scans to the counter computer.

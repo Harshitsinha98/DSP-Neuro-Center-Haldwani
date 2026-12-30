@@ -504,108 +504,506 @@ pharmacyRoutes.post("/items/:id/stock", manage, async (c) => {
   return c.json({ ok: true, batchId: bid }, 201);
 });
 
+// ─── Stock by Excel: import, download, clear ──────────────────────────────
+// The owner's simple flow: download the stock as Excel (also the backup and
+// the template), fill it, import it (add to the stock, or replace all stock),
+// and when starting over, clear the stock (all to zero, or delete the list).
+
+/** Counting unit for each form (same as the portal's UNIT_FOR). */
+const UNIT_FOR: Record<string, string> = { tablet: "tab", capsule: "cap", syrup: "bottle", suspension: "bottle", injection: "vial", cream: "tube", ointment: "tube", gel: "tube", drops: "bottle", powder: "sachet", inhaler: "inhaler", other: "unit" };
+const nameKey = (name: string, strength: string) => `${name.toLowerCase()}|${strength.toLowerCase()}`;
+const mmyy = (e: string) => `${e.slice(5, 7)}/${e.slice(2, 4)}`;
+
+/**
+ * A medicine that was ever used in a sale, purchase, return, order or stock
+ * count (SQL on `i`). Such a medicine is never deleted, so old bills, GST
+ * returns and the stock ledger stay valid; "delete" only hides it.
+ */
+const USED_SQL = `(EXISTS (SELECT 1 FROM pharmacy_sale_lines x WHERE x.item_id = i.id)
+  OR EXISTS (SELECT 1 FROM pharmacy_purchase_lines x WHERE x.item_id = i.id)
+  OR EXISTS (SELECT 1 FROM pharmacy_batches x WHERE x.item_id = i.id AND x.purchase_id IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM pharmacy_moves x WHERE x.item_id = i.id AND x.kind NOT IN ('opening', 'adjust', 'expired', 'reset'))
+  OR EXISTS (SELECT 1 FROM pharmacy_purchase_returns r, json_each(r.lines) j WHERE json_extract(j.value, '$.itemId') = i.id)
+  OR EXISTS (SELECT 1 FROM pharmacy_orders o, json_each(o.lines) j WHERE json_extract(j.value, '$.itemId') = i.id)
+  OR EXISTS (SELECT 1 FROM stock_counts s, json_each(s.lines) j WHERE json_extract(j.value, '$.itemId') = i.id))`;
+
+/** What is in stock now: batches with qty > 0, units, strips and value at MRP. */
+const STOCK_NOW_SQL = `SELECT COUNT(*) AS batches, COALESCE(SUM(b.qty), 0) AS units, COALESCE(SUM(b.qty * 1.0 / MAX(1, i.pack_size)), 0) AS strips,
+  COALESCE(SUM(b.qty * b.mrp_unit), 0) AS value FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id WHERE b.qty > 0`;
+type StockNow = { batches: number; units: number; strips: number; value: number };
+const stockNowView = (s: StockNow | null | undefined) => ({ batches: s?.batches ?? 0, units: s?.units ?? 0, strips: Math.round(s?.strips ?? 0), value: r2(s?.value ?? 0) });
+
+/**
+ * Every batch in stock to 0, one 'reset' move per batch (set-based: two
+ * statements however big the stock is). Run inside a db.batch so a sale in
+ * between can't be lost.
+ */
+const zeroStockStmts = (db: D1Database, ts: string, note: string, userId: string) => [
+  db.prepare("INSERT INTO pharmacy_moves (at, item_id, batch_id, qty, kind, note, user_id) SELECT ?, item_id, id, -qty, 'reset', ?, ? FROM pharmacy_batches WHERE qty > 0").bind(ts, note, userId),
+  db.prepare("UPDATE pharmacy_batches SET qty = 0 WHERE qty > 0"),
+];
+
+const importRow = z.object({
+  /** Row number in the spreadsheet, for messages ("Row 12: …"). */
+  line: z.number().int().min(1).max(1_000_000).optional(),
+  name: z.string().trim().min(2).max(120),
+  strength: z.string().trim().max(40).default(""),
+  // Left out = keep what the medicine has (a new medicine gets the usual default).
+  generic: z.string().trim().max(160).optional(),
+  form: z.enum(FORMS).optional(),
+  packSize: z.number().int().min(1).max(1000).optional(),
+  unit: z.string().trim().max(12).optional(),
+  manufacturer: z.string().trim().max(80).optional(),
+  hsn: z.string().trim().regex(/^\d{4,8}$/, "HSN is 4–8 digits").optional(),
+  gstRate: z
+    .number()
+    .refine((n) => [0, 5, 12, 18, 28].includes(n), "GST rate must be 0, 5, 12, 18 or 28")
+    .optional(),
+  mrp: z.number().min(0).max(1_000_000).nullable().optional(), // per strip / pack
+  schedule: z.enum(SCHEDULES).optional(),
+  reorderLevel: z.number().int().min(0).max(100_000).optional(), // units (older callers)
+  reorderStrips: z.number().min(0).max(100_000).optional(), // strips (the Excel template)
+  rack: z.string().trim().max(20).optional(),
+  active: z.boolean().optional(),
+  boxStrips: z.number().int().min(1).max(1000).optional(),
+  batch: z.string().trim().max(30).optional(),
+  expiry: month.optional(),
+  /** Stock in units (tablets), or in strips with qtyUnit 'strip'. */
+  qty: z.number().int().min(0).max(1_000_000).optional(),
+  /** Stock in strips / packs (+ loose tablets): the template's "Stock (strips)" and "Loose". */
+  strips: z.number().int().min(0).max(100_000).optional(),
+  loose: z.number().int().min(0).max(100_000).optional(),
+  costPack: z.number().min(0).max(1_000_000).optional(),
+  // The company's barcode (EAN-13 / GTIN) from the stock list.
+  barcode: z.string().trim().max(300).optional(),
+});
+type ImportRow = z.infer<typeof importRow>;
+
 /**
  * Bulk import from a spreadsheet (Excel .xlsx or CSV, read in the browser).
- * Creates missing medicines and, when batch/expiry/qty are given and the admin
- * imports, opening stock. Expired rows get no stock. Every medicine in the file
- * gets its STRIP and BOX QR codes, so the labels can be printed straight after;
- * `itemIds` (all medicines of the file, in file order) is what the "Print QR
- * labels" button prints.
+ *
+ * - Matching: the company barcode first, then name + strength (not case-sensitive);
+ *   a row without strength takes the only medicine of that name, if there is one.
+ *   Values given in the file (MRP, pack, box, GST, HSN, company, …) update the
+ *   medicine; a medicine in the file is shown again if it was hidden.
+ * - Stock (admin only): strips × pack + loose, or `qty` in units (older callers;
+ *   qtyUnit 'strip' reads it as strips). Needs batch, expiry and MRP. Expired
+ *   rows and rows expiring this month get no stock (a warning each).
+ *   The same batch (number, expiry, MRP) already in stock gets the qty added.
+ * - mode 'replace' (admin): all stock to 0 first, in the same transaction, then
+ *   the file's stock; the browser sends `continues: true` on the later parts of
+ *   the same file so only the first part zeroes.
+ * - dryRun: nothing is written; the counts, warnings and per-row result are the
+ *   preview.
+ * Every medicine in the file gets its STRIP and BOX QR codes; `itemIds` (in file
+ * order) is what the "Print QR labels" button prints.
  */
 pharmacyRoutes.post("/import", manage, async (c) => {
   const body = await readJson(
     c,
     z.object({
-      rows: z
-        .array(
-          itemSchema.extend({
-            batch: z.string().trim().max(30).optional(),
-            expiry: month.optional(),
-            qty: z.number().int().min(0).max(1_000_000).optional(), // units
-            costPack: z.number().min(0).max(1_000_000).optional(),
-            // The company's barcode (EAN-13 / GTIN) from the stock list.
-            barcode: z.string().trim().max(300).optional(),
-          }),
-        )
-        .min(1)
-        // D1 allows ~1,000 queries per request on the free plan; the browser sends 200 rows at a time.
-        .max(200),
+      // D1 allows ~1,000 queries per request; the browser sends 100 rows at a time.
+      rows: z.array(importRow).min(1).max(200),
+      mode: z.enum(["add", "replace"]).default("add"),
+      qtyUnit: z.enum(["unit", "strip"]).default("unit"),
+      continues: z.boolean().default(false),
+      dryRun: z.boolean().default(false),
     }),
   );
   const db = c.env.DB;
   const me = c.get("user");
   const admin = isAdmin(c);
-  let created = 0;
-  let stocked = 0;
-  let skipped = 0;
+  if (body.mode === "replace" && !admin) throw new ApiError(403, "Only the admin can replace the stock");
   const ts = nowIso();
   const warnings: string[] = [];
-  const codes = new Map<string, { itemId: string; name: string }>();
-  const itemIds: string[] = [];
-  const createdIds: string[] = [];
+  const at = (r: ImportRow) => (r.line ? `Row ${r.line}` : r.name);
+
+  // ── Read what is needed in three queries ──
+  const names = [...new Set(body.rows.map((r) => r.name.toLowerCase()))];
+  const codeOf = new Map<ImportRow, string>();
   for (const r of body.rows) {
-    let item = await db.prepare("SELECT * FROM pharmacy_items WHERE lower(name) = lower(?) AND lower(strength) = lower(?)").bind(r.name, r.strength).first<ItemRow>();
-    if (item && (r.mrp != null || r.unit !== item.unit || (r.boxStrips != null && r.boxStrips !== item.box_strips))) {
-      // Importing the same list again fills in MRP, the counting unit and strips per box.
-      await db.prepare("UPDATE pharmacy_items SET mrp = COALESCE(?, mrp), unit = ?, box_strips = COALESCE(?, box_strips), updated_at = ? WHERE id = ?").bind(r.mrp, r.unit || item.unit, r.boxStrips ?? null, ts, item.id).run();
-    }
-    if (!item) {
-      const id = newId("itm");
-      await db
-        .prepare(
-          `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, box_strips, id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(...itemValues(r), r.boxStrips ?? 10, id, ts, ts)
-        .run();
-      item = (await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(id).first<ItemRow>())!;
-      created++;
-      createdIds.push(id);
-    }
-    if (!itemIds.includes(item.id)) itemIds.push(item.id);
-    if (r.barcode) {
-      const key = codeKey(r.barcode);
-      if (key.length < 4 || isOwnCode(key)) warnings.push(`${r.name}: barcode "${r.barcode}" can't be used`);
-      else if (codes.has(key) && codes.get(key)!.itemId !== item.id) warnings.push(`${r.name}: barcode ${key} is also on ${codes.get(key)!.name} in this file; kept there`);
-      else codes.set(key, { itemId: item.id, name: r.name });
-    }
-    if (r.batch && r.expiry && r.qty && r.mrp) {
-      if (!admin || !notExpired(r.expiry)) {
-        skipped++;
-        continue;
+    if (!r.barcode) continue;
+    const k = codeKey(r.barcode);
+    if (k.length < 4 || isOwnCode(k)) warnings.push(`${at(r)}: barcode "${r.barcode}" can't be used`);
+    else codeOf.set(r, k);
+  }
+  const [{ results: byNameRows }, { results: byCodeRows }] = await Promise.all([
+    db.prepare("SELECT * FROM pharmacy_items WHERE lower(name) IN (SELECT value FROM json_each(?))").bind(JSON.stringify(names)).all<ItemRow>(),
+    codeOf.size
+      ? db
+          .prepare("SELECT bc.code AS bc_code, i.* FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code IN (SELECT value FROM json_each(?))")
+          .bind(JSON.stringify([...new Set(codeOf.values())]))
+          .all<ItemRow & { bc_code: string }>()
+      : Promise.resolve({ results: [] as (ItemRow & { bc_code: string })[] }),
+  ]);
+  const strip = ({ bc_code: _, ...i }: ItemRow & { bc_code: string }) => i as ItemRow;
+  const byName = new Map(byNameRows.map((i) => [nameKey(i.name, i.strength), i]));
+  // A file without a Strength column still finds "Pregabid 75" when only one medicine has that name.
+  const onlyByName = new Map<string, ItemRow | null>();
+  for (const i of byNameRows) onlyByName.set(i.name.toLowerCase(), onlyByName.has(i.name.toLowerCase()) ? null : i);
+  const byCode = new Map(byCodeRows.map((i) => [i.bc_code, strip(i)]));
+  const existingIds = [...new Set([...byNameRows, ...byCodeRows].map((i) => i.id))];
+  const { results: batchRows } = existingIds.length
+    ? await db.prepare("SELECT * FROM pharmacy_batches WHERE item_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(existingIds)).all<BatchRow>()
+    : { results: [] as BatchRow[] };
+
+  // ── Plan ──
+  type Plan = { item: ItemRow; isNew: boolean; changed: boolean; links: Set<string> };
+  const plans = new Map<string, Plan>(); // item id → plan
+  const planByName = new Map<string, Plan>();
+  const planByCode = new Map<string, Plan>();
+  const codeOwner = new Map<string, { itemId: string; name: string }>();
+  type BatchPlan = { id: string; itemId: string; batch: string; expiry: string; mrpUnit: number; costUnit: number; gstRate: number; units: number; isNew: boolean; costGiven: boolean };
+  const batchPlans: BatchPlan[] = [];
+  const rowsOut: { line: number | null; itemId: string; status: "new" | "update"; pack: number; units: number; stock: boolean }[] = [];
+  const zeroing = body.mode === "replace" && !body.continues;
+  let skipped = 0;
+  let adminWarned = false;
+
+  for (const r of body.rows) {
+    const code = codeOf.get(r);
+    const key = nameKey(r.name, r.strength);
+    // 1. Company barcode, 2. name + strength (or the name alone when the file has no strength
+    // and only one medicine has that name), 3. earlier in this file, else a new medicine.
+    const byBarcode = code ? (byCode.get(code) ?? null) : null;
+    const known = byBarcode ?? byName.get(key) ?? (r.strength ? null : (onlyByName.get(r.name.toLowerCase()) ?? null));
+    let plan: Plan | undefined = known ? plans.get(known.id) : ((code ? planByCode.get(code) : undefined) ?? planByName.get(key));
+    if (!plan) {
+      if (known) plan = { item: { ...known }, isNew: false, changed: false, links: new Set() };
+      else {
+        const form = r.form ?? "tablet";
+        const tabs = form === "tablet" || form === "capsule";
+        const pack = r.packSize ?? (tabs ? 10 : 1);
+        if (r.packSize == null && tabs && (r.mrp != null || r.strips || r.qty)) warnings.push(`${at(r)}: ${r.name}: no Pack given, 10 per strip used`);
+        plan = {
+          item: {
+            id: newId("itm"),
+            name: r.name,
+            generic: r.generic ?? "",
+            strength: r.strength,
+            form,
+            pack_size: pack,
+            unit: r.unit || UNIT_FOR[form] || "tab",
+            manufacturer: r.manufacturer ?? "",
+            hsn: r.hsn ?? "3004",
+            gst_rate: r.gstRate ?? 12,
+            mrp: r.mrp ?? null,
+            schedule: r.schedule ?? "",
+            reorder_level: 0,
+            rack: r.rack ?? "",
+            active: r.active === false ? 0 : 1,
+            box_strips: r.boxStrips ?? 10,
+            created_at: ts,
+          },
+          isNew: true,
+          changed: false,
+          links: new Set(),
+        };
       }
-      const bid = newId("bat");
-      await db.batch([
+      plans.set(plan.item.id, plan);
+    }
+    planByName.set(key, plan);
+    if (code) planByCode.set(code, plan);
+    const it = plan.item;
+    const p = plan;
+    if (byBarcode && nameKey(byBarcode.name, byBarcode.strength) !== key) {
+      warnings.push(`${at(r)}: "${r.name}" matched ${[byBarcode.name, byBarcode.strength].filter(Boolean).join(" ")} by its barcode`);
+    }
+    // Values from the file win (only the ones given).
+    const set = <K extends keyof ItemRow>(k: K, v: ItemRow[K] | undefined | null) => {
+      if (v === undefined || v === null || it[k] === v) return;
+      it[k] = v;
+      p.changed = true;
+    };
+    set("generic", r.generic || undefined);
+    if (r.form) {
+      set("form", r.form);
+      if (!r.unit) set("unit", UNIT_FOR[r.form] ?? it.unit);
+    }
+    set("unit", r.unit || undefined);
+    set("pack_size", r.packSize);
+    set("manufacturer", r.manufacturer || undefined);
+    set("hsn", r.hsn);
+    set("gst_rate", r.gstRate);
+    set("mrp", r.mrp ?? undefined);
+    set("schedule", r.schedule || undefined);
+    set("rack", r.rack || undefined);
+    set("box_strips", r.boxStrips);
+    const pack = Math.max(1, it.pack_size);
+    if (r.reorderStrips != null) set("reorder_level", Math.round(r.reorderStrips * pack));
+    else set("reorder_level", r.reorderLevel);
+    // A medicine in the file is in use again (it may have been hidden by "Delete all medicines").
+    if (r.active !== false) set("active", 1);
+
+    if (code) {
+      const owner = codeOwner.get(code);
+      if (owner && owner.itemId !== it.id) warnings.push(`${at(r)}: barcode ${code} is also on ${owner.name} in this file; kept there`);
+      else if (!byBarcode) {
+        codeOwner.set(code, { itemId: it.id, name: r.name });
+        p.links.add(code);
+      }
+    }
+
+    // Stock for this row.
+    const units = r.strips != null || r.loose != null ? (r.strips ?? 0) * pack + (r.loose ?? 0) : r.qty != null ? (body.qtyUnit === "strip" ? r.qty * pack : r.qty) : 0;
+    const out = { line: r.line ?? null, itemId: it.id, status: p.isNew ? ("new" as const) : ("update" as const), pack, units, stock: false };
+    rowsOut.push(out);
+    if (units <= 0) continue;
+    const mrpPack = r.mrp ?? it.mrp;
+    if (!admin) {
+      skipped++;
+      if (!adminWarned) warnings.push("Stock was not added: only the admin can import stock. The medicines are saved.");
+      adminWarned = true;
+      continue;
+    }
+    const batch = r.batch;
+    const expiry = r.expiry;
+    if (!batch || !expiry || !mrpPack) {
+      skipped++;
+      warnings.push(`${at(r)}: ${r.name}: stock not added, it needs ${[!batch && "Batch", !expiry && "Expiry", !mrpPack && "MRP"].filter(Boolean).join(", ")}`);
+      continue;
+    }
+    if (!sellable(expiry)) {
+      skipped++;
+      warnings.push(`${at(r)}: ${r.name} batch ${batch} ${notExpired(expiry) ? "expires this month" : "is expired"} (${mmyy(expiry)}): no stock added`);
+      continue;
+    }
+    // Unrounded, so pack MRP ÷ units × units gives back the pack MRP exactly.
+    const mrpUnit = mrpPack / pack;
+    const costUnit = r4((r.costPack ?? 0) / pack);
+    const same = (itemId: string, b: string, e: string, mu: number) => itemId === it.id && b.toUpperCase() === batch.toUpperCase() && e === expiry && Math.abs(mu - mrpUnit) < 0.005;
+    const planned = batchPlans.find((b) => same(b.itemId, b.batch, b.expiry, b.mrpUnit));
+    if (planned) {
+      planned.units += units;
+      if (r.costPack != null) (planned.costUnit = costUnit), (planned.costGiven = true);
+    } else {
+      const old = batchRows.find((b) => same(b.item_id, b.batch, b.expiry, b.mrp_unit));
+      batchPlans.push({ id: old?.id ?? newId("bat"), itemId: it.id, batch: old?.batch ?? batch, expiry, mrpUnit: old?.mrp_unit ?? mrpUnit, costUnit, gstRate: it.gst_rate, units, isNew: !old, costGiven: r.costPack != null });
+    }
+    out.stock = true;
+  }
+
+  const allPlans = [...plans.values()];
+  const itemIds = [...new Set(rowsOut.map((r) => r.itemId))];
+  const createdIds = itemIds.filter((id) => plans.get(id)!.isNew);
+  const units = batchPlans.reduce((s, b) => s + b.units, 0);
+  const strips = r2(batchPlans.reduce((s, b) => s + b.units / Math.max(1, plans.get(b.itemId)!.item.pack_size), 0));
+  const value = r2(batchPlans.reduce((s, b) => s + b.units * b.mrpUnit, 0));
+  const zeroNow = zeroing ? stockNowView(await db.prepare(STOCK_NOW_SQL).first<StockNow>()) : null;
+  const summary = {
+    created: createdIds.length,
+    updated: itemIds.length - createdIds.length,
+    stocked: batchPlans.length,
+    units,
+    strips,
+    value,
+    skipped,
+    zeroed: zeroNow,
+    warnings: warnings.slice(0, 200),
+    itemIds,
+    createdIds,
+  };
+  if (body.dryRun) return c.json({ ...summary, dryRun: true, linked: 0, qrReady: 0, rows: rowsOut });
+
+  // ── Write: one transaction for this part of the file ──
+  const stmts: D1PreparedStatement[] = [];
+  if (zeroing) stmts.push(...zeroStockStmts(db, ts, `Stock replaced by Excel import (${me.name})`, me.id));
+  for (const pl of allPlans) {
+    const i = pl.item;
+    if (pl.isNew) {
+      stmts.push(
         db
-          .prepare("INSERT INTO pharmacy_batches (id, item_id, batch, expiry, mrp_unit, cost_unit, gst_rate, qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .bind(bid, item.id, r.batch, r.expiry, r.mrp / item.pack_size, r4((r.costPack ?? 0) / item.pack_size), item.gst_rate, r.qty, ts),
-        db.prepare("INSERT INTO pharmacy_moves (at, item_id, batch_id, qty, kind, note, user_id) VALUES (?, ?, ?, ?, 'opening', 'Imported', ?)").bind(ts, item.id, bid, r.qty, me.id),
-      ]);
-      stocked++;
+          .prepare(
+            `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, box_strips, id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(i.name, i.generic, i.strength, i.form, i.pack_size, i.unit, i.manufacturer, i.hsn, i.gst_rate, i.mrp, i.schedule, i.reorder_level, i.rack, i.active, i.box_strips, i.id, ts, ts),
+      );
+    } else if (pl.changed) {
+      stmts.push(
+        db
+          .prepare("UPDATE pharmacy_items SET generic = ?, form = ?, pack_size = ?, unit = ?, manufacturer = ?, hsn = ?, gst_rate = ?, mrp = ?, schedule = ?, reorder_level = ?, rack = ?, active = ?, box_strips = ?, updated_at = ? WHERE id = ?")
+          .bind(i.generic, i.form, i.pack_size, i.unit, i.manufacturer, i.hsn, i.gst_rate, i.mrp, i.schedule, i.reorder_level, i.rack, i.active, i.box_strips, ts, i.id),
+      );
     }
   }
-  // Barcodes: one query to see which are taken, one statement to link the rest.
-  let linked = 0;
-  if (codes.size) {
-    const taken = new Map((await codesTaken(db, [...codes.keys()])).map((t) => [t.code, t]));
-    const add: { c: string; i: string }[] = [];
-    for (const [key, v] of codes) {
-      const t = taken.get(key);
-      if (!t) add.push({ c: key, i: v.itemId });
-      else if (t.item_id !== v.itemId) warnings.push(`${v.name}: barcode ${key} belongs to ${t.name}; skipped`);
-    }
-    if (add.length) {
-      const r = await db
+  for (const b of batchPlans) {
+    stmts.push(
+      b.isNew
+        ? db
+            .prepare("INSERT INTO pharmacy_batches (id, item_id, batch, expiry, mrp_unit, cost_unit, gst_rate, qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(b.id, b.itemId, b.batch, b.expiry, b.mrpUnit, b.costUnit, b.gstRate, b.units, ts)
+        : b.costGiven
+          ? mergeBatchStmt(db, b.id, b.units, b.costUnit)
+          : db.prepare("UPDATE pharmacy_batches SET qty = qty + ? WHERE id = ?").bind(b.units, b.id),
+      db.prepare("INSERT INTO pharmacy_moves (at, item_id, batch_id, qty, kind, note, user_id) VALUES (?, ?, ?, ?, 'opening', 'Imported', ?)").bind(ts, b.itemId, b.id, b.units, me.id),
+    );
+  }
+  // Company barcodes: INSERT OR IGNORE, so a code someone linked meanwhile stays where it is.
+  const add = allPlans.flatMap((pl) => [...pl.links].map((k) => ({ c: k, i: pl.item.id })));
+  if (add.length) {
+    stmts.push(
+      db
         .prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, pack_units, source, created_by, created_at) SELECT json_extract(value, '$.c'), json_extract(value, '$.i'), 0, 'mfr', ?, ? FROM json_each(?)")
-        .bind(me.id, ts, JSON.stringify(add))
-        .run();
-      linked = r.meta.changes ?? 0;
-    }
+        .bind(me.id, ts, JSON.stringify(add)),
+    );
   }
+  stmts.push(
+    auditStmt(db, me.id, body.mode === "replace" ? "import_replace" : "import", "pharmacy", null, {
+      rows: body.rows.length,
+      created: summary.created,
+      updated: summary.updated,
+      stocked: batchPlans.length,
+      units,
+      skipped,
+      zeroed: zeroNow,
+      continues: body.continues || undefined,
+    }),
+  );
+  let results: D1Result[];
+  try {
+    results = await db.batch(stmts);
+  } catch (err) {
+    if (/CHECK constraint|FOREIGN KEY/i.test(String(err))) throw new ApiError(409, "Stock changed while importing. Please import the file again.");
+    throw err;
+  }
+  const linked = add.length ? (results[results.length - 2]?.meta.changes ?? 0) : 0;
   // STRIP and BOX QR codes for every medicine of the file (new ones, and older ones that had none).
   const own = await ensureOwnCodes(db, itemIds.map((itemId) => ({ itemId })), me.id);
-  await auditStmt(db, me.id, "import", "pharmacy", null, { rows: body.rows.length, created, stocked, skipped, linked }).run();
-  return c.json({ created, stocked, skipped, linked, warnings: warnings.slice(0, 50), itemIds, createdIds, updated: itemIds.length - createdIds.length, qrReady: [...own.keys()].length });
+  return c.json({ ...summary, linked, qrReady: own.size });
+});
+
+/**
+ * All stock in the import format: every active medicine with its batches in
+ * stock (one row per batch; a medicine without stock gets one row without a
+ * batch). The browser writes it as dsp-stock-YYYY-MM-DD.xlsx.
+ */
+pharmacyRoutes.get("/stock/export", manage, async (c) => {
+  const db = c.env.DB;
+  const [{ results: items }, { results: batches }, { results: codes }] = await Promise.all([
+    db.prepare("SELECT * FROM pharmacy_items WHERE active = 1 ORDER BY name, strength").all<ItemRow>(),
+    db.prepare("SELECT b.* FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id WHERE i.active = 1 AND b.qty > 0 ORDER BY b.expiry, b.created_at").all<BatchRow>(),
+    db.prepare("SELECT code, item_id FROM pharmacy_barcodes WHERE source = 'mfr' ORDER BY created_at, code").all<{ code: string; item_id: string }>(),
+  ]);
+  const byItem = new Map<string, BatchRow[]>();
+  for (const b of batches) byItem.set(b.item_id, [...(byItem.get(b.item_id) ?? []), b]);
+  const codeOfItem = new Map<string, string>();
+  for (const r of codes) if (!codeOfItem.has(r.item_id)) codeOfItem.set(r.item_id, r.code);
+  type ExportRow = { batchId: string | null; batch: string; expiry: string; strips: number | null; loose: number | null; units: number; mrp: number | null; rate: number | null };
+  const rows = items.flatMap((i) => {
+    const pack = Math.max(1, i.pack_size);
+    const base = {
+      itemId: i.id,
+      name: i.name,
+      salt: i.generic,
+      strength: i.strength,
+      form: i.form,
+      pack,
+      box: i.box_strips ?? 10,
+      gstRate: i.gst_rate,
+      hsn: i.hsn,
+      company: i.manufacturer,
+      schedule: i.schedule,
+      rack: i.rack,
+      // Strips, rounded up so the order list never starts later than before.
+      reorderStrips: i.reorder_level ? Math.ceil(i.reorder_level / pack) : 0,
+      barcode: codeOfItem.get(i.id) ?? "",
+    };
+    const bs = byItem.get(i.id) ?? [];
+    if (!bs.length) return [{ ...base, batchId: null, batch: "", expiry: "", strips: null, loose: null, units: 0, mrp: i.mrp, rate: null } satisfies ExportRow];
+    return bs.map((b): ExportRow & typeof base => ({
+      ...base,
+      batchId: b.id,
+      batch: b.batch,
+      expiry: b.expiry,
+      strips: Math.floor(b.qty / pack),
+      loose: b.qty % pack,
+      units: b.qty,
+      mrp: r2(b.mrp_unit * pack),
+      rate: b.cost_unit ? r2(b.cost_unit * pack) : null,
+    }));
+  });
+  return c.json({ date: istNow().date, rows, medicines: items.length, batches: batches.length });
+});
+
+async function clearPreview(db: D1Database) {
+  const [stock, items, codes] = await Promise.all([
+    db.prepare(STOCK_NOW_SQL).first<StockNow>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS medicines, COALESCE(SUM(i.active), 0) AS active, COALESCE(SUM(${USED_SQL}), 0) AS used,
+                COALESCE(SUM(EXISTS (SELECT 1 FROM pharmacy_sale_lines x WHERE x.item_id = i.id)), 0) AS in_bills
+         FROM pharmacy_items i`,
+      )
+      .first<{ medicines: number; active: number; used: number; in_bills: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE NOT ${USED_SQL}`).first<{ n: number }>(),
+  ]);
+  return {
+    medicines: items?.medicines ?? 0,
+    active: items?.active ?? 0,
+    used: items?.used ?? 0,
+    inBills: items?.in_bills ?? 0,
+    deletable: (items?.medicines ?? 0) - (items?.used ?? 0),
+    codesDeletable: codes?.n ?? 0,
+    stock: stockNowView(stock),
+  };
+}
+
+/** What "Clear stock" would touch. Admin only. */
+pharmacyRoutes.get("/stock/clear/preview", manage, async (c) => {
+  if (!isAdmin(c)) throw new ApiError(403, "Only the admin can clear the stock");
+  return c.json(await clearPreview(c.env.DB));
+});
+
+/**
+ * Clear the stock (admin only, confirmed by typing the word):
+ * - zero: every batch in stock to 0 (one 'reset' move each); medicines, QR codes and history stay.
+ * - delete: medicines never used in a sale, purchase, return, order or stock
+ *   count are deleted with their batches, QR / barcodes and stock moves; used
+ *   ones are hidden (inactive) with stock 0, so bills and GST reports stay valid.
+ * One transaction; the counts returned are read inside it.
+ */
+pharmacyRoutes.post("/stock/clear", manage, async (c) => {
+  const body = await readJson(c, z.object({ mode: z.enum(["zero", "delete"]), confirm: z.string().trim().max(20).default("") }));
+  if (!isAdmin(c)) throw new ApiError(403, "Only the admin can clear the stock");
+  const word = body.mode === "zero" ? "ZERO" : "DELETE";
+  if (body.confirm.toUpperCase() !== word) throw new ApiError(422, `Type ${word} to confirm`);
+  const db = c.env.DB;
+  const me = c.get("user");
+  const ts = nowIso();
+  const before = await clearPreview(db);
+  const stmts: D1PreparedStatement[] = [db.prepare(STOCK_NOW_SQL), ...zeroStockStmts(db, ts, `Stock cleared by ${me.name}`, me.id)];
+  let del: string[] = [];
+  let hide: string[] = [];
+  if (body.mode === "delete") {
+    const { results } = await db.prepare(`SELECT i.id, ${USED_SQL} AS used FROM pharmacy_items i`).all<{ id: string; used: number }>();
+    del = results.filter((r) => !r.used).map((r) => r.id);
+    hide = results.filter((r) => r.used).map((r) => r.id);
+    const ids = JSON.stringify(del);
+    stmts.push(
+      db.prepare("UPDATE pharmacy_items SET active = 0, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))").bind(ts, JSON.stringify(hide)),
+      db.prepare("DELETE FROM pharmacy_barcodes WHERE item_id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("DELETE FROM pharmacy_moves WHERE item_id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("DELETE FROM pharmacy_batches WHERE item_id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("DELETE FROM pharmacy_items WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+    );
+  }
+  let results: D1Result[];
+  try {
+    results = await db.batch([...stmts, auditStmt(db, me.id, body.mode === "zero" ? "stock_zero" : "stock_delete_all", "pharmacy", null, { before, deleted: del.length, hidden: hide.length })]);
+  } catch (err) {
+    // A bill or purchase was saved for one of these medicines a moment ago (its batch is now in use).
+    if (/FOREIGN KEY|CHECK constraint/i.test(String(err))) throw new ApiError(409, "Something was billed or bought just now. Please try again.");
+    throw err;
+  }
+  const cleared = stockNowView((results[0]?.results as StockNow[] | undefined)?.[0]);
+  return c.json({
+    ok: true,
+    mode: body.mode,
+    cleared,
+    deleted: body.mode === "delete" ? { medicines: del.length, codes: before.codesDeletable } : null,
+    hidden: hide.length,
+  });
 });
 
 // ─── Suppliers ────────────────────────────────────────────────────────────
