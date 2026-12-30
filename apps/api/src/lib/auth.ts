@@ -162,9 +162,12 @@ export async function sweepRetention(db: D1Database) {
     db.prepare("DELETE FROM patient_sessions WHERE expires_at < ?").bind(now),
     db.prepare("DELETE FROM otp_codes WHERE created_at < ?").bind(dayAgo),
     db.prepare("DELETE FROM login_attempts WHERE window_start < ?").bind(dayAgo),
+    // Phone-as-scanner pairings (routes/barcodes.ts) last 12 h.
+    db.prepare("DELETE FROM scan_relay WHERE pair_id IN (SELECT id FROM scan_pairs WHERE expires_at < ?)").bind(now),
+    db.prepare("DELETE FROM scan_pairs WHERE expires_at < ?").bind(now),
   ]);
   const n = (i: number) => res[i]?.meta.changes ?? 0;
-  return { sessions: n(0), patientSessions: n(1), otpCodes: n(2), rateLimits: n(3) };
+  return { sessions: n(0), patientSessions: n(1), otpCodes: n(2), rateLimits: n(3), scanPairs: n(5) };
 }
 
 /**

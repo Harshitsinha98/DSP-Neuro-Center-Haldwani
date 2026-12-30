@@ -2,16 +2,23 @@
  * Pharmacy bill maker. From a visit it starts with the doctors' prescriptions
  * (medicines matched to stock, quantity worked out from dose × days); for a
  * walk-in it starts empty. Batches are picked automatically (first expiry
- * first) by the server.
+ * first) by the server, except a line added by scanning a code that names
+ * its batch (our DK sticker, or a GS1 code with the batch number): that line
+ * is pinned to the scanned batch.
+ *
+ * Scanning (USB / Bluetooth scanner, camera or a paired phone) adds one strip
+ * per scan, or more for a code linked as a box; an unknown code opens ScanLink.
  */
-import { MagnifyingGlass, Plus, Printer, QrCode, Trash, WhatsappLogo } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { Plus, Printer, QrCode, Trash, WhatsappLogo } from "@phosphor-icons/react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { playBeep, useBarcodeScanner } from "../lib/scanner";
 import { QrCollect, usePayOptions } from "./QrCollect";
+import { fmtExp, ItemSearch, lookupScan, packWord, saleProblem, ScanLink, ScanTools, type PhItem, type ScanBatch } from "./ScanLink";
 import { Field, Hi, Sheet, Skeleton, useAsync, useToast } from "./ui";
 
-export type PhItem = { id: string; name: string; generic: string; strength: string; form: string; packSize: number; unit: string; hsn: string; gstRate: number; mrp: number | null; schedule: string; stock: number; nextExpiry: string | null; reorderLevel: number; manufacturer: string; rack: string; active: boolean };
+export { ItemSearch, type PhItem } from "./ScanLink";
 type Draft = {
   patient: { id: string; name: string; phone: string | null; uid: string };
   doctorName: string | null;
@@ -25,64 +32,13 @@ type Draft = {
 type PhSettings = { taxMode: "regular" | "composition" | "unregistered"; rules: { pharmacyDiscountCapPct: number; returnDays: number } };
 /** Store GST mode and the discount cap, for the bill sheet's hints. */
 export const usePhSettings = () => useAsync(() => get<PhSettings>("/pharmacy/settings"), []);
-type Line = { key: string; item: PhItem; qty: number; discountPct: number; from?: string };
+/** batchId: pinned by a scan; batchLabel shows which batch. */
+type Line = { key: string; item: PhItem; qty: number; discountPct: number; from?: string; batchId?: string; batchLabel?: string };
 
 export const rupee = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const est = (l: Line) => ((l.item.mrp ?? 0) / l.item.packSize) * l.qty * (1 - l.discountPct / 100);
 
-export function ItemSearch({ onPick, placeholder = "Search medicine by brand or salt", autoFocus = false }: { onPick: (i: PhItem) => void; placeholder?: string; autoFocus?: boolean }) {
-  const [q, setQ] = useState("");
-  const [list, setList] = useState<PhItem[]>([]);
-  const [hi, setHi] = useState(0);
-  useEffect(() => {
-    if (q.trim().length < 2) return setList([]);
-    const t = setTimeout(() => get<{ items: PhItem[] }>(`/pharmacy/items/search?q=${encodeURIComponent(q.trim())}`).then((r) => (setList(r.items), setHi(0))).catch(() => {}), 180);
-    return () => clearTimeout(t);
-  }, [q]);
-  const pick = (i?: PhItem) => {
-    if (!i) return;
-    onPick(i);
-    setQ("");
-    setList([]);
-  };
-  return (
-    <div className="relative">
-      <MagnifyingGlass size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
-      <input
-        className="input !pl-9"
-        placeholder={placeholder}
-        value={q}
-        autoFocus={autoFocus}
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(h + 1, list.length - 1)));
-          else if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(h - 1, 0)));
-          else if (e.key === "Enter") (e.preventDefault(), pick(list[hi]));
-        }}
-        onBlur={() => setTimeout(() => setList([]), 150)}
-        role="combobox"
-        aria-expanded={list.length > 0}
-      />
-      {list.length > 0 && (
-        <ul className="absolute inset-x-0 z-30 mt-1 max-h-72 overflow-auto rounded-xl bg-card p-1 shadow-xl ring-1 ring-black/10">
-          {list.map((i, n) => (
-            <li key={i.id}>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(i)} className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm ${n === hi ? "bg-paper-2" : ""}`}>
-                <span>
-                  <b>{i.name}</b> {i.strength && <span className="text-muted">{i.strength}</span>}
-                  <span className="block text-xs text-muted">{[i.generic, i.form, i.schedule && `Sch ${i.schedule}`].filter(Boolean).join(" · ")}</span>
-                </span>
-                <span className={`chip num shrink-0 ${i.stock > 0 ? "bg-sage-soft text-sage" : "bg-ember-soft text-ember-deep"}`}>{i.stock > 0 ? `${i.stock} ${i.unit}` : "out"}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: string; onClose: () => void; onDone: () => void }) {
+export function BillMaker({ appointmentId, initialScan, scanInto, onClose, onDone }: { appointmentId?: string; initialScan?: string; scanInto?: RefObject<((raw: string) => void) | null>; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
@@ -105,6 +61,77 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
   const [paidQr, setPaidQr] = useState<string | null>(null);
   const isQr = payMode === "upi_qr" || payMode === "rzp_qr";
   const [done, setDone] = useState<{ id: string; number: string; total: number } | null>(null);
+  // Scanning: an unknown code being linked, the line that just got a scan, the last code read.
+  const [link, setLink] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState<string | null>(null);
+  // Scans arrive faster than React re-renders: keep the latest lines here too.
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const putLines = (next: Line[]) => ((linesRef.current = next), setLines(next));
+
+  /** One scan of a known medicine: add its units to the same medicine + batch line, or a new line. */
+  function addScanned(item: PhItem, units: number, batch: ScanBatch | null, batches: ScanBatch[]) {
+    const problem = saleProblem({ item, batch, batches });
+    if (problem) {
+      playBeep(false);
+      toast(problem, "error");
+      return;
+    }
+    const ls = linesRef.current;
+    const i = ls.findIndex((l) => l.item.id === item.id && (l.batchId ?? "") === (batch?.id ?? ""));
+    const key = i >= 0 ? ls[i]!.key : `scan-${Date.now()}-${ls.length}`;
+    const qty = (i >= 0 ? ls[i]!.qty : 0) + units;
+    // Fresh stock figures from the lookup.
+    const line: Line = i >= 0 ? { ...ls[i]!, item, qty } : { key, item, qty, discountPct: 0, batchId: batch?.id, batchLabel: batch ? `Batch ${batch.batch} · exp ${fmtExp(batch.expiry)}` : undefined };
+    putLines(i >= 0 ? ls.map((l, j) => (j === i ? line : l)) : [...ls, line]);
+    setFlash(key);
+    setTimeout(() => setFlash((f) => (f === key ? null : f)), 900);
+    const inStock = batch ? batch.qty : batches.filter((b) => b.sellable).reduce((s, b) => s + b.qty, 0);
+    const onLines = linesRef.current.filter((l) => l.item.id === item.id).reduce((s, l) => s + l.qty, 0);
+    if (onLines > item.stock || qty > inStock) {
+      playBeep(false);
+      toast(`Only ${Math.min(inStock, item.stock)} ${item.unit} of ${item.name} in stock`, "error");
+    } else playBeep(true);
+  }
+
+  async function onScan(raw: string) {
+    if (qrAmount != null) {
+      playBeep(false);
+      return toast("The QR is on screen. Cancel it to change the bill.", "error");
+    }
+    setLastScan(raw.replace(/\u001d/g, "␝"));
+    try {
+      const r = await lookupScan(raw);
+      if (r.match === "none" || !r.item) {
+        playBeep(false);
+        setLink(raw);
+        return;
+      }
+      addScanned(r.item, r.packUnits ?? r.item.packSize, r.batch, r.batches);
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
+  // Paused while linking a new code, after saving, and until the visit's prescription has loaded (it sets the lines).
+  useBarcodeScanner(onScan, { enabled: !link && !done && (!appointmentId || draft != null) });
+  // Scans from a phone paired on the page behind this sheet come here while it is open.
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
+  useEffect(() => {
+    if (!scanInto) return;
+    scanInto.current = (raw) => (link || done ? (playBeep(false), undefined) : void onScanRef.current(raw));
+    return () => void (scanInto.current = null);
+  });
+  // Counter page: a scan with no bill open starts this bill with that medicine.
+  const firstScan = useRef(false);
+  useEffect(() => {
+    if (initialScan && !firstScan.current) {
+      firstScan.current = true;
+      void onScan(initialScan);
+    }
+  }, [initialScan]);
 
   useEffect(() => {
     if (!appointmentId) return;
@@ -132,7 +159,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
     prescriptionIds: draft?.prescriptions.map((p) => p.id) ?? [],
     payMode: isQr ? ("upi" as const) : payMode,
     clientKey,
-    lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, discountPct: l.discountPct })),
+    lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, discountPct: l.discountPct, ...(l.batchId ? { batchId: l.batchId } : {}) })),
   });
 
   async function showQr() {
@@ -215,18 +242,23 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
 
           <fieldset disabled={qrAmount != null} className="min-w-0">
             <p className="label">Medicines</p>
+            <div className="mb-2">
+              <ScanTools onCode={onScan} last={lastScan} />
+            </div>
             <ul className="space-y-2">
               {lines.map((l, i) => (
-                <li key={l.key} className="grid grid-cols-[1fr_6rem_5rem_6rem_2.5rem] items-center gap-2 rounded-2xl bg-card p-3 ring-1 ring-rule">
+                <li key={l.key} className={`grid grid-cols-[1fr_6rem_5rem_6rem_2.5rem] items-center gap-2 rounded-2xl p-3 ring-1 transition-colors duration-500 ${flash === l.key ? "bg-sage-soft ring-2 ring-sage" : "bg-card ring-rule"}`}>
                   <span className="min-w-0">
                     <span className="block truncate font-semibold">
                       {l.item.name} {l.item.strength}
                       {l.item.schedule && <span className="chip ml-1.5 bg-ember-soft text-ember-deep">Sch {l.item.schedule}</span>}
                     </span>
                     <span className="block truncate text-xs text-muted">{l.from ?? l.item.generic}</span>
+                    {l.batchLabel && <span className="chip num mt-0.5 bg-sky-soft text-sky">{l.batchLabel} (scanned)</span>}
                     <span className={`block text-xs ${l.qty > l.item.stock ? "font-semibold text-ember-deep" : "text-faint"}`}>
                       Stock {l.item.stock} {l.item.unit}
-                      {l.item.packSize > 1 ? ` · ${l.item.packSize}/${l.item.form === "tablet" || l.item.form === "capsule" ? "strip" : "pack"}` : ""}
+                      {l.item.packSize > 1 ? ` · ${l.item.packSize}/${packWord(l.item.form)}` : ""}
+                      {l.item.packSize > 1 && l.qty >= l.item.packSize ? ` · ${Math.floor(l.qty / l.item.packSize)} ${packWord(l.item.form)}${l.qty % l.item.packSize ? ` + ${l.qty % l.item.packSize}` : ""}` : ""}
                     </span>
                   </span>
                   <label>
@@ -247,7 +279,7 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               ))}
             </ul>
             <div className="mt-2">
-              <ItemSearch onPick={(item) => setLines([...lines, { key: `${Date.now()}`, item, qty: item.form === "tablet" || item.form === "capsule" ? item.packSize : 1, discountPct: 0 }])} placeholder="+ Add medicine (brand or salt)" />
+              <ItemSearch onPick={(item) => putLines([...lines, { key: `${Date.now()}`, item, qty: item.form === "tablet" || item.form === "capsule" ? item.packSize : 1, discountPct: 0 }])} onCode={onScan} placeholder="+ Add medicine (brand or salt, or type a barcode)" />
             </div>
             {missing.length > 0 && (
               <div className="mt-3 rounded-2xl bg-paper-2 p-3 text-sm">
@@ -265,6 +297,18 @@ export function BillMaker({ appointmentId, onClose, onDone }: { appointmentId?: 
               </div>
             )}
           </fieldset>
+          {link && (
+            <ScanLink
+              raw={link}
+              onClose={() => setLink(null)}
+              onLinked={() => {
+                const raw = link;
+                setLink(null);
+                // Look it up again for the stock and batches, then add it like any scan.
+                void onScan(raw);
+              }}
+            />
+          )}
 
           <div>
             <p className="label">Payment</p>

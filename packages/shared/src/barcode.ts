@@ -12,6 +12,9 @@
  * `parseScan` returns the key to look up (`code`) and whatever batch/expiry it found.
  */
 
+// Code 128 encoder for printing our own stickers (packages/ui Code128 draws it).
+export * from "./code128";
+
 export type ScanInfo = {
   raw: string;
   /** Key for the pharmacy_barcodes table: GTIN-14 for retail barcodes, else the cleaned text. */
@@ -210,4 +213,69 @@ export function parseScan(input: string): ScanInfo {
   const text = parseLabelledText(s);
   if (text) return { raw, code: text.gtin ?? normalizeCode(s), kind: "text", ...text };
   return { raw, code: normalizeCode(s), kind: "text" };
+}
+
+/**
+ * Telling a "keyboard wedge" scanner from a person typing. A scanner types a
+ * whole code in a burst (a few ms per character) and usually ends it with
+ * Enter or Tab; people leave 80 ms or more between keys.
+ *
+ * Feed every character key to `key()` and Enter/Tab or a pause to `end()`.
+ * Characters arrive in the focused input until `holdAfter` fast keys have come
+ * in a row; from then on `hold` says to keep them out (preventDefault). At the
+ * end the caller gets either `scan` (put the input back as it was before the
+ * burst, then use the code) or `replay` (a short fast burst that was held back
+ * but is not a code: type it into the input after all). No result: ordinary
+ * typing, nothing to do.
+ */
+export type BurstEnd = { scan: string; replay?: undefined } | { replay: string; scan?: undefined };
+export class ScanBurst {
+  private chars: string[] = [];
+  private last = -Infinity;
+  private held = false;
+  constructor(
+    public minLength = 6,
+    /** Most ms between two characters of one burst. */
+    public gap = 35,
+    public holdAfter = 4,
+  ) {}
+  get length() {
+    return this.chars.length;
+  }
+  get lastAt() {
+    return this.last;
+  }
+  /** A typed character at time `t` (ms). `ended` is the earlier burst that a pause before this key finished. */
+  key(ch: string, t: number): { hold: boolean; first: boolean; ended?: BurstEnd } {
+    const ended = this.chars.length && t - this.last > this.gap ? this.end() : undefined;
+    this.chars.push(ch);
+    this.last = t;
+    if (this.chars.length >= this.holdAfter) this.held = true;
+    return { hold: this.held, first: this.chars.length === 1, ended };
+  }
+  /** Enter, Tab or a pause. */
+  end(): BurstEnd | undefined {
+    const text = this.chars.join("");
+    const held = this.held;
+    this.chars = [];
+    this.held = false;
+    this.last = -Infinity;
+    if (held && text.replace(/\u001d/g, "").length >= this.minLength) return { scan: text };
+    if (held) return { replay: text };
+    return undefined;
+  }
+}
+
+/** Run a list of keys through ScanBurst (for tests and replaying logs): the codes found. */
+export function scansIn(keys: { key: string; t: number }[], minLength = 6, gap = 35, pauseMs = 100) {
+  const b = new ScanBurst(minLength, gap);
+  const out: string[] = [];
+  const take = (e?: BurstEnd) => e?.scan && out.push(e.scan);
+  for (const k of keys) {
+    if (b.length && k.t - b.lastAt > pauseMs) take(b.end());
+    if (k.key === "Enter" || k.key === "Tab") take(b.end());
+    else take(b.key(k.key, k.t).ended);
+  }
+  take(b.end());
+  return out;
 }

@@ -27,6 +27,7 @@ import { clientErrorRoutes, pushRoutes } from "./routes/push";
 import { pushAfterWrite } from "./services/push";
 import { backupRoutes } from "./routes/backup";
 import { cronHeartbeat, systemRoutes } from "./routes/system";
+import { barcodeRoutes } from "./routes/barcodes";
 
 const app = new Hono<AppEnv>();
 
@@ -71,6 +72,7 @@ staff.route("/pharmacy", pharmacyRoutes);
 staff.route("/tests", testRoutes);
 staff.route("/collect", collectRoutes);
 staff.route("/system", systemRoutes);
+staff.route("/barcodes", barcodeRoutes);
 app.route("/api", staff);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

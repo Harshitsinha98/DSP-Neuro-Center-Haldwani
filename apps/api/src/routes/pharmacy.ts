@@ -3,12 +3,13 @@
  * GST bills from the doctor's prescription, returns (credit notes), stock
  * adjustments, purchase orders, returns to the supplier (debit notes), the
  * counter's day close and reports (stock, order list, expiry, sales, GST,
- * GSTR-1 export, Schedule H1).
+ * GSTR-1 export, Schedule H1), barcodes (scan lookup, linking a company's
+ * barcode to a medicine) and physical stock counts.
  *
  * Document numbers (PH, CN, DN) are taken only after every check has passed;
  * if the save still fails the number goes to number_voids.
  */
-import { isDate, istNow } from "@dsp/shared";
+import { isDate, isOwnCode, istNow, normalizeCode, parseScan } from "@dsp/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -30,6 +31,7 @@ import {
   nextNumber,
   notExpired,
   r2,
+  sellable,
   suggestedQty,
   type BatchRow,
   type TaxMode,
@@ -205,31 +207,50 @@ pharmacyRoutes.get("/items/search", async (c) => {
   return c.json({ items: results.map(itemView) });
 });
 
+// Company barcodes can be given when a medicine is saved (scanned into the form).
+const itemWithCodes = itemSchema.extend({ barcodes: z.array(z.string().trim().min(1).max(300)).max(10).default([]) });
+
 pharmacyRoutes.post("/items", manage, async (c) => {
-  const b = await readJson(c, itemSchema);
+  const { barcodes, ...b } = await readJson(c, itemWithCodes);
   const db = c.env.DB;
+  const me = c.get("user");
   const dup = await db.prepare("SELECT id FROM pharmacy_items WHERE lower(name) = lower(?) AND lower(strength) = lower(?)").bind(b.name, b.strength).first();
   if (dup) throw new ApiError(409, "This medicine is already in the list");
+  const keys = await checkCodes(db, barcodes, null);
   const id = newId("itm");
   const ts = nowIso();
-  await db
-    .prepare(
-      `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(...itemValues(b), id, ts, ts)
-    .run();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO pharmacy_items (name, generic, strength, form, pack_size, unit, manufacturer, hsn, gst_rate, mrp, schedule, reorder_level, rack, active, id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(...itemValues(b), id, ts, ts),
+    ...keys.map((k) => linkStmt(db, k, id, me.id, ts)),
+    ...(keys.length ? [auditStmt(db, me.id, "barcode_link", "pharmacy", id, { item: b.name, codes: keys })] : []),
+  ]);
   return c.json({ id }, 201);
 });
 
 pharmacyRoutes.put("/items/:id", manage, async (c) => {
-  const b = await readJson(c, itemSchema);
-  const r = await c.env.DB.prepare(
-    `UPDATE pharmacy_items SET name = ?, generic = ?, strength = ?, form = ?, pack_size = ?, unit = ?, manufacturer = ?, hsn = ?, gst_rate = ?, mrp = ?, schedule = ?, reorder_level = ?, rack = ?, active = ?, updated_at = ? WHERE id = ?`,
-  )
-    .bind(...itemValues(b), nowIso(), c.req.param("id"))
-    .run();
-  if (!r.meta.changes) throw new ApiError(404, "Medicine not found");
+  const { barcodes, ...b } = await readJson(c, itemWithCodes);
+  const db = c.env.DB;
+  const me = c.get("user");
+  const id = c.req.param("id");
+  // Only adds codes; removing one is DELETE /barcodes/:code.
+  const keys = await checkCodes(db, barcodes, id);
+  const ts = nowIso();
+  const [r] = await db.batch([
+    db
+      .prepare(
+        `UPDATE pharmacy_items SET name = ?, generic = ?, strength = ?, form = ?, pack_size = ?, unit = ?, manufacturer = ?, hsn = ?, gst_rate = ?, mrp = ?, schedule = ?, reorder_level = ?, rack = ?, active = ?, updated_at = ? WHERE id = ?`,
+      )
+      .bind(...itemValues(b), ts, id),
+    // Inserts nothing when the medicine doesn't exist (the batch is checked below).
+    ...keys.map((k) => db.prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, pack_units, source, created_by, created_at) SELECT ?, id, 0, 'mfr', ?, ? FROM pharmacy_items WHERE id = ?").bind(k, me.id, ts, id)),
+  ]);
+  if (!r?.meta.changes) throw new ApiError(404, "Medicine not found");
+  if (keys.length) await auditStmt(db, me.id, "barcode_link", "pharmacy", id, { item: b.name, codes: keys }).run();
   return c.json({ ok: true });
 });
 
@@ -242,6 +263,166 @@ pharmacyRoutes.get("/items/:id", manage, async (c) => {
     db.prepare("SELECT m.*, u.name AS user_name FROM pharmacy_moves m LEFT JOIN users u ON u.id = m.user_id WHERE m.item_id = ? ORDER BY m.at DESC LIMIT 60").bind(item.id).all(),
   ]);
   return c.json({ item: itemView(item), batches, moves });
+});
+
+// ─── Barcodes ─────────────────────────────────────────────────────────────
+// A company barcode (EAN-13 on the strip, GTIN in the pack's QR) points at a
+// medicine; our own DK… sticker points at one batch (made on the Labels page).
+// Codes are stored as normalizeCode(parseScan(raw).code), so the EAN-13 and the
+// GS1 QR of the same pack find the same row.
+
+type CodeRow = { code: string; item_id: string; batch_id: string | null; pack_units: number; source: string };
+
+/** The lookup key for what a scanner typed. */
+const codeKey = (raw: string) => normalizeCode(parseScan(raw).code);
+
+function batchView(b: BatchRow, withCost: boolean) {
+  return {
+    id: b.id,
+    batch: b.batch,
+    expiry: b.expiry,
+    qty: b.qty,
+    mrpUnit: b.mrp_unit,
+    gstRate: b.gst_rate,
+    ...(withCost ? { costUnit: b.cost_unit } : {}),
+    expired: b.expiry < currentMonth(),
+    // Expiring this month: still in date but not sold (see allocate).
+    sellable: sellable(b.expiry),
+  };
+}
+
+const linkStmt = (db: D1Database, key: string, itemId: string, userId: string, ts: string, packUnits = 0) =>
+  db.prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, pack_units, source, created_by, created_at) VALUES (?, ?, ?, 'mfr', ?, ?)").bind(key, itemId, packUnits, userId, ts);
+
+/** Rows already holding these keys (one query). */
+async function codesTaken(db: D1Database, keys: string[]) {
+  if (!keys.length) return [];
+  const { results } = await db
+    .prepare("SELECT bc.code, bc.item_id, i.name, i.strength FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(keys))
+    .all<{ code: string; item_id: string; name: string; strength: string }>();
+  return results;
+}
+
+/** Keys for codes given with a medicine; refuses own codes and codes that belong to another medicine. */
+async function checkCodes(db: D1Database, raws: string[], itemId: string | null) {
+  const keys = [...new Set(raws.map(codeKey))];
+  for (const k of keys) {
+    if (k.length < 4) throw new ApiError(422, `Barcode "${k}" is too short`);
+    if (isOwnCode(k)) throw new ApiError(422, "DK… codes are our own stickers. Print them from Labels.");
+  }
+  const other = (await codesTaken(db, keys)).find((r) => r.item_id !== itemId);
+  if (other) throw new ApiError(409, `Barcode ${other.code} is already linked to ${[other.name, other.strength].filter(Boolean).join(" ")}`, "barcode_taken");
+  return keys;
+}
+
+/**
+ * What a scan is: the parsed code, and the medicine (and batch) it belongs to.
+ * The batch is our own sticker's batch, or for a GS1 / labelled QR the batch
+ * of that medicine with the same batch number. `batches` are the medicine's
+ * batches in stock, for picking one.
+ */
+pharmacyRoutes.get("/scan", async (c) => {
+  if (!can(c, "records.clinical") && !can(c, "pharmacy.manage")) throw new ApiError(403, "Not allowed");
+  const raw = (c.req.query("code") ?? "").slice(0, 300);
+  if (!raw.trim()) throw new ApiError(422, "Scan or type a code");
+  const p = parseScan(raw);
+  const parsed = { kind: p.kind, code: p.code, gtin: p.gtin ?? null, batch: p.batch ?? null, expiry: p.expiry ?? null, serial: p.serial ?? null };
+  const db = c.env.DB;
+  const m = currentMonth();
+  const row = await db
+    .prepare(
+      `SELECT bc.batch_id AS bc_batch, bc.pack_units AS bc_units, bc.source AS bc_source, i.*, ${STOCK_SQL} AS stock,
+              (SELECT MIN(expiry) FROM pharmacy_batches b WHERE b.item_id = i.id AND b.qty > 0 AND b.expiry >= ?) AS next_expiry
+       FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code = ?`,
+    )
+    .bind(m, m, p.code)
+    .first<ItemRow & { stock: number; next_expiry: string | null; bc_batch: string | null; bc_units: number; bc_source: string }>();
+  if (!row) return c.json({ parsed, match: "none", item: null, batch: null, packUnits: null, source: null, batches: [] });
+  const { results } = await db
+    .prepare("SELECT * FROM pharmacy_batches WHERE item_id = ? AND (qty > 0 OR id = ? OR upper(batch) = upper(?)) ORDER BY expiry, created_at")
+    .bind(row.id, row.bc_batch ?? "", p.batch ?? "")
+    .all<BatchRow>();
+  let batch = row.bc_batch ? results.find((b) => b.id === row.bc_batch) : undefined;
+  if (!batch && p.batch) {
+    const want = p.batch.toUpperCase();
+    const same = results.filter((b) => b.batch.toUpperCase() === want);
+    // The same batch number can exist at two MRPs: prefer the one that can be sold.
+    batch = same.find((b) => b.qty > 0 && sellable(b.expiry)) ?? same.find((b) => b.qty > 0) ?? same[0];
+  }
+  const withCost = can(c, "pharmacy.manage");
+  return c.json({
+    parsed,
+    match: batch ? "batch" : "item",
+    item: itemView(row),
+    batch: batch ? batchView(batch, withCost) : null,
+    // Units one scan adds: what the code was linked with, else one pack (strip).
+    packUnits: row.bc_units || row.pack_size,
+    source: row.bc_source,
+    batches: results.filter((b) => b.qty > 0).map((b) => batchView(b, withCost)),
+  });
+});
+
+/** Link a company's barcode to a medicine. */
+pharmacyRoutes.post("/barcodes", manage, async (c) => {
+  const body = await readJson(
+    c,
+    z.object({
+      code: z.string().trim().min(1).max(300),
+      itemId: z.string(),
+      // Units one scan adds; 0 = one pack of the medicine (a strip). A box code can add 10 strips.
+      packUnits: z.number().int().min(0).max(100_000).optional(),
+      // Move a code linked to another medicine (admin only).
+      replace: z.boolean().default(false),
+    }),
+  );
+  const key = codeKey(body.code);
+  if (key.length < 4) throw new ApiError(422, "This code is too short to use");
+  if (isOwnCode(key)) throw new ApiError(422, "DK… codes are our own stickers. Print them from Labels.");
+  const db = c.env.DB;
+  const me = c.get("user");
+  const item = await db.prepare("SELECT id, name, strength FROM pharmacy_items WHERE id = ?").bind(body.itemId).first<{ id: string; name: string; strength: string }>();
+  if (!item) throw new ApiError(404, "Medicine not found");
+  const prev = await db.prepare("SELECT bc.*, i.name FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code = ?").bind(key).first<CodeRow & { name: string }>();
+  const moving = Boolean(prev && prev.item_id !== item.id);
+  if (prev && moving) {
+    if (!body.replace) throw new ApiError(409, `This barcode is already linked to ${prev.name}`, "barcode_taken");
+    if (!isAdmin(c)) throw new ApiError(403, "Only the admin can move a barcode to another medicine");
+    if (prev.source === "own") throw new ApiError(422, "DK… codes are our own stickers. Print them from Labels.");
+  }
+  const ts = nowIso();
+  const packUnits = body.packUnits ?? (prev && !moving ? prev.pack_units : 0);
+  const stmt = !prev
+    ? linkStmt(db, key, item.id, me.id, ts, packUnits)
+    : moving
+      ? db.prepare("UPDATE pharmacy_barcodes SET item_id = ?, batch_id = NULL, pack_units = ?, created_by = ?, created_at = ? WHERE code = ?").bind(item.id, packUnits, me.id, ts, key)
+      : db.prepare("UPDATE pharmacy_barcodes SET pack_units = ? WHERE code = ?").bind(packUnits, key);
+  const [r] = await db.batch([stmt, auditStmt(db, me.id, moving ? "barcode_move" : prev ? "barcode_update" : "barcode_link", "pharmacy", key, { item: item.name, from: moving ? prev!.name : undefined, packUnits })]);
+  // Someone else linked the same code a moment ago (INSERT OR IGNORE changed nothing).
+  if (!prev && !r?.meta.changes) throw new ApiError(409, "This barcode was just linked by someone else. Scan it again.", "barcode_taken");
+  return c.json({ code: key, itemId: item.id, packUnits }, prev ? 200 : 201);
+});
+
+pharmacyRoutes.get("/items/:id/barcodes", manage, async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT bc.code, bc.pack_units, bc.source, bc.batch_id, b.batch, b.expiry, bc.created_at, u.name AS created_name
+     FROM pharmacy_barcodes bc LEFT JOIN pharmacy_batches b ON b.id = bc.batch_id LEFT JOIN users u ON u.id = bc.created_by
+     WHERE bc.item_id = ? ORDER BY bc.source, bc.created_at LIMIT 200`,
+  )
+    .bind(c.req.param("id"))
+    .all();
+  return c.json({ barcodes: results });
+});
+
+pharmacyRoutes.delete("/barcodes/:code", manage, async (c) => {
+  const db = c.env.DB;
+  const key = normalizeCode(c.req.param("code"));
+  const row = await db.prepare("SELECT bc.*, i.name FROM pharmacy_barcodes bc JOIN pharmacy_items i ON i.id = bc.item_id WHERE bc.code = ?").bind(key).first<CodeRow & { name: string }>();
+  if (!row) throw new ApiError(404, "Barcode not found");
+  // A printed sticker stays on the shelf: removing its code makes it unreadable.
+  if (row.source === "own" && !isAdmin(c)) throw new ApiError(403, "Only the admin can remove our own sticker codes");
+  await db.batch([db.prepare("DELETE FROM pharmacy_barcodes WHERE code = ?").bind(key), auditStmt(db, c.get("user").id, "barcode_unlink", "pharmacy", key, { item: row.name, source: row.source })]);
+  return c.json({ ok: true });
 });
 
 /**
@@ -316,6 +497,8 @@ pharmacyRoutes.post("/import", manage, async (c) => {
             expiry: month.optional(),
             qty: z.number().int().min(0).max(1_000_000).optional(), // units
             costPack: z.number().min(0).max(1_000_000).optional(),
+            // The company's barcode (EAN-13 / GTIN) from the stock list.
+            barcode: z.string().trim().max(300).optional(),
           }),
         )
         .min(1)
@@ -330,6 +513,8 @@ pharmacyRoutes.post("/import", manage, async (c) => {
   let stocked = 0;
   let skipped = 0;
   const ts = nowIso();
+  const warnings: string[] = [];
+  const codes = new Map<string, { itemId: string; name: string }>();
   for (const r of body.rows) {
     let item = await db.prepare("SELECT * FROM pharmacy_items WHERE lower(name) = lower(?) AND lower(strength) = lower(?)").bind(r.name, r.strength).first<ItemRow>();
     if (item && (r.mrp != null || r.unit !== item.unit)) {
@@ -348,6 +533,12 @@ pharmacyRoutes.post("/import", manage, async (c) => {
       item = (await db.prepare("SELECT * FROM pharmacy_items WHERE id = ?").bind(id).first<ItemRow>())!;
       created++;
     }
+    if (r.barcode) {
+      const key = codeKey(r.barcode);
+      if (key.length < 4 || isOwnCode(key)) warnings.push(`${r.name}: barcode "${r.barcode}" can't be used`);
+      else if (codes.has(key) && codes.get(key)!.itemId !== item.id) warnings.push(`${r.name}: barcode ${key} is also on ${codes.get(key)!.name} in this file; kept there`);
+      else codes.set(key, { itemId: item.id, name: r.name });
+    }
     if (r.batch && r.expiry && r.qty && r.mrp) {
       if (!admin || !notExpired(r.expiry)) {
         skipped++;
@@ -363,8 +554,26 @@ pharmacyRoutes.post("/import", manage, async (c) => {
       stocked++;
     }
   }
-  await auditStmt(db, me.id, "import", "pharmacy", null, { rows: body.rows.length, created, stocked, skipped }).run();
-  return c.json({ created, stocked, skipped });
+  // Barcodes: one query to see which are taken, one statement to link the rest.
+  let linked = 0;
+  if (codes.size) {
+    const taken = new Map((await codesTaken(db, [...codes.keys()])).map((t) => [t.code, t]));
+    const add: { c: string; i: string }[] = [];
+    for (const [key, v] of codes) {
+      const t = taken.get(key);
+      if (!t) add.push({ c: key, i: v.itemId });
+      else if (t.item_id !== v.itemId) warnings.push(`${v.name}: barcode ${key} belongs to ${t.name}; skipped`);
+    }
+    if (add.length) {
+      const r = await db
+        .prepare("INSERT OR IGNORE INTO pharmacy_barcodes (code, item_id, pack_units, source, created_by, created_at) SELECT json_extract(value, '$.c'), json_extract(value, '$.i'), 0, 'mfr', ?, ? FROM json_each(?)")
+        .bind(me.id, ts, JSON.stringify(add))
+        .run();
+      linked = r.meta.changes ?? 0;
+    }
+  }
+  await auditStmt(db, me.id, "import", "pharmacy", null, { rows: body.rows.length, created, stocked, skipped, linked }).run();
+  return c.json({ created, stocked, skipped, linked, warnings: warnings.slice(0, 50) });
 });
 
 // ─── Suppliers ────────────────────────────────────────────────────────────
@@ -426,6 +635,8 @@ pharmacyRoutes.post("/purchases", manage, async (c) => {
             mrpPack: z.number().min(0.01).max(1_000_000),
             discountPct: z.number().min(0).max(100).default(0),
             gstRate: z.number().refine((n) => [0, 5, 12, 18, 28].includes(n)),
+            // What the scanner read for this line; linked to the medicine if the code is new.
+            barcode: z.string().trim().max(300).optional(),
           }),
         )
         .min(1)
@@ -487,9 +698,23 @@ pharmacyRoutes.post("/purchases", manage, async (c) => {
       .bind(id, body.supplierId, body.invoiceNo, body.invoiceDate, body.orderId ?? null, r2(taxable), r2(gst), total, body.supplierTotal ?? null, body.note ?? null, me.id, ts),
   );
   if (body.orderId) stmts.push(db.prepare("UPDATE pharmacy_orders SET status = 'received', updated_at = ? WHERE id = ?").bind(ts, body.orderId));
-  stmts.push(auditStmt(db, me.id, "purchase", "pharmacy", id, { invoice: body.invoiceNo, lines: body.lines.length, total, supplierTotal: body.supplierTotal }));
+  // Scanned codes not linked yet are linked with the purchase; a code on another medicine is left alone and reported.
+  const codes = new Map<string, string>();
+  for (const l of body.lines) {
+    const key = l.barcode ? codeKey(l.barcode) : "";
+    if (key.length >= 4 && !isOwnCode(key) && !codes.has(key)) codes.set(key, l.itemId);
+  }
+  const taken = new Map((await codesTaken(db, [...codes.keys()])).map((t) => [t.code, t]));
+  const barcodeWarnings: string[] = [];
+  let linked = 0;
+  for (const [key, itemId] of codes) {
+    const t = taken.get(key);
+    if (!t) (stmts.push(linkStmt(db, key, itemId, me.id, ts)), linked++);
+    else if (t.item_id !== itemId) barcodeWarnings.push(`Barcode ${key} is linked to ${t.name}, not changed`);
+  }
+  stmts.push(auditStmt(db, me.id, "purchase", "pharmacy", id, { invoice: body.invoiceNo, lines: body.lines.length, total, supplierTotal: body.supplierTotal, barcodesLinked: linked || undefined }));
   await db.batch(stmts);
-  return c.json({ id, total }, 201);
+  return c.json({ id, total, linked, barcodeWarnings }, 201);
 });
 
 pharmacyRoutes.get("/purchases", manage, async (c) => {
@@ -656,6 +881,173 @@ pharmacyRoutes.post("/adjust", manage, async (c) => {
     if (/CHECK constraint/i.test(String(err))) throw new ApiError(409, "Stock changed meanwhile. Please try again.");
     throw err;
   }
+  return c.json({ ok: true });
+});
+
+// ─── Physical stock count (stock-taking by scanning) ──────────────────────
+// Staff count the shelf batch by batch; the count keeps, per batch, what was
+// counted and what the system showed at that moment. Applying it adjusts only
+// the counted batches by (counted − system), so bills made during the count
+// don't disturb it. Batches not counted are left as they are.
+
+type CountLine = { batchId: string; itemId: string; counted: number; system: number };
+
+async function countView(db: D1Database, id: string) {
+  const sc = await db
+    .prepare("SELECT sc.*, u.name AS created_name, a.name AS applied_name FROM stock_counts sc LEFT JOIN users u ON u.id = sc.created_by LEFT JOIN users a ON a.id = sc.applied_by WHERE sc.id = ?")
+    .bind(id)
+    .first<{ id: string; status: string; note: string | null; lines: string; created_at: string; created_name: string | null; applied_at: string | null; applied_name: string | null }>();
+  if (!sc) throw new ApiError(404, "Stock count not found");
+  const lines = JSON.parse(sc.lines) as CountLine[];
+  type B = { id: string; batch: string; expiry: string; qty: number; cost_unit: number; mrp_unit: number; item_id: string; name: string; strength: string; unit: string; form: string; pack_size: number };
+  const { results } = lines.length
+    ? await db
+        .prepare("SELECT b.id, b.batch, b.expiry, b.qty, b.cost_unit, b.mrp_unit, i.id AS item_id, i.name, i.strength, i.unit, i.form, i.pack_size FROM pharmacy_batches b JOIN pharmacy_items i ON i.id = b.item_id WHERE b.id IN (SELECT value FROM json_each(?))")
+        .bind(JSON.stringify(lines.map((l) => l.batchId)))
+        .all<B>()
+    : { results: [] as B[] };
+  const by = new Map(results.map((b) => [b.id, b]));
+  const out = lines.map((l) => {
+    const b = by.get(l.batchId);
+    const diff = l.counted - l.system;
+    return {
+      batchId: l.batchId,
+      itemId: l.itemId,
+      name: b?.name ?? "?",
+      strength: b?.strength ?? "",
+      unit: b?.unit ?? "",
+      form: b?.form ?? "",
+      packSize: b?.pack_size ?? 1,
+      batch: b?.batch ?? "?",
+      expiry: b?.expiry ?? "",
+      system: l.system,
+      counted: l.counted,
+      current: b?.qty ?? 0,
+      diff,
+      costUnit: b?.cost_unit ?? 0,
+      // Valued at cost (before GST), like the stock report.
+      value: r2(diff * (b?.cost_unit ?? 0)),
+    };
+  });
+  const sum = (f: (l: (typeof out)[number]) => number) => r2(out.reduce((s, l) => s + f(l), 0));
+  return {
+    count: { id: sc.id, status: sc.status, note: sc.note, createdAt: sc.created_at, createdName: sc.created_name, appliedAt: sc.applied_at, appliedName: sc.applied_name },
+    lines: out,
+    totals: {
+      lines: out.length,
+      shortUnits: sum((l) => Math.max(0, -l.diff)),
+      shortValue: sum((l) => (l.diff < 0 ? -l.value : 0)),
+      excessUnits: sum((l) => Math.max(0, l.diff)),
+      excessValue: sum((l) => (l.diff > 0 ? l.value : 0)),
+      netValue: sum((l) => l.value),
+    },
+  };
+}
+
+pharmacyRoutes.get("/stock-counts", manage, async (c) => {
+  const status = c.req.query("status");
+  const { results } = await c.env.DB.prepare(
+    `SELECT sc.id, sc.status, sc.note, sc.created_at, sc.applied_at, json_array_length(sc.lines) AS lines, u.name AS created_name
+     FROM stock_counts sc LEFT JOIN users u ON u.id = sc.created_by WHERE (? = '' OR sc.status = ?) ORDER BY sc.created_at DESC LIMIT 30`,
+  )
+    .bind(status ?? "", status ?? "")
+    .all();
+  return c.json({ counts: results });
+});
+
+/** Start a count, or carry on with the one already open (one count at a time). */
+pharmacyRoutes.post("/stock-counts", manage, async (c) => {
+  const body = await readJson(c, z.object({ note: z.string().trim().max(200).optional() }));
+  const db = c.env.DB;
+  const open = await db.prepare("SELECT id FROM stock_counts WHERE status = 'open' ORDER BY created_at DESC LIMIT 1").first<{ id: string }>();
+  if (open) return c.json({ id: open.id, existing: true });
+  const id = newId("cnt");
+  const me = c.get("user");
+  await db.batch([
+    db.prepare("INSERT INTO stock_counts (id, status, note, lines, created_by, created_at) VALUES (?, 'open', ?, '[]', ?, ?)").bind(id, body.note || null, me.id, nowIso()),
+    auditStmt(db, me.id, "stock_count_start", "pharmacy", id, { note: body.note }),
+  ]);
+  return c.json({ id }, 201);
+});
+
+pharmacyRoutes.get("/stock-counts/:id", manage, async (c) => c.json(await countView(c.env.DB, c.req.param("id"))));
+
+/** Save progress: the full list of counted batches. */
+pharmacyRoutes.put("/stock-counts/:id", manage, async (c) => {
+  const body = await readJson(c, z.object({ lines: z.array(z.object({ batchId: z.string().max(40), counted: z.number().int().min(0).max(1_000_000) })).max(1500) }));
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const sc = await db.prepare("SELECT status, lines FROM stock_counts WHERE id = ?").bind(id).first<{ status: string; lines: string }>();
+  if (!sc) throw new ApiError(404, "Stock count not found");
+  if (sc.status !== "open") throw new ApiError(409, `This count is already ${sc.status}`);
+  const old = new Map((JSON.parse(sc.lines) as CountLine[]).map((l) => [l.batchId, l]));
+  const want = new Map(body.lines.map((l) => [l.batchId, l.counted]));
+  const { results } = want.size
+    ? await db.prepare("SELECT id, item_id, qty FROM pharmacy_batches WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...want.keys()])).all<{ id: string; item_id: string; qty: number }>()
+    : { results: [] };
+  if (results.length !== want.size) throw new ApiError(422, "A batch in this count no longer exists. Refresh and try again.");
+  const now = new Map(results.map((b) => [b.id, b]));
+  const lines: CountLine[] = [...want].map(([batchId, counted]) => {
+    const prev = old.get(batchId);
+    const b = now.get(batchId)!;
+    // The system figure is taken when the batch is counted (or recounted), so sales after that don't show as a shortage.
+    return { batchId, itemId: b.item_id, counted, system: prev && prev.counted === counted ? prev.system : b.qty };
+  });
+  const r = await db.prepare("UPDATE stock_counts SET lines = ? WHERE id = ? AND status = 'open'").bind(JSON.stringify(lines), id).run();
+  if (!r.meta.changes) throw new ApiError(409, "This count was just applied or cancelled");
+  return c.json(await countView(db, id));
+});
+
+/**
+ * Apply: each difference becomes a stock adjustment. Same rule as /adjust:
+ * pharmacy staff may write off a shortage (with a reason); stock found extra
+ * is added only by the admin.
+ */
+pharmacyRoutes.post("/stock-counts/:id/apply", manage, async (c) => {
+  const body = await readJson(c, z.object({ reason: z.string().trim().min(3, "Write the reason").max(200) }));
+  const db = c.env.DB;
+  const me = c.get("user");
+  const v = await countView(db, c.req.param("id"));
+  if (v.count.status !== "open") throw new ApiError(409, `This count is already ${v.count.status}`);
+  const diffs = v.lines.filter((l) => l.diff !== 0);
+  if (diffs.some((l) => l.diff > 0) && !isAdmin(c)) {
+    throw new ApiError(403, "Some medicines are more than the system shows. Only the admin can add stock found on counting: ask the admin to apply this count.");
+  }
+  for (const l of diffs) {
+    if (l.current + l.diff < 0) throw new ApiError(409, `${l.name} batch ${l.batch}: only ${l.current} left now (sold meanwhile). Count it again.`);
+  }
+  const ts = nowIso();
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare("UPDATE stock_counts SET status = 'applied', applied_by = ?, applied_at = ?, note = CASE WHEN COALESCE(note, '') = '' THEN ? ELSE note || ' · ' || ? END WHERE id = ? AND status = 'open'")
+      .bind(me.id, ts, body.reason, body.reason, v.count.id),
+    assertChanged(db),
+  ];
+  for (const l of diffs) {
+    stmts.push(
+      db.prepare("UPDATE pharmacy_batches SET qty = qty + ? WHERE id = ?").bind(l.diff, l.batchId),
+      db
+        .prepare("INSERT INTO pharmacy_moves (at, item_id, batch_id, qty, kind, ref_id, note, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(ts, l.itemId, l.batchId, l.diff, l.diff < 0 && l.expiry < currentMonth() ? "expired" : "adjust", v.count.id, `Stock count: ${body.reason}`, me.id),
+    );
+  }
+  stmts.push(auditStmt(db, me.id, "stock_count_apply", "pharmacy", v.count.id, { reason: body.reason, lines: v.lines.length, adjusted: diffs.length, shortValue: v.totals.shortValue, excessValue: v.totals.excessValue }));
+  try {
+    await db.batch(stmts);
+  } catch (err) {
+    if (isGuardError(err)) throw new ApiError(409, "This count was just applied or cancelled");
+    if (/CHECK constraint/i.test(String(err))) throw new ApiError(409, "Stock changed meanwhile. Please try again.");
+    throw err;
+  }
+  return c.json({ ok: true, adjusted: diffs.length, shortValue: v.totals.shortValue, excessValue: v.totals.excessValue });
+});
+
+pharmacyRoutes.post("/stock-counts/:id/cancel", manage, async (c) => {
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const r = await db.prepare("UPDATE stock_counts SET status = 'cancelled' WHERE id = ? AND status = 'open'").bind(id).run();
+  if (!r.meta.changes) throw new ApiError(409, "This count is not open");
+  await auditStmt(db, c.get("user").id, "stock_count_cancel", "pharmacy", id, {}).run();
   return c.json({ ok: true });
 });
 

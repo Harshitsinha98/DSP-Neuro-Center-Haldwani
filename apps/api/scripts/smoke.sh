@@ -25,5 +25,7 @@ for f in scripts/smoke-area-*.mjs; do
   [ -e "$f" ] || continue
   if [ -n "${SMOKE_ONLY:-}" ] && [ "$f" != "scripts/smoke-area-$SMOKE_ONLY.mjs" ]; then continue; fi
   echo "── $f"
+  # All smoke logins come from one address; clear the login rate limit so each area starts fresh.
+  npx wrangler d1 execute dsp_neuro --local --persist-to "$SMOKE_STATE" --command "DELETE FROM login_attempts WHERE key LIKE 'login:%'" >/dev/null 2>&1 || true
   ADMIN_USER=smokeadmin node "$f"
 done

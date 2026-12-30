@@ -13,6 +13,7 @@ import Receipt from "./pages/Receipt";
 import RxView from "./pages/RxView";
 import PharmacyBill from "./pages/PharmacyBill";
 import LabInvoicePage from "./pages/LabInvoice";
+import Labels from "./pages/Labels";
 
 // Screens load when first opened, so the phone starts faster.
 const Bookings = lazy(() => import("./pages/Bookings"));
@@ -28,6 +29,8 @@ const RxEdit = lazy(() => import("./pages/RxEdit"));
 const RxWrite = lazy(() => import("./pages/RxEdit").then((m) => ({ default: m.RxWrite })));
 const Pharmacy = lazy(() => import("./pages/Pharmacy"));
 const Tv = lazy(() => import("./pages/Tv"));
+// Phone side of "Phone as scanner": full screen, no menu.
+const PhoneScan = lazy(() => import("./pages/PhoneScan"));
 
 function PageLoading() {
   return (
@@ -92,6 +95,16 @@ export default function App() {
         <Route path="/visits/:id/rx" element={<Guard perm="records.clinical"><RxWrite /></Guard>} />
         <Route path="/pharmacy/bill/:id" element={<PharmacyBill />} />
         <Route path="/lab-invoice/:id" element={<LabInvoicePage />} />
+        {/* Barcode stickers print page; checks login and pharmacy.manage itself. */}
+        <Route path="/pharmacy/labels" element={<Labels />} />
+        <Route
+          path="/scan"
+          element={
+            <Suspense fallback={<div className="min-h-dvh bg-paper" />}>
+              <PhoneScan />
+            </Suspense>
+          }
+        />
         <Route path="/pharmacy" element={<Guard perm="pharmacy.manage"><Pharmacy /></Guard>} />
         <Route path="/" element={<Home />} />
         <Route path="/doctor" element={<Guard perm="records.clinical"><Doctor /></Guard>} />

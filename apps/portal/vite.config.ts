@@ -30,7 +30,14 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/api\//],
         // Web push: shows buzzes and new tasks when the portal is closed (public/push-sw.js).
         importScripts: ["/push-sw.js"],
+        // The camera barcode reader (≈1 MB, components/CameraScan.tsx) is fetched on first scan, not on install.
+        globIgnores: ["**/*.wasm"],
         runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*\.wasm$/,
+            handler: "CacheFirst",
+            options: { cacheName: "wasm", expiration: { maxEntries: 4, maxAgeSeconds: 365 * 86_400 }, cacheableResponse: { statuses: [0, 200] } },
+          },
           {
             // Fonts (Hindi and English) are cached on first use, so the next start is fast and offline-safe.
             urlPattern: /\.woff2$/,

@@ -3,14 +3,16 @@
  * bills, stock, purchase entry, order list and purchase orders, GST reports.
  */
 import { addDays, formatDateLong, istNow } from "@dsp/shared";
-import { ArrowRight, ArrowUUpLeft, CashRegister, DownloadSimple, FileArrowUp, Package, Pill, Plus, Printer, Receipt, ShoppingCart, Truck, WhatsappLogo } from "@phosphor-icons/react";
+import { ArrowRight, ArrowUUpLeft, Barcode, CashRegister, ClipboardText, DownloadSimple, FileArrowUp, Package, Pill, Plus, Printer, Receipt, ShoppingCart, Tag, Trash, Truck, WhatsappLogo } from "@phosphor-icons/react";
 import { motion } from "motion/react";
-import { useMemo, useState } from "react";
-import { BillMaker, ItemSearch, rupee, type PhItem } from "../components/PharmacyBill";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BillMaker, rupee } from "../components/PharmacyBill";
+import { FORMS, ItemSearch, ItemSheet, lookupScan, packWord, ScanLink, ScanTools, UNIT_FOR, type PhItem, type ScanBatch, type ScanResult } from "../components/ScanLink";
 import { Empty, Field, Hi, PageHead, Sheet, Skeleton, Toggle, useAsync, useDialog, useToast } from "../components/ui";
-import { get, patch, post, put } from "../lib/api";
+import { del, get, patch, post, put } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useOnLive } from "../lib/live";
+import { looksLikeCode, playBeep, useBarcodeScanner } from "../lib/scanner";
 
 const TABS = [
   ["counter", "Counter"],
@@ -23,9 +25,6 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
-const FORMS = ["tablet", "capsule", "syrup", "suspension", "injection", "cream", "ointment", "gel", "drops", "powder", "inhaler", "other"];
-/** Counting unit for each form, so stock reads "40 cap" or "3 bottle". */
-const UNIT_FOR: Record<string, string> = { tablet: "tab", capsule: "cap", syrup: "bottle", suspension: "bottle", injection: "vial", cream: "tube", ointment: "tube", gel: "tube", drops: "bottle", powder: "sachet", inhaler: "inhaler", other: "unit" };
 const fmtExp = (e: string | null) => (e ? `${e.slice(5, 7)}/${e.slice(2, 4)}` : "—");
 const monthsLeft = (e: string) => (Number(e.slice(0, 4)) - Number(istNow().date.slice(0, 4))) * 12 + Number(e.slice(5, 7)) - Number(istNow().date.slice(5, 7));
 
@@ -66,14 +65,24 @@ function Counter() {
   const reorder = useAsync(() => get<{ items: unknown[] }>("/pharmacy/reports/reorder"), []);
   const expiry = useAsync(() => get<{ batches: { expired: boolean }[] }>("/pharmacy/reports/expiry"), []);
   const [closeOpen, setCloseOpen] = useState(false);
+  // Marg-style quick billing: a scan with no bill open starts a counter bill with that medicine.
+  const [firstScan, setFirstScan] = useState<string | undefined>();
+  const startWithScan = (raw: string) => (setFirstScan(raw), setWalkIn(true));
+  useBarcodeScanner(startWithScan, { enabled: !visit && !walkIn && !closeOpen });
+  // A phone paired here keeps working while a bill is open: its scans go into that bill.
+  const intoBill = useRef<((raw: string) => void) | null>(null);
+  const onCounterCode = (raw: string) => (intoBill.current ? intoBill.current(raw) : startWithScan(raw));
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="display text-2xl">From the doctors</h2>
-          <button type="button" className="btn btn-primary" onClick={() => setWalkIn(true)}>
+          <button type="button" className="btn btn-primary" onClick={() => (setFirstScan(undefined), setWalkIn(true))}>
             <Plus size={18} /> Counter bill<Hi>काउंटर बिल</Hi>
           </button>
+        </div>
+        <div className="mb-4">
+          <ScanTools onCode={onCounterCode} hint="scan a medicine to start a counter bill" />
         </div>
         {!tasks.data ? (
           <Skeleton className="h-40" />
@@ -119,8 +128,8 @@ function Counter() {
         </button>
       </aside>
       {closeOpen && <DayCloseSheet onClose={() => setCloseOpen(false)} />}
-      {visit && <BillMaker appointmentId={visit} onClose={() => setVisit(null)} onDone={() => (setVisit(null), tasks.reload())} />}
-      {walkIn && <BillMaker onClose={() => setWalkIn(false)} onDone={() => setWalkIn(false)} />}
+      {visit && <BillMaker appointmentId={visit} scanInto={intoBill} onClose={() => setVisit(null)} onDone={() => (setVisit(null), tasks.reload())} />}
+      {walkIn && <BillMaker initialScan={firstScan} scanInto={intoBill} onClose={() => setWalkIn(false)} onDone={() => setWalkIn(false)} />}
     </div>
   );
 }
@@ -226,17 +235,54 @@ function DayCloseSheet({ onClose }: { onClose: () => void }) {
 // ─── Stock ────────────────────────────────────────────────────────────────
 
 function Stock() {
+  const toast = useToast();
   const [q, setQ] = useState("");
-  const items = useAsync(() => get<{ items: PhItem[] }>(`/pharmacy/items?q=${encodeURIComponent(q)}`), [q]);
+  const items = useAsync(() => get<{ items: PhItem[] }>(`/pharmacy/items?q=${encodeURIComponent(looksLikeCode(q) ? "" : q)}`), [q]);
   const [edit, setEdit] = useState<PhItem | "new" | null>(null);
-  const [detail, setDetail] = useState<string | null>(null);
+  // batchId: the batch a scanned code names, highlighted in the detail.
+  const [detail, setDetail] = useState<{ id: string; batchId?: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const [countOpen, setCountOpen] = useState(false);
+  const [lastScan, setLastScan] = useState<string | null>(null);
+  // Stock look-up by scanning: opens the medicine with the scanned batch marked.
+  const onScan = async (raw: string) => {
+    setLastScan(raw.replace(/\u001d/g, "␝"));
+    try {
+      const r = await lookupScan(raw);
+      if (r.match === "none" || !r.item) {
+        playBeep(false);
+        setLink(raw);
+        return;
+      }
+      playBeep(true);
+      setDetail({ id: r.item.id, batchId: r.batch?.id });
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+  useBarcodeScanner(onScan, { enabled: !edit && !detail && !importOpen && !link && !countOpen });
   return (
     <div>
+      <div className="mb-3">
+        <ScanTools onCode={onScan} label="Pharmacy stock" hint="scan a strip to see its stock and batches" last={lastScan} />
+      </div>
       <div className="mb-4 flex flex-wrap gap-2">
-        <input className="input max-w-sm" placeholder="Search by brand or salt" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input
+          className="input max-w-sm"
+          placeholder="Search by brand or salt, or scan"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && looksLikeCode(q)) (e.preventDefault(), void onScan(q.trim()), setQ(""));
+          }}
+        />
         <button type="button" className="btn btn-primary" onClick={() => setEdit("new")}>
           <Plus size={16} /> Add medicine
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={() => setCountOpen(true)}>
+          <ClipboardText size={16} /> Count stock
         </button>
         <button type="button" className="btn btn-ghost" onClick={() => setImportOpen(true)}>
           <FileArrowUp size={16} /> Import from Excel (CSV)
@@ -262,18 +308,18 @@ function Stock() {
               {items.data.items.map((i) => (
                 <tr key={i.id} className={i.active ? "" : "opacity-50"}>
                   <td className="px-3 py-2.5">
-                    <button type="button" className="text-left font-semibold hover:text-ember" onClick={() => setDetail(i.id)}>
+                    <button type="button" className="text-left font-semibold hover:text-ember" onClick={() => setDetail({ id: i.id })}>
                       {i.name} <span className="font-normal text-muted">{i.strength}</span>
                     </button>
                     {i.schedule && <span className="chip ml-1.5 bg-ember-soft text-ember-deep">Sch {i.schedule}</span>}
                   </td>
                   <td className="px-3 py-2.5 text-muted">{i.generic}</td>
                   <td className="px-3 py-2.5">
-                    <button type="button" onClick={() => setDetail(i.id)} className={`font-semibold whitespace-nowrap hover:underline ${i.stock <= i.reorderLevel ? "text-ember-deep" : ""}`} title="Batches and add stock">
+                    <button type="button" onClick={() => setDetail({ id: i.id })} className={`font-semibold whitespace-nowrap hover:underline ${i.stock <= i.reorderLevel ? "text-ember-deep" : ""}`} title="Batches and add stock">
                       {i.stock} {i.unit}
                     </button>
                     {i.stock === 0 && (
-                      <button type="button" onClick={() => setDetail(i.id)} className="block text-xs font-semibold text-sky hover:underline">
+                      <button type="button" onClick={() => setDetail({ id: i.id })} className="block text-xs font-semibold text-sky hover:underline">
                         + Add stock
                       </button>
                     )}
@@ -295,121 +341,58 @@ function Stock() {
         </div>
       )}
       {edit && <ItemSheet item={edit === "new" ? null : edit} onClose={() => setEdit(null)} onSaved={() => (setEdit(null), items.reload())} />}
-      {detail && <ItemDetail id={detail} onClose={() => (setDetail(null), items.reload())} />}
+      {detail && <ItemDetail id={detail.id} highlight={detail.batchId} onClose={() => (setDetail(null), items.reload())} />}
       {importOpen && <ImportSheet onClose={() => (setImportOpen(false), items.reload())} />}
+      {link && <ScanLink raw={link} onClose={() => setLink(null)} onLinked={(item) => (setLink(null), setDetail({ id: item.id }), items.reload())} />}
+      {countOpen && <StockCountSheet onClose={() => (setCountOpen(false), items.reload())} />}
     </div>
   );
 }
 
-function ItemSheet({ item, onClose, onSaved }: { item: PhItem | null; onClose: () => void; onSaved: () => void }) {
-  const toast = useToast();
-  const [f, setF] = useState({
-    name: item?.name ?? "",
-    generic: item?.generic ?? "",
-    strength: item?.strength ?? "",
-    form: item?.form ?? "tablet",
-    packSize: item?.packSize ?? 10,
-    unit: item?.unit ?? "tab",
-    manufacturer: item?.manufacturer ?? "",
-    hsn: item?.hsn ?? "3004",
-    gstRate: item?.gstRate ?? 12,
-    mrp: item?.mrp ?? null,
-    schedule: item?.schedule ?? "",
-    reorderLevel: item?.reorderLevel ?? 0,
-    rack: item?.rack ?? "",
-    active: item?.active ?? true,
-  });
-  const set = (k: keyof typeof f, v: unknown) => setF({ ...f, [k]: v });
-  return (
-    <Sheet open onClose={onClose} title={item ? `Edit ${item.name}` : "Add medicine"} wide>
-      <form
-        className="grid gap-3 sm:grid-cols-6"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            if (item) await put(`/pharmacy/items/${item.id}`, f);
-            else await post("/pharmacy/items", f);
-            toast("Saved");
-            onSaved();
-          } catch (err) {
-            toast(err instanceof Error ? err.message : String(err), "error");
-          }
-        }}
-      >
-        <Field label="Brand name" className="sm:col-span-3">
-          <input className="input" required value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Pregaba 75" />
-        </Field>
-        <Field label="Strength" className="sm:col-span-1">
-          <input className="input" value={f.strength} onChange={(e) => set("strength", e.target.value)} placeholder="75 mg" />
-        </Field>
-        <Field label="Form" className="sm:col-span-2">
-          <select className="input" value={f.form} onChange={(e) => setF({ ...f, form: e.target.value, unit: UNIT_FOR[e.target.value] ?? f.unit })}>
-            {FORMS.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Salt (generic)" hint="Doctors find it by this too" className="sm:col-span-4">
-          <input className="input" value={f.generic} onChange={(e) => set("generic", e.target.value)} placeholder="Pregabalin 75 mg" />
-        </Field>
-        <Field label="Company" className="sm:col-span-2">
-          <input className="input" value={f.manufacturer} onChange={(e) => set("manufacturer", e.target.value)} />
-        </Field>
-        <Field label="Units per pack" className="sm:col-span-1">
-          <input className="input num" inputMode="numeric" value={f.packSize} onChange={(e) => set("packSize", Number(e.target.value.replace(/\D/g, "")) || 1)} />
-        </Field>
-        <Field label="Unit" className="sm:col-span-1">
-          <input className="input" value={f.unit} onChange={(e) => set("unit", e.target.value)} placeholder="tab / ml / bottle" />
-        </Field>
-        <Field label="MRP per pack ₹" className="sm:col-span-1">
-          <input className="input num" inputMode="decimal" value={f.mrp ?? ""} onChange={(e) => set("mrp", e.target.value === "" ? null : Number(e.target.value))} />
-        </Field>
-        <Field label="GST %" className="sm:col-span-1">
-          <select className="input" value={f.gstRate} onChange={(e) => set("gstRate", Number(e.target.value))}>
-            {[0, 5, 12, 18, 28].map((x) => (
-              <option key={x} value={x}>
-                {x}%
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="HSN" className="sm:col-span-1">
-          <input className="input num" value={f.hsn} onChange={(e) => set("hsn", e.target.value.replace(/\D/g, ""))} />
-        </Field>
-        <Field label="Schedule" className="sm:col-span-1">
-          <select className="input" value={f.schedule} onChange={(e) => set("schedule", e.target.value)}>
-            {["", "G", "H", "H1", "X"].map((x) => (
-              <option key={x} value={x}>
-                {x || "None"}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Order when stock falls to" hint="In units; 0 = use sales pace" className="sm:col-span-2">
-          <input className="input num" inputMode="numeric" value={f.reorderLevel} onChange={(e) => set("reorderLevel", Number(e.target.value.replace(/\D/g, "")) || 0)} />
-        </Field>
-        <Field label="Rack" className="sm:col-span-2">
-          <input className="input" value={f.rack} onChange={(e) => set("rack", e.target.value)} />
-        </Field>
-        <div className="sm:col-span-2 sm:pt-6">
-          <Toggle checked={f.active} onChange={(v) => set("active", v)} label="In use" />
-        </div>
-        <p className="text-xs text-faint sm:col-span-6">Stock is not entered here. After saving, click the stock number to add stock, or use Purchase entry for a distributor bill.</p>
-        <button type="submit" className="btn btn-primary sm:col-span-6">
-          Save medicine
-        </button>
-      </form>
-    </Sheet>
-  );
-}
+type ItemCode = { code: string; pack_units: number; source: "mfr" | "own"; batch_id: string | null; batch: string | null; expiry: string | null; created_at: string; created_name: string | null };
 
-function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
+function ItemDetail({ id, highlight, onClose }: { id: string; highlight?: string; onClose: () => void }) {
   const toast = useToast();
   // Stock goes up only through a supplier bill; the admin can add opening stock or a counting surplus.
   const admin = useAuth().user?.role === "admin";
+  const codes = useAsync(() => get<{ barcodes: ItemCode[] }>(`/pharmacy/items/${id}/barcodes`), [id]);
+  const [newCode, setNewCode] = useState("");
+  const [mark, setMark] = useState(highlight);
+  const markRef = useRef<HTMLLIElement>(null);
+  const linkCode = async (raw: string) => {
+    try {
+      await post("/pharmacy/barcodes", { code: raw, itemId: id });
+      playBeep(true);
+      toast("Barcode linked");
+      setNewCode("");
+      codes.reload();
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+  // A scan while this is open: this medicine's code marks its batch; a new code is linked here.
+  useBarcodeScanner(async (raw) => {
+    try {
+      const r = await lookupScan(raw);
+      if (r.match === "none") return linkCode(raw);
+      if (r.item?.id !== id) {
+        playBeep(false);
+        return toast(`This barcode belongs to ${r.item?.name ?? "another medicine"}`, "error");
+      }
+      playBeep(true);
+      setMark(r.batch?.id);
+      if (!r.batch) toast("Already linked to this medicine");
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  });
   const d = useAsync(() => get<{ item: PhItem; batches: { id: string; batch: string; expiry: string; qty: number; mrp_unit: number; cost_unit: number }[]; moves: { id: number; at: string; qty: number; kind: string; note: string | null; user_name: string | null }[] }>(`/pharmacy/items/${id}`), [id]);
   const [adj, setAdj] = useState<{ batchId: string; qty: string; kind: "adjust" | "expired"; note: string } | null>(null);
   const [add, setAdd] = useState({ batch: "", expiry: "", qty: "", mrpPack: "", costPack: "" });
+  // Bring the scanned batch into view once the batches are on screen.
+  useEffect(() => markRef.current?.scrollIntoView({ block: "nearest" }), [mark, d.data]);
   return (
     <Sheet open onClose={onClose} title={d.data ? `${d.data.item.name} ${d.data.item.strength}` : "Medicine"} wide>
       {!d.data ? (
@@ -420,20 +403,72 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
             <p className="label">Batches in stock</p>
             <ul className="divide-y divide-rule rounded-2xl ring-1 ring-rule">
               {d.data.batches.map((b) => (
-                <li key={b.id} className="num flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                <li key={b.id} ref={b.id === mark ? markRef : undefined} className={`num flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm ${b.id === mark ? "bg-sky-soft" : ""}`}>
                   <span>
                     <b>{b.batch}</b> · exp {fmtExp(b.expiry)} {monthsLeft(b.expiry) < 0 && <span className="chip bg-ember-soft text-ember-deep">expired</span>}
+                    {b.id === mark && <span className="chip ml-1.5 bg-sky text-white">scanned</span>}
                   </span>
                   <span>
                     {b.qty} {d.data!.item.unit} · MRP {rupee(b.mrp_unit)}/{d.data!.item.unit} · cost {rupee(b.cost_unit)}
                   </span>
-                  <button type="button" className="text-xs font-semibold text-ink-2 hover:text-ember" onClick={() => setAdj({ batchId: b.id, qty: "", kind: monthsLeft(b.expiry) < 0 ? "expired" : "adjust", note: "" })}>
-                    Adjust
-                  </button>
+                  <span className="flex items-center gap-3">
+                    <a href={`/pharmacy/labels?batches=${encodeURIComponent(b.id)}`} target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-2 hover:text-ember">
+                      <Tag size={14} /> Print labels
+                    </a>
+                    <button type="button" className="text-xs font-semibold text-ink-2 hover:text-ember" onClick={() => setAdj({ batchId: b.id, qty: "", kind: monthsLeft(b.expiry) < 0 ? "expired" : "adjust", note: "" })}>
+                      Adjust
+                    </button>
+                  </span>
                 </li>
               ))}
               {d.data.batches.length === 0 && <li className="px-4 py-3 text-sm text-faint">Out of stock</li>}
             </ul>
+          </div>
+          <div>
+            <p className="label">Barcodes</p>
+            <ul className="divide-y divide-rule rounded-2xl ring-1 ring-rule">
+              {(codes.data?.barcodes ?? []).map((c) => (
+                <li key={c.code} className="num flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-sm">
+                  <span className="flex items-center gap-2">
+                    <Barcode size={16} className="text-muted" />
+                    <span className="font-mono">{c.code}</span>
+                    <span className={`chip ${c.source === "own" ? "bg-sky-soft text-sky" : "bg-paper-2 text-muted"}`}>{c.source === "own" ? `our sticker · ${c.batch ?? "batch"}` : "company"}</span>
+                  </span>
+                  <span className="text-xs text-muted">{c.pack_units ? `${c.pack_units} ${d.data!.item.unit} per scan` : `1 ${packWord(d.data!.item.form)} per scan`}</span>
+                  {(c.source === "mfr" || admin) && (
+                    <button
+                      type="button"
+                      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-ember-soft hover:text-ember-deep"
+                      aria-label={`Remove barcode ${c.code}`}
+                      onClick={async () => {
+                        try {
+                          await del(`/pharmacy/barcodes/${encodeURIComponent(c.code)}`);
+                          toast("Barcode removed");
+                          codes.reload();
+                        } catch (e) {
+                          toast(e instanceof Error ? e.message : String(e), "error");
+                        }
+                      }}
+                    >
+                      <Trash size={15} />
+                    </button>
+                  )}
+                </li>
+              ))}
+              {codes.data?.barcodes.length === 0 && <li className="px-4 py-2.5 text-sm text-faint">No barcode yet. Scan the strip now to link it.</li>}
+            </ul>
+            <form
+              className="mt-2 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newCode.trim()) void linkCode(newCode.trim());
+              }}
+            >
+              <input className="input num font-mono" value={newCode} onChange={(e) => setNewCode(e.target.value)} placeholder="Scan, or type the number under the bars" autoComplete="off" spellCheck={false} />
+              <button type="submit" className="btn btn-ghost shrink-0" disabled={!newCode.trim()}>
+                <Plus size={16} /> Link
+              </button>
+            </form>
           </div>
           {!admin && <p className="rounded-2xl bg-paper-2 px-4 py-3 text-sm text-muted">New stock comes in through Purchase entry. Opening stock or stock found on counting is added by the admin.</p>}
           <div className={`rounded-2xl bg-sky-soft/60 p-4 ${admin ? "" : "hidden"}`}>
@@ -528,6 +563,310 @@ function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
+// ─── Physical stock count ─────────────────────────────────────────────────
+
+type CountRow = { batchId: string; itemId: string; name: string; strength: string; unit: string; form: string; packSize: number; batch: string; expiry: string; system: number; counted: number; current: number; diff: number; costUnit: number; value: number };
+type CountData = {
+  count: { id: string; status: string; note: string | null; createdAt: string; createdName: string | null; appliedAt: string | null; appliedName: string | null };
+  lines: CountRow[];
+  totals: { lines: number; shortUnits: number; shortValue: number; excessUnits: number; excessValue: number; netValue: number };
+};
+/** What staff have counted so far (the system figure comes back from the server on each save). */
+type CountEdit = { batchId: string; itemId: string; name: string; unit: string; packSize: number; form?: string; batch: string; expiry: string; counted: number };
+
+/**
+ * Stock-taking by scanning: each scan adds one strip (or what the code is
+ * linked as) to that batch's count; a code without a batch asks which batch.
+ * Progress is saved as you go, so a count can run over several days.
+ */
+function StockCountSheet({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const dialog = useDialog();
+  const admin = useAuth().user?.role === "admin";
+  const [data, setData] = useState<CountData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [note, setNote] = useState("");
+  const [edits, setEdits] = useState<CountEdit[]>([]);
+  const editsRef = useRef(edits);
+  editsRef.current = edits;
+  const [dirty, setDirty] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [pick, setPick] = useState<{ item: PhItem; batches: ScanBatch[]; units: number } | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState<string | null>(null);
+  const [review, setReview] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const chain = useRef(Promise.resolve());
+
+  const load = (v: CountData) => {
+    setData(v);
+    setEdits(v.lines.map((l) => ({ batchId: l.batchId, itemId: l.itemId, name: `${l.name} ${l.strength}`.trim(), unit: l.unit, packSize: l.packSize, form: l.form, batch: l.batch, expiry: l.expiry, counted: l.counted })));
+  };
+  useEffect(() => {
+    get<{ counts: { id: string }[] }>("/pharmacy/stock-counts?status=open")
+      .then(async (r) => (r.counts[0] ? load(await get<CountData>(`/pharmacy/stock-counts/${r.counts[0].id}`)) : null))
+      .catch((e) => toast(e.message, "error"))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const open = data?.count.status === "open";
+  // Saved one after another, each with the full list, so the last edit always wins.
+  const save = () => {
+    const id = data?.count.id;
+    if (!id) return chain.current;
+    chain.current = chain.current.then(async () => {
+      setSaving(true);
+      try {
+        const v = await put<CountData>(`/pharmacy/stock-counts/${id}`, { lines: editsRef.current.map((l) => ({ batchId: l.batchId, counted: l.counted })) });
+        setData(v);
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e), "error");
+      } finally {
+        setSaving(false);
+      }
+    });
+    return chain.current;
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const t = setTimeout(() => void save(), 700);
+    return () => clearTimeout(t);
+  }, [dirty]);
+
+  const putEdits = (next: CountEdit[]) => ((editsRef.current = next), setEdits(next), setDirty((n) => n + 1));
+  /** Add units to a batch's count (a new line goes to the top). */
+  function bump(item: PhItem, b: ScanBatch, units: number) {
+    const ls = editsRef.current;
+    const i = ls.findIndex((l) => l.batchId === b.id);
+    if (i >= 0) putEdits(ls.map((l, j) => (j === i ? { ...l, counted: l.counted + units } : l)));
+    else putEdits([{ batchId: b.id, itemId: item.id, name: `${item.name} ${item.strength}`.trim(), unit: item.unit, packSize: item.packSize, form: item.form, batch: b.batch, expiry: b.expiry, counted: units }, ...ls]);
+    setFlash(b.id);
+    setTimeout(() => setFlash((f) => (f === b.id ? null : f)), 900);
+    if (units) playBeep(true);
+  }
+  function choose(r: Pick<ScanResult, "item" | "batch" | "batches">, units: number) {
+    const item = r.item!;
+    if (r.batch) return bump(item, r.batch, units);
+    if (r.batches.length === 1) return bump(item, r.batches[0]!, units);
+    if (!r.batches.length) {
+      playBeep(false);
+      return toast(`${item.name}: no batch in stock in the system. Stock found on counting is added by the admin (Stock → medicine → Add stock).`, "error");
+    }
+    setPick({ item, batches: r.batches, units });
+  }
+  async function onScan(raw: string) {
+    if (!open) return;
+    setLastScan(raw.replace(/\u001d/g, "␝"));
+    try {
+      const r = await lookupScan(raw);
+      if (r.match === "none" || !r.item) {
+        playBeep(false);
+        return setLink(raw);
+      }
+      choose(r, r.packUnits ?? r.item.packSize);
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
+  useBarcodeScanner(onScan, { enabled: open && !pick && !link && !review });
+
+  const sys = new Map((data?.lines ?? []).map((l) => [l.batchId, l]));
+  const diffs = (data?.lines ?? []).filter((l) => l.diff !== 0);
+  const t = data?.totals;
+
+  return (
+    <Sheet open onClose={onClose} title="Count stock" wide>
+      {loading ? (
+        <Skeleton className="h-60" />
+      ) : !data || data.count.status !== "open" ? (
+        <div className="space-y-4">
+          {data?.count.status === "applied" && (
+            <p className="rounded-2xl bg-sage-soft px-4 py-3 text-sm text-sage">
+              Count applied. Shortage {rupee(data.totals.shortValue)}, extra {rupee(data.totals.excessValue)} (at cost).
+            </p>
+          )}
+          <p className="text-sm text-muted">Count the shelf batch by batch: scan each strip (or type the number). Only the batches you count are changed; the rest stay as they are.</p>
+          <Field label="Note (optional)">
+            <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Rack A–C, June" />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary w-full"
+            onClick={async () => {
+              try {
+                const r = await post<{ id: string }>("/pharmacy/stock-counts", { note: note.trim() || undefined });
+                load(await get<CountData>(`/pharmacy/stock-counts/${r.id}`));
+              } catch (e) {
+                toast(e instanceof Error ? e.message : String(e), "error");
+              }
+            }}
+          >
+            <ClipboardText size={18} /> Start counting
+          </button>
+        </div>
+      ) : review ? (
+        <div className="space-y-4">
+          <p className="text-sm text-muted">These batches will be corrected to what you counted. Batches not counted are left unchanged.</p>
+          <dl className="num grid grid-cols-3 gap-2 text-sm">
+            {[
+              ["Batches counted", String(t?.lines ?? 0)],
+              ["Shortage (at cost)", `${t?.shortUnits ?? 0} units · ${rupee(t?.shortValue ?? 0)}`],
+              ["Extra (at cost)", `${t?.excessUnits ?? 0} units · ${rupee(t?.excessValue ?? 0)}`],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl bg-paper-2 px-3 py-2">
+                <dt className="text-xs text-muted">{k}</dt>
+                <dd className="font-semibold">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <ul className="num max-h-72 divide-y divide-rule overflow-auto rounded-2xl text-sm ring-1 ring-rule">
+            {diffs.map((l) => (
+              <li key={l.batchId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+                <span>
+                  <b>
+                    {l.name} {l.strength}
+                  </b>{" "}
+                  · {l.batch} · exp {fmtExp(l.expiry)}
+                  <span className="block text-xs text-muted">
+                    System {l.system} · counted {l.counted} {l.unit}
+                  </span>
+                </span>
+                <span className={`font-semibold ${l.diff < 0 ? "text-ember-deep" : "text-sage"}`}>
+                  {l.diff < 0 ? `${-l.diff} short` : `${l.diff} extra`} · {rupee(Math.abs(l.value))}
+                </span>
+              </li>
+            ))}
+            {diffs.length === 0 && <li className="px-4 py-3 text-faint">Everything counted matches the system.</li>}
+          </ul>
+          {(t?.excessUnits ?? 0) > 0 && !admin && <p className="rounded-2xl bg-amber-soft px-4 py-3 text-sm text-amber">Some batches have more than the system shows. Only the admin can add stock found on counting: ask the admin to apply this count, or correct those numbers.</p>}
+          <Field label="Reason (needed)">
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Monthly stock count" />
+          </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="btn btn-ghost" onClick={() => setReview(false)}>
+              Back to counting
+            </button>
+            <button
+              type="button"
+              className="btn btn-ember"
+              disabled={busy || reason.trim().length < 3 || ((t?.excessUnits ?? 0) > 0 && !admin)}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const r = await post<{ adjusted: number }>(`/pharmacy/stock-counts/${data.count.id}/apply`, { reason: reason.trim() });
+                  toast(`Stock corrected for ${r.adjusted} batch(es)`);
+                  load(await get<CountData>(`/pharmacy/stock-counts/${data.count.id}`));
+                  setReview(false);
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Applying…" : `Apply ${diffs.length} correction(s)`}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <ScanTools onCode={onScan} label="Stock count" hint="each scan adds one strip to that batch" last={lastScan} />
+          <ItemSearch
+            onPick={async (item) => {
+              try {
+                const d = await get<{ batches: { id: string; batch: string; expiry: string; qty: number; mrp_unit: number; gst_rate: number }[] }>(`/pharmacy/items/${item.id}`);
+                const cur = istNow().date.slice(0, 7);
+                // Picked by name: add the batch with 0 counted and type the number.
+                choose({ item, batch: null, batches: d.batches.map((b) => ({ id: b.id, batch: b.batch, expiry: b.expiry, qty: b.qty, mrpUnit: b.mrp_unit, gstRate: b.gst_rate, expired: b.expiry < cur, sellable: b.expiry > cur })) }, 0);
+              } catch (e) {
+                toast(e instanceof Error ? e.message : String(e), "error");
+              }
+            }}
+            onCode={onScan}
+            placeholder="Or find a medicine by name"
+          />
+          {pick && (
+            <div className="rounded-2xl bg-sky-soft/70 p-3">
+              <p className="mb-2 text-sm font-semibold">
+                Which batch of {pick.item.name}? <span className="font-normal text-muted">(the code doesn't say)</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {pick.batches.map((b) => (
+                  <button key={b.id} type="button" className="btn btn-ghost btn-sm num bg-card" onClick={() => (bump(pick.item, b, pick.units), setPick(null))}>
+                    {b.batch} · exp {fmtExp(b.expiry)} · {b.qty} {pick.item.unit}
+                  </button>
+                ))}
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPick(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="flex items-center justify-between text-xs text-muted">
+            <span>
+              {edits.length} batch(es) counted{data.count.note ? ` · ${data.count.note}` : ""} · started {new Date(data.count.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}
+              {data.count.createdName ? ` by ${data.count.createdName}` : ""}
+            </span>
+            <span>{saving ? "Saving…" : dirty ? "Saved" : ""}</span>
+          </div>
+          <ul className="num max-h-[45dvh] divide-y divide-rule overflow-auto rounded-2xl text-sm ring-1 ring-rule">
+            {edits.map((l) => {
+              const s = sys.get(l.batchId);
+              const diff = s && s.counted === l.counted ? s.diff : null;
+              return (
+                <li key={l.batchId} className={`grid grid-cols-[1fr_5.5rem_5rem_2rem] items-center gap-2 px-3 py-2 transition-colors duration-500 ${flash === l.batchId ? "bg-sage-soft" : ""}`}>
+                  <span className="min-w-0">
+                    <b className="block truncate">{l.name}</b>
+                    <span className="text-xs text-muted">
+                      {l.batch} · exp {fmtExp(l.expiry)} · system {s ? s.system : "…"} {l.unit}
+                      {l.packSize > 1 ? ` · ${l.packSize}/${packWord(l.form ?? "tablet")}` : ""}
+                    </span>
+                  </span>
+                  <label>
+                    <span className="sr-only">Counted {l.name}</span>
+                    <input className="input num !min-h-9 text-right" inputMode="numeric" value={l.counted} onChange={(e) => putEdits(edits.map((x) => (x.batchId === l.batchId ? { ...x, counted: Number(e.target.value.replace(/\D/g, "")) || 0 } : x)))} />
+                  </label>
+                  <span className={`text-right text-xs font-semibold ${diff == null ? "text-faint" : diff < 0 ? "text-ember-deep" : diff > 0 ? "text-sage" : "text-muted"}`}>{diff == null ? "…" : diff === 0 ? "matches" : diff < 0 ? `${-diff} short` : `+${diff} extra`}</span>
+                  <button type="button" className="grid size-8 place-items-center rounded-lg text-muted hover:bg-ember-soft hover:text-ember-deep" aria-label={`Remove ${l.name} ${l.batch} from the count`} onClick={() => putEdits(edits.filter((x) => x.batchId !== l.batchId))}>
+                    <Trash size={15} />
+                  </button>
+                </li>
+              );
+            })}
+            {edits.length === 0 && <li className="px-4 py-6 text-center text-faint">Scan the first strip to start.</li>}
+          </ul>
+          <p className="text-xs text-faint">Batches you don't count are left unchanged. Shortages are written off with a reason; extra stock found is added by the admin only.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={async () => {
+                if (!(await dialog.confirm({ title: "Cancel this count?", body: "What was counted is thrown away; stock does not change.", confirm: "Cancel count", cancel: "Keep counting", danger: true }))) return;
+                try {
+                  await post(`/pharmacy/stock-counts/${data.count.id}/cancel`);
+                  toast("Count cancelled");
+                  onClose();
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                }
+              }}
+            >
+              Cancel count
+            </button>
+            <button type="button" className="btn btn-ember" disabled={!edits.length || busy} onClick={async () => (await save(), setReview(true))}>
+              Finish & apply
+            </button>
+          </div>
+        </div>
+      )}
+      {link && <ScanLink raw={link} onClose={() => setLink(null)} onLinked={() => (setLink(null), void onScan(link))} />}
+    </Sheet>
+  );
+}
+
 /** CSV with a header row. Column names are matched loosely (Marg/Excel exports differ). */
 const COLS: Record<string, string[]> = {
   name: ["name", "item", "item name", "product", "medicine", "brand"],
@@ -545,6 +884,7 @@ const COLS: Record<string, string[]> = {
   expiry: ["expiry", "exp", "exp date", "expiry date"],
   qty: ["qty", "quantity", "stock", "closing", "closing stock"],
   costPack: ["rate", "purchase rate", "cost", "ptr"],
+  barcode: ["barcode", "bar code", "barcode no", "barcode no.", "ean", "ean code", "gtin"],
 };
 
 function parseCsv(text: string) {
@@ -589,6 +929,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
   const onFile = async (file: File) => {
     const table = parseCsv(await file.text());
     const head = (table[0] ?? []).map((h) => h.trim().toLowerCase());
@@ -617,6 +958,8 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
         expiry: g("expiry") ? toExpiry(g("expiry")!) : undefined,
         qty: num(g("qty")) != null ? Math.round(num(g("qty"))!) : undefined,
         costPack: num(g("costPack")),
+        // Excel shows long numbers as 8.90103E+12: only take a code that is still whole.
+        barcode: g("barcode") && !/e\+/i.test(g("barcode")!) ? g("barcode") : undefined,
       };
     }).filter((r) => r.name.length >= 2);
     setRows(out);
@@ -625,9 +968,19 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
     <Sheet open onClose={onClose} title="Import medicines from Excel" wide>
       <div className="space-y-4 text-sm">
         <p className="text-muted">
-          In Excel (or your billing software) export the stock list as <b>CSV</b>. First row must have column names. Recognised columns: Name, Salt/Generic, Strength, Form, Pack, HSN, GST, MRP (per pack), Company, Schedule, Reorder, Batch, Expiry (MM/YY), Qty (units), Rate (purchase per pack). Rows with batch, expiry and qty become opening stock.
+          In Excel (or your billing software) export the stock list as <b>CSV</b>. First row must have column names. Recognised columns: Name, Salt/Generic, Strength, Form, Pack, HSN, GST, MRP (per pack), Company, Schedule, Reorder, Batch, Expiry (MM/YY), Qty (units), Rate (purchase per pack), Barcode (EAN). Rows with batch, expiry and qty become opening stock; a barcode is linked to its medicine.
         </p>
         <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
+        {warnings.length > 0 && (
+          <div className="rounded-2xl bg-amber-soft p-3 text-amber">
+            <p className="font-semibold">Imported. These barcodes were not linked:</p>
+            <ul className="mt-1 max-h-40 list-disc overflow-auto pl-5 text-xs">
+              {warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {rows && (
           <>
             <p>
@@ -648,15 +1001,21 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
                 setBusy(true);
                 let created = 0;
                 let stocked = 0;
+                let linked = 0;
+                const warn: string[] = [];
                 try {
                   for (let i = 0; i < rows.length; i += 200) {
                     setProgress(`${i} / ${rows.length}`);
-                    const r = await post<{ created: number; stocked: number }>("/pharmacy/import", { rows: rows.slice(i, i + 200) });
+                    const r = await post<{ created: number; stocked: number; linked?: number; warnings?: string[] }>("/pharmacy/import", { rows: rows.slice(i, i + 200) });
                     created += r.created;
                     stocked += r.stocked;
+                    linked += r.linked ?? 0;
+                    warn.push(...(r.warnings ?? []));
                   }
-                  toast(`${created} medicines added, ${stocked} batches of opening stock`);
-                  onClose();
+                  toast(`${created} medicines added, ${stocked} batches of opening stock${linked ? `, ${linked} barcodes linked` : ""}`);
+                  // Barcodes that could not be linked stay on screen to check.
+                  if (warn.length) (setWarnings(warn), setRows(null));
+                  else onClose();
                 } catch (e) {
                   toast(e instanceof Error ? e.message : String(e), "error");
                 } finally {
@@ -677,7 +1036,9 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
 // ─── Purchase entry ───────────────────────────────────────────────────────
 
 type Supplier = { id: string; name: string; gstin: string; phone: string; dl_no: string; address: string; lead_days: number; active: number };
-type PLine = { item: PhItem; batch: string; expiry: string; packs: string; freePacks: string; ratePack: string; mrpPack: string; discountPct: string; gstRate: number };
+/** auto: fields filled from a scanned code (shown highlighted until staff check / edit them); barcode: what was scanned. */
+type PLine = { key: string; item: PhItem; batch: string; expiry: string; packs: string; freePacks: string; ratePack: string; mrpPack: string; discountPct: string; gstRate: number; auto?: string[]; barcode?: string };
+const AUTO = "!bg-amber-soft ring-2 ring-amber";
 
 export let pendingOrder: { id: string; supplierId: string; lines: { itemId: string; name: string; packs: number }[] } | null = null;
 
@@ -696,12 +1057,69 @@ function Purchase() {
   const [lines, setLines] = useState<PLine[]>([]);
   const [supOpen, setSupOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Scanning: an unknown code being linked, the line just scanned, the purchase just saved (for labels).
+  const [link, setLink] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ id: string; total: number; invoiceNo: string } | null>(null);
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const putLines = (next: PLine[]) => ((linesRef.current = next), setLines(next));
   const total = lines.reduce((s, l) => {
     const t = Number(l.ratePack) * Number(l.packs) * (1 - Number(l.discountPct || 0) / 100);
     return s + t * (1 + l.gstRate / 100);
   }, 0);
-  const addItem = (item: PhItem, packs = "") => setLines((ls) => [...ls, { item, batch: "", expiry: "", packs, freePacks: "", ratePack: "", mrpPack: item.mrp ? String(item.mrp) : "", discountPct: "", gstRate: item.gstRate }]);
-  const set = (i: number, k: keyof PLine, v: string) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  const newLine = (item: PhItem, packs = ""): PLine => ({ key: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, item, batch: "", expiry: "", packs, freePacks: "", ratePack: "", mrpPack: item.mrp ? String(item.mrp) : "", discountPct: "", gstRate: item.gstRate });
+  const addItem = (item: PhItem, packs = "") => putLines([...linesRef.current, newLine(item, packs)]);
+  // Editing a field the scan filled counts as checking it.
+  const set = (i: number, k: keyof PLine, v: string) => putLines(lines.map((l, j) => (j === i ? { ...l, [k]: v, auto: l.auto?.filter((a) => a !== k) } : l)));
+
+  /** A scan: the medicine's line gets one more pack (or a new line), with batch / expiry from the code when it has them. */
+  function applyScan(r: ScanResult, raw: string) {
+    const item = r.item!;
+    const own = r.source === "own" ? r.batch : null;
+    const batchNo = (r.parsed.batch ?? own?.batch ?? "").toUpperCase();
+    const expiry = r.parsed.expiry ?? own?.expiry ?? "";
+    const packs = Math.max(1, Math.round((r.packUnits ?? item.packSize) / item.packSize));
+    const ls = linesRef.current;
+    const i = ls.findIndex((l) => l.item.id === item.id && (!batchNo || !l.batch || l.batch.toUpperCase() === batchNo));
+    let line: PLine;
+    if (i >= 0) {
+      const l = ls[i]!;
+      const auto = new Set(l.auto);
+      line = { ...l, packs: String((Number(l.packs) || 0) + packs), barcode: l.barcode ?? raw };
+      if (!l.batch && batchNo) (line.batch = batchNo, auto.add("batch"));
+      if (!l.expiry && expiry) (line.expiry = expiry, auto.add("expiry"));
+      line.auto = [...auto];
+      putLines(ls.map((x, j) => (j === i ? line : x)));
+    } else {
+      line = { ...newLine(item, String(packs)), batch: batchNo, expiry, barcode: raw, auto: [...(batchNo ? ["batch"] : []), ...(expiry ? ["expiry"] : [])] };
+      // Our own sticker knows the batch's MRP.
+      if (own) (line.mrpPack = String(Math.round(own.mrpUnit * item.packSize * 100) / 100), line.auto!.push("mrpPack"));
+      putLines([...ls, line]);
+    }
+    playBeep(true);
+    setFlash(line.key);
+    setTimeout(() => setFlash((f) => (f === line.key ? null : f)), 900);
+    // Ready to type the number of packs over the counted one.
+    setTimeout(() => document.querySelector<HTMLInputElement>(`[data-packs="${line.key}"]`)?.select(), 0);
+  }
+  async function onScan(raw: string) {
+    setLastScan(raw.replace(/\u001d/g, "␝"));
+    try {
+      const r = await lookupScan(raw);
+      if (r.match === "none" || !r.item) {
+        playBeep(false);
+        setLink(raw);
+        return;
+      }
+      applyScan(r, raw);
+    } catch (e) {
+      playBeep(false);
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
+  useBarcodeScanner(onScan, { enabled: !link && !dnFor && !supOpen });
   // What one pack costs us with GST; above the MRP means a typing mistake (or a loss on every sale).
   const paidPack = (l: PLine) => Number(l.ratePack) * (1 - Number(l.discountPct || 0) / 100) * (1 + l.gstRate / 100);
   const overMrp = (l: PLine) => l.ratePack !== "" && Number(l.mrpPack) > 0 && paidPack(l) > Number(l.mrpPack) + 0.005;
@@ -720,7 +1138,23 @@ function Purchase() {
           Receiving purchase order. Add the medicines below with batch and expiry from the supplier's bill.
         </p>
       )}
+      {saved && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-sage-soft px-4 py-3 text-sm">
+          <span>
+            <b className="text-sage">Stock added</b> · bill {saved.invoiceNo} · {rupee(saved.total)}. Packs without a company barcode need our sticker.
+          </span>
+          <span className="flex gap-2">
+            <a href={`/pharmacy/labels?purchase=${encodeURIComponent(saved.id)}`} target="_blank" rel="noopener" className="btn btn-primary btn-sm">
+              <Tag size={16} /> Print labels
+            </a>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSaved(null)}>
+              Close
+            </button>
+          </span>
+        </div>
+      )}
       <div className="card space-y-4 p-5">
+        <ScanTools onCode={onScan} label="Purchase entry" hint="scan each strip or box: batch and expiry are read when the code has them" last={lastScan} />
         <div className="grid gap-3 sm:grid-cols-4">
           <Field label="Supplier" className="sm:col-span-2">
             <div className="flex gap-2">
@@ -760,25 +1194,26 @@ function Purchase() {
             </thead>
             <tbody>
               {lines.map((l, i) => (
-                <tr key={i}>
+                <tr key={l.key} className={`transition-colors duration-500 ${flash === l.key ? "bg-sage-soft" : ""}`}>
                   <td className="px-1 py-1 font-semibold">
                     {l.item.name} <span className="font-normal text-muted">{l.item.strength}</span>
                     {overMrp(l) && <span className="block text-xs font-semibold text-ember-deep">Rate with GST {rupee(Math.round(paidPack(l) * 100) / 100)} is above MRP</span>}
                     {expired(l) && <span className="block text-xs font-semibold text-ember-deep">Already expired</span>}
+                    {l.auto?.length ? <span className="block text-xs font-normal text-amber">Read from the barcode: check the yellow fields</span> : null}
                   </td>
                   <td className="px-1 py-1">
-                    <input className="input !min-h-9 w-28" value={l.batch} onChange={(e) => set(i, "batch", e.target.value.toUpperCase())} />
+                    <input className={`input !min-h-9 w-28 ${l.auto?.includes("batch") ? AUTO : ""}`} value={l.batch} onChange={(e) => set(i, "batch", e.target.value.toUpperCase())} aria-label="Batch" />
                   </td>
                   <td className="px-1 py-1">
-                    <input type="month" className="input !min-h-9 w-36" value={l.expiry} onChange={(e) => set(i, "expiry", e.target.value)} />
+                    <input type="month" className={`input !min-h-9 w-36 ${l.auto?.includes("expiry") ? AUTO : ""}`} value={l.expiry} onChange={(e) => set(i, "expiry", e.target.value)} aria-label="Expiry" />
                   </td>
                   {(["packs", "freePacks", "ratePack", "mrpPack", "discountPct"] as const).map((k) => (
                     <td key={k} className="px-1 py-1">
-                      <input className="input !min-h-9 w-20 text-right" inputMode="decimal" value={l[k]} onChange={(e) => set(i, k, e.target.value.replace(/[^\d.]/g, ""))} />
+                      <input className={`input !min-h-9 w-20 text-right ${l.auto?.includes(k) ? AUTO : ""}`} inputMode="decimal" value={l[k]} data-packs={k === "packs" ? l.key : undefined} onChange={(e) => set(i, k, e.target.value.replace(/[^\d.]/g, ""))} />
                     </td>
                   ))}
                   <td className="px-1 py-1">
-                    <select className="input !min-h-9 w-20" value={l.gstRate} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, gstRate: Number(e.target.value) } : x)))}>
+                    <select className="input !min-h-9 w-20" value={l.gstRate} onChange={(e) => putLines(lines.map((x, j) => (j === i ? { ...x, gstRate: Number(e.target.value) } : x)))}>
                       {[0, 5, 12, 18, 28].map((x) => (
                         <option key={x} value={x}>
                           {x}%
@@ -787,7 +1222,7 @@ function Purchase() {
                     </select>
                   </td>
                   <td className="px-1 py-1">
-                    <button type="button" className="text-xs text-ember-deep" onClick={() => setLines(lines.filter((_, j) => j !== i))}>
+                    <button type="button" className="text-xs text-ember-deep" onClick={() => putLines(lines.filter((_, j) => j !== i))}>
                       Remove
                     </button>
                   </td>
@@ -811,7 +1246,7 @@ function Purchase() {
             Fill from the purchase order
           </button>
         )}
-        <ItemSearch onPick={(i) => addItem(i)} placeholder="+ Add medicine from this bill" />
+        <ItemSearch onPick={(i) => addItem(i)} onCode={onScan} placeholder="+ Add medicine from this bill (or scan)" />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-4">
           <div className="num text-sm text-muted">
             <p>
@@ -831,14 +1266,16 @@ function Purchase() {
             onClick={async () => {
               setBusy(true);
               try {
-                const r = await post<{ total: number }>("/pharmacy/purchases", {
+                const r = await post<{ id: string; total: number; linked?: number; barcodeWarnings?: string[] }>("/pharmacy/purchases", {
                   ...head,
                   ...(supplierTotal !== "" ? { supplierTotal: Number(supplierTotal), confirmTotal } : {}),
-                  lines: lines.map((l) => ({ itemId: l.item.id, batch: l.batch, expiry: l.expiry, packs: Number(l.packs), freePacks: Number(l.freePacks || 0), ratePack: Number(l.ratePack), mrpPack: Number(l.mrpPack), discountPct: Number(l.discountPct || 0), gstRate: l.gstRate })),
+                  lines: lines.map((l) => ({ itemId: l.item.id, batch: l.batch, expiry: l.expiry, packs: Number(l.packs), freePacks: Number(l.freePacks || 0), ratePack: Number(l.ratePack), mrpPack: Number(l.mrpPack), discountPct: Number(l.discountPct || 0), gstRate: l.gstRate, ...(l.barcode ? { barcode: l.barcode } : {}) })),
                 });
-                toast(`Stock added · bill ${rupee(r.total)}`);
+                toast(`Stock added · bill ${rupee(r.total)}${r.linked ? ` · ${r.linked} barcode(s) linked` : ""}`);
+                for (const w of r.barcodeWarnings ?? []) toast(w, "error");
+                setSaved({ id: r.id, total: r.total, invoiceNo: head.invoiceNo });
                 pendingOrder = null;
-                setLines([]);
+                putLines([]);
                 setSupplierTotal("");
                 setConfirmTotal(false);
                 setHead({ supplierId: head.supplierId, invoiceNo: "", invoiceDate: istNow().date, orderId: undefined });
@@ -868,6 +1305,9 @@ function Purchase() {
                 {p.lines} items · <b>{rupee(p.total)}</b>
                 {p.status !== "cancelled" && (
                   <>
+                    <a href={`/pharmacy/labels?purchase=${encodeURIComponent(p.id)}`} target="_blank" rel="noopener" className="btn btn-ghost btn-sm">
+                      <Tag size={14} /> Labels
+                    </a>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDnFor(p)}>
                       <ArrowUUpLeft size={14} /> Return to supplier
                     </button>
@@ -914,6 +1354,7 @@ function Purchase() {
           {dns.data?.returns.length === 0 && <li className="px-4 py-3 text-faint">No returns to suppliers in the last 60 days</li>}
         </ul>
       </section>
+      {link && <ScanLink raw={link} onClose={() => setLink(null)} onLinked={() => (setLink(null), void onScan(link))} />}
       {dnFor && <SupplierReturnSheet purchase={dnFor} onClose={() => setDnFor(null)} onDone={() => (setDnFor(null), dns.reload())} />}
       {supOpen && <SupplierSheet onClose={() => setSupOpen(false)} onSaved={(id) => (setSupOpen(false), sups.reload(), setHead((h) => ({ ...h, supplierId: id })))} />}
     </div>
