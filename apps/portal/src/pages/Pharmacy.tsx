@@ -143,6 +143,8 @@ type DayTotals = { sales: Record<string, number>; bills: number; refunds: Record
 /** End of day at the pharmacy counter: expected cash = opening float + cash bills − cash refunds. */
 function DayCloseSheet({ onClose }: { onClose: () => void }) {
   const toast = useToast();
+  const dialog = useDialog();
+  const { user } = useAuth();
   const [date, setDate] = useState(istNow().date);
   const d = useAsync(() => get<{ closed: { opening_cash: number; expected_cash: number; counted_cash: number; variance: number; note: string | null; closed_name: string | null; closed_at: string } | null; preview: DayTotals }>(`/pharmacy/day-close?date=${date}`), [date]);
   const [opening, setOpening] = useState("");
@@ -190,6 +192,35 @@ function DayCloseSheet({ onClose }: { onClose: () => void }) {
                 </p>
                 {d.data.closed.note && <p className="mt-1 text-muted">{d.data.closed.note}</p>}
                 <p className="mt-2 text-xs text-muted">After closing, only the admin can make or change bills for this day.</p>
+                {user?.role === "admin" ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm mt-3"
+                    disabled={busy}
+                    onClick={async () => {
+                      const ok = await dialog.confirm({
+                        title: "Reopen this day?",
+                        body: "The counter can bill for this day again. Close the day again when you are done and count the cash once more.",
+                        confirm: "Reopen the day",
+                      });
+                      if (!ok) return;
+                      setBusy(true);
+                      try {
+                        await del(`/pharmacy/day-close?date=${date}`);
+                        toast("Day reopened. Staff can bill again.");
+                        d.reload();
+                      } catch (e) {
+                        toast(e instanceof Error ? e.message : String(e), "error");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Reopen this day · दिन फिर से खोलें
+                  </button>
+                ) : (
+                  <p className="mt-1 text-xs text-muted">To open it again, ask the admin.</p>
+                )}
               </div>
             ) : (
               <>

@@ -275,6 +275,18 @@ check("C6 discount within the cap is fine", r.status === 201, r.data);
   check("C14 after close, staff can't bill for that day", r.status === 409 && /closed/.test(r.data.error), r.data);
   r = await sell(admin, { lines: [{ itemId: gel, qty: 1 }] });
   check("C14 admin still can", r.status === 201, r.data);
+  r = await ph.call("DELETE", "/pharmacy/day-close");
+  check("C14 pharmacy staff can't reopen a closed day", r.status === 403, r.data);
+  r = await admin.call("DELETE", "/pharmacy/day-close");
+  check("C14 admin reopens the day", r.status === 200, r.data);
+  r = await admin.call("DELETE", "/pharmacy/day-close");
+  check("C14 reopening a day that is open gives 404", r.status === 404, r.data);
+  r = await sell(ph, { lines: [{ itemId: gel, qty: 1 }] });
+  check("C14 after reopening, staff can bill again", r.status === 201, r.data);
+  const pv2 = (await ph.call("GET", "/pharmacy/day-close")).data;
+  const expected2 = 500 + pv2.preview.cashSales - pv2.preview.cashRefunds;
+  r = await ph.call("POST", "/pharmacy/day-close", { openingCash: 500, countedCash: expected2 - 10, note: "closed again" });
+  check("C14 the day can be closed again after reopening", r.status === 201 && Math.abs(r.data.variance + 10) < 0.01, r.data);
   const got = (await ph.call("GET", "/pharmacy/day-close")).data;
   check("C14 closed day shows who closed it", got.closed?.closed_name === "PHC Pharmacist" && got.closed.variance === -10, got.closed);
   // Leave the counter open for any later area checks.

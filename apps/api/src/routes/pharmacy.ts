@@ -2046,6 +2046,22 @@ pharmacyRoutes.post("/day-close", manage, async (c) => {
   return c.json({ date, expectedCash: expected, countedCash: body.countedCash, variance, totals: t }, 201);
 });
 
+/** Open a closed day again (admin only) so the counter can bill that day; close it again when done. */
+pharmacyRoutes.delete("/day-close", manage, async (c) => {
+  if (!isAdmin(c)) throw new ApiError(403, "Only the admin can reopen a closed day");
+  const date = c.req.query("date") ?? istNow().date;
+  if (!isDate(date)) throw new ApiError(422, "Date must be YYYY-MM-DD");
+  const db = c.env.DB;
+  const me = c.get("user");
+  const row = await db.prepare("SELECT closed_by, closed_at, variance FROM day_close WHERE date = ? AND counter = 'pharmacy'").bind(date).first<{ closed_by: string | null; closed_at: string; variance: number }>();
+  if (!row) throw new ApiError(404, "This day is not closed");
+  await db.batch([
+    db.prepare("DELETE FROM day_close WHERE date = ? AND counter = 'pharmacy'").bind(date),
+    auditStmt(db, me.id, "day_reopen", "pharmacy", date, { closedAt: row.closed_at, variance: row.variance }),
+  ]);
+  return c.json({ ok: true, date });
+});
+
 // ─── Purchase orders ──────────────────────────────────────────────────────
 
 const orderLines = z.array(z.object({ itemId: z.string(), name: z.string().max(160), packs: z.number().min(1).max(100_000), note: z.string().max(100).optional() })).min(1).max(200);
