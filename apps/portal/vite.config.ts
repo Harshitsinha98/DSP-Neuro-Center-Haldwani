@@ -2,13 +2,28 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { execSync } from "node:child_process";
+
+/** "4b74555 · 30 Dec" — shown in the portal menu so staff can tell which version they have. */
+function appVersion() {
+  let sha = "dev";
+  try {
+    sha = execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || "dev";
+  } catch {
+    /* not a git checkout */
+  }
+  const date = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  return `${sha} · ${date}`;
+}
 
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(process.env.APP_VERSION ?? appVersion()) },
   plugins: [
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: "autoUpdate",
+      // A new version waits for staff to tap "Reload" (src/lib/pwa.tsx): no reload mid-bill.
+      registerType: "prompt",
       includeAssets: ["icon.svg"],
       manifest: {
         name: "DSP Neuro Center · Staff",
@@ -27,9 +42,26 @@ export default defineConfig({
       workbox: {
         // Never cache API responses: patient data must always come fresh from the server.
         navigateFallbackDenylist: [/^\/api\//],
-        runtimeCaching: [],
+        // Web push: shows buzzes and new tasks when the portal is closed (public/push-sw.js).
+        importScripts: ["/push-sw.js"],
+        // The camera barcode reader (≈1 MB, components/CameraScan.tsx) is fetched on first scan, not on install.
+        globIgnores: ["**/*.wasm"],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*\.wasm$/,
+            handler: "CacheFirst",
+            options: { cacheName: "wasm", expiration: { maxEntries: 4, maxAgeSeconds: 365 * 86_400 }, cacheableResponse: { statuses: [0, 200] } },
+          },
+          {
+            // Fonts (Hindi and English) are cached on first use, so the next start is fast and offline-safe.
+            urlPattern: /\.woff2$/,
+            handler: "CacheFirst",
+            options: { cacheName: "fonts", expiration: { maxEntries: 80, maxAgeSeconds: 365 * 86_400 }, cacheableResponse: { statuses: [0, 200] } },
+          },
+        ],
       },
     }),
   ],
-  server: { proxy: { "/api": "http://localhost:8787" } },
+  // API_PROXY lets a second local API (another port) be used for testing.
+  server: { proxy: { "/api": process.env.API_PROXY ?? "http://localhost:8787" } },
 });

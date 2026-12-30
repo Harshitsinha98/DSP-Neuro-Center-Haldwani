@@ -1,14 +1,18 @@
 import { formatDateLong, formatTimeFor, monthName, weekdayName, STATUS_LABELS, type AppointmentStatus } from "@dsp/shared";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { api, type Booking, type DayInfo, type SessionSlots } from "../../lib/api";
-import { saveBooking } from "../../lib/saved";
+import { api, friendlyError, type Booking, type DayInfo, type FriendlyError, type SessionSlots } from "../../lib/api";
+import ErrorNote from "./ErrorNote";
+import { clearSavedBookings } from "../../lib/saved";
+import LiveQueue from "./LiveQueue";
+import PayOnline from "./PayOnline";
 
 type Lang = "hi" | "en";
 
 const COPY = {
   hi: {
     loading: "बुकिंग खोल रहे हैं…",
+    slotsError: "समय लोड नहीं हो पाया।",
     notFound: "यह बुकिंग नहीं मिली। लिंक पूरा कॉपी हुआ है या नहीं, जाँच लें, या क्लिनिक पर कॉल करें।",
     status: "स्थिति",
     unverified: "अभी WhatsApp पर कन्फर्म नहीं हुई",
@@ -31,6 +35,7 @@ const COPY = {
   },
   en: {
     loading: "Opening your booking…",
+    slotsError: "Could not load the times.",
     notFound: "We couldn't find this booking. Check that the full link was copied, or call the clinic.",
     status: "Status",
     unverified: "Not yet confirmed on WhatsApp",
@@ -62,28 +67,36 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
   const [booking, setBooking] = useState<Booking | null>(null);
   const [verifyUrl, setVerifyUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<FriendlyError | null>(null);
   const [mode, setMode] = useState<"view" | "cancel" | "move">("view");
   const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<FriendlyError | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  const load = () => {
     if (!params.code || !params.t) {
       setError(c.notFound);
       return;
     }
+    setLoadError(null);
     api
       .booking(params.code, params.t)
       .then((r) => {
         setBooking(r.booking);
         setVerifyUrl(r.verify?.whatsappUrl ?? null);
-        // Opening the link from WhatsApp also saves the booking on this phone.
-        const url = `${location.origin}/booking?code=${r.booking.code}&t=${params.t}`;
-        saveBooking({ code: r.booking.code, url, date: r.booking.date, slot: r.booking.slotStart, token: r.booking.token, serviceHi: r.booking.serviceNameHi, serviceEn: r.booking.serviceNameEn });
+        clearSavedBookings();
       })
-      .catch(() => setError(c.notFound));
-  }, []);
+      .catch((err) => {
+        const fe = friendlyError(err, lang);
+        // A wrong code/token keeps the old message; network trouble gets a retry.
+        if (fe.kind === "not_found") setError(c.notFound);
+        else setLoadError(fe);
+      });
+  };
+  useEffect(load, []);
 
   if (error) return <p className="rounded-2xl bg-card p-6 text-ink-2 ring-1 ring-rule">{error}</p>;
+  if (loadError) return <ErrorNote lang={lang} error={loadError} onRetry={load} showCall />;
   if (!booking) return <p className="text-muted">{c.loading}</p>;
 
   const active = booking.status === "booked" || booking.status === "confirmed";
@@ -119,6 +132,10 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
         </p>
       </div>
 
+      <PayOnline lang={lang} code={params.code} t={params.t} booking={booking} onPaid={setBooking} />
+
+      {["booked", "confirmed", "arrived", "in_consultation"].includes(booking.status) && <LiveQueue lang={lang} code={params.code} t={params.t} />}
+
       {booking.status === "booked" && verifyUrl && (
         <div className="mt-5 flex flex-col gap-3 rounded-2xl bg-ember-soft p-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="font-medium text-ember-deep">{c.unverified}</p>
@@ -151,13 +168,14 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
               className="btn bg-ember-deep text-white"
               onClick={async () => {
                 setBusy(true);
+                setActionError(null);
                 try {
                   const r = await api.cancel(params.code, params.t);
                   setBooking(r.booking);
                   setNotice(c.cancelled);
                   setMode("view");
                 } catch (e) {
-                  setNotice(e instanceof Error ? e.message : String(e));
+                  setActionError(friendlyError(e, lang));
                 } finally {
                   setBusy(false);
                 }
@@ -165,10 +183,11 @@ export default function ManageBooking({ lang, bookHref }: { lang: Lang; bookHref
             >
               {c.yesCancel}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setMode("view")}>
+            <button type="button" className="btn btn-ghost" onClick={() => { setMode("view"); setActionError(null); }}>
               {c.keep}
             </button>
           </div>
+          {actionError && <ErrorNote className="mt-4" lang={lang} error={actionError} />}
         </div>
       )}
 
@@ -202,24 +221,34 @@ function Reschedule({ lang, serviceId, c, onCancel, onSave }: { lang: Lang; serv
   const [sessions, setSessions] = useState<SessionSlots[] | null>(null);
   const [slot, setSlot] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<FriendlyError | null>(null);
+  const [loadErr, setLoadErr] = useState<FriendlyError | null>(null);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
-    api.days(serviceId).then((r) => {
-      setDays(r.days);
-      setDate(r.days.find((d) => d.open && d.free > 0)?.date ?? null);
-    });
-  }, [serviceId]);
+    setLoadErr(null);
+    api
+      .days(serviceId)
+      .then((r) => {
+        setDays(r.days);
+        setDate((cur) => cur ?? r.days.find((d) => d.open && d.free > 0)?.date ?? null);
+      })
+      .catch((e) => setLoadErr(friendlyError(e, lang)));
+  }, [serviceId, reload]);
   useEffect(() => {
     if (!date) return;
     setSessions(null);
     setSlot(null);
-    api.slots(serviceId, date).then((r) => setSessions(r.sessions));
-  }, [date, serviceId]);
+    api
+      .slots(serviceId, date)
+      .then((r) => setSessions(r.sessions))
+      .catch((e) => setLoadErr(friendlyError(e, lang)));
+  }, [date, serviceId, reload]);
 
   return (
     <div className="mt-6 rounded-2xl bg-card p-6 ring-1 ring-rule">
       <p className="display text-2xl">{c.pick}</p>
+      {loadErr && <ErrorNote className="mt-4" lang={lang} error={{ ...loadErr, message: `${c.slotsError} ${loadErr.message}` }} onRetry={() => setReload((n) => n + 1)} />}
       <div className="-mx-1 mt-5 flex gap-2 overflow-x-auto px-1 pb-2">
         {days?.map((d) => {
           const ok = d.open && d.free > 0;
@@ -256,7 +285,7 @@ function Reschedule({ lang, serviceId, c, onCancel, onSave }: { lang: Lang; serv
             </button>
           ))}
       </div>
-      {err && <p className="mt-4 text-sm text-ember-deep">{err}</p>}
+      {err && <ErrorNote className="mt-4" lang={lang} error={err} />}
       <div className="mt-6 flex flex-wrap gap-3">
         <button
           type="button"
@@ -270,7 +299,10 @@ function Reschedule({ lang, serviceId, c, onCancel, onSave }: { lang: Lang; serv
             try {
               await onSave(date, slot);
             } catch (e) {
-              setErr(e instanceof Error ? e.message : String(e));
+              const fe = friendlyError(e, lang);
+              setErr(fe);
+              // Someone took the time meanwhile: show the fresh list.
+              if (fe.kind === "slot_full") setReload((n) => n + 1);
             } finally {
               setBusy(false);
             }

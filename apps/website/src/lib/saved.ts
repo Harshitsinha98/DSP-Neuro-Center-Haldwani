@@ -20,11 +20,11 @@ export function loadSaved(): SavedBooking[] {
   }
 }
 
-export function saveBooking(b: Omit<SavedBooking, "savedAt">) {
+/** Bookings are no longer kept on the device; patients log in to see them. Clears anything saved earlier. */
+export function clearSavedBookings() {
   try {
-    const list = loadSaved().filter((x) => x.code !== b.code);
-    list.unshift({ ...b, savedAt: Date.now() });
-    localStorage.setItem(KEY, JSON.stringify(list.slice(0, 20)));
+    localStorage.removeItem(KEY);
+    localStorage.removeItem("dsp:last-booking");
   } catch {}
 }
 
@@ -51,7 +51,7 @@ export function icsFor(b: { code: string; date: string; slotStart: string; slotE
     "VERSION:2.0",
     "PRODID:-//DSP Neuro Center//Booking//EN",
     "BEGIN:VEVENT",
-    `UID:${b.code}@dspneurocenter.in`,
+    `UID:${b.code}@dspneurocenter.com`,
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`,
     `DTSTART:${toUtc(b.date, b.slotStart)}`,
     `DTEND:${toUtc(b.date, b.slotEnd)}`,

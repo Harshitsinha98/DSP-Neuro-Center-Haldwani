@@ -1,0 +1,34 @@
+---
+import Gallery from "../components/islands/Gallery.tsx";
+import Icon from "../components/Icon.astro";
+import Layout from "../layouts/Layout.astro";
+import type { Lang } from "../data/content";
+import { GALLERY } from "../data/gallery";
+import { href } from "../data/ui";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const hi = lang === "hi";
+---
+<Layout lang={lang} title={hi ? "फ़ोटो गैलरी | DSP Neuro Center, हल्द्वानी" : "Photo gallery | DSP Neuro Center, Haldwani"} description={hi ? "DSP Neuro Center की तस्वीरें: रिसेप्शन, डॉक्टर का केबिन, एक्स-रे, NCV/EMG/EEG लैब, फ़िज़ियोथेरेपी और टीम।" : "Photos of DSP Neuro Center: reception, the doctor's cabin, X-ray, NCV/EMG/EEG lab, physiotherapy and the team."} path="/gallery" image="/photos/gallery/front-1280.webp">
+  <section class="relative overflow-hidden pt-28 sm:pt-36">
+    <div class="pointer-events-none absolute inset-x-0 top-0 h-96 bg-[radial-gradient(50rem_22rem_at_50%_-4rem,rgba(214,67,28,0.12),transparent_70%)]" aria-hidden="true"></div>
+    <div class="container-x relative">
+      <nav aria-label="Breadcrumb" class="text-sm text-muted">
+        <a href={href(lang, "/")} class="hover:text-ember">{hi ? "होम" : "Home"}</a>
+        <span class="mx-2 text-faint">/</span>
+        <span class="text-ink">{hi ? "गैलरी" : "Gallery"}</span>
+      </nav>
+      <div class="mt-5 flex flex-wrap items-end justify-between gap-6 border-b border-rule pb-8">
+        <div>
+          <h1 class="display text-5xl sm:text-6xl">{hi ? "क्लिनिक अंदर से" : "Inside the clinic"}</h1>
+          <p class="mt-4 max-w-xl text-lg text-ink-2">{hi ? `${GALLERY.length} तस्वीरें। किसी भी फ़ोटो पर टैप करके बड़ा देखें।` : `${GALLERY.length} photos. Tap any photo to see it larger.`}</p>
+        </div>
+        <a href={`${href(lang, "/book")}?service=consultation`} class="btn btn-ember h-13">{hi ? "टोकन बुक करें" : "Book a token"}<Icon name="arrow" size={16} /></a>
+      </div>
+      <div class="py-8 lg:py-10">
+        <Gallery client:load lang={lang} />
+      </div>
+    </div>
+  </section>
+</Layout>

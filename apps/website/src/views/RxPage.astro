@@ -1,0 +1,19 @@
+---
+import RxPatient from "../components/islands/RxPatient.tsx";
+import Layout from "../layouts/Layout.astro";
+import type { Lang } from "../data/content";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const hi = lang === "hi";
+---
+<Layout lang={lang} title={hi ? "आपका पर्चा | DSP Neuro Center" : "Your prescription | DSP Neuro Center"} description={hi ? "DSP Neuro Center का डिजिटल पर्चा" : "Digital prescription from DSP Neuro Center"} path="/rx" noindex hideMobileBar>
+  <section class="container-x pt-[4.5rem]">
+    <div class="border-b border-rule pt-10 pb-6 no-print">
+      <h1 class="display text-4xl sm:text-5xl">{hi ? "आपका पर्चा" : "Your prescription"}</h1>
+    </div>
+    <div class="py-8 lg:py-12">
+      <RxPatient client:only="react" lang={lang} />
+    </div>
+  </section>
+</Layout>

@@ -2,7 +2,7 @@
 import Icon from "../components/Icon.astro";
 import Layout from "../layouts/Layout.astro";
 import { CONDITIONS, SERVICES, t, type Condition, type Lang } from "../data/content";
-import { UI, href } from "../data/ui";
+import { UI, href, serviceHref } from "../data/ui";
 
 interface Props { lang: Lang; condition: Condition }
 const { lang, condition: c } = Astro.props;
@@ -51,7 +51,7 @@ const schema = {
         <ul class="mt-5 grid gap-3">
           {services.map((s) => (
             <li>
-              <a href={href(lang, `/services/${s.slug}`)} class="group flex items-center justify-between gap-4 rounded-2xl bg-card p-5 ring-1 ring-rule transition-colors hover:ring-ink">
+              <a href={serviceHref(lang, s.slug)} class="group flex items-center justify-between gap-4 rounded-2xl bg-card p-5 ring-1 ring-rule transition-colors hover:ring-ink">
                 <span>
                   <span class="block font-semibold group-hover:text-ember">{t(s.name, lang)}</span>
                   <span class="mt-1 block text-sm text-muted">{t(s.short, lang)}</span>

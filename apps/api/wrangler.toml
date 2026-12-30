@@ -4,18 +4,15 @@ compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
 # The API is served on the same origin as each site, so cookies stay first-party
-# and no CORS is needed:
-#   dspneurocenter.in/api/*         -> public booking API
-#   portal.dspneurocenter.in/api/*  -> staff API
-# Uncomment after the domain is added to Cloudflare.
-# routes = [
-#   { pattern = "dspneurocenter.in/api/*", zone_name = "dspneurocenter.in" },
-#   { pattern = "portal.dspneurocenter.in/api/*", zone_name = "dspneurocenter.in" },
-# ]
+# and no CORS is needed. Each Pages project forwards /api/* to this Worker
+# (functions/api/[[path]].ts, service binding), on its custom domain and on pages.dev:
+#   dspneurocenter.com, www.dspneurocenter.com  -> Pages dsp-website  -> public API
+#   portal.dspneurocenter.com                   -> Pages dsp-portal   -> staff API
+# The old *.pages.dev addresses keep working (links already sent on WhatsApp, webhooks).
 
 [vars]
-PUBLIC_SITE_URL = "https://dsp-website-ds4.pages.dev"
-PORTAL_URL = "https://dsp-portal-95g.pages.dev"
+PUBLIC_SITE_URL = "https://dspneurocenter.com"
+PORTAL_URL = "https://portal.dspneurocenter.com"
 META_GRAPH_VERSION = "v22.0"
 # Secrets (set with `wrangler secret put <NAME>`; for local dev put them in .dev.vars):
 #   TOKEN_ENCRYPTION_KEY   base64 32-byte key used to encrypt the WhatsApp access token
@@ -23,6 +20,7 @@ META_GRAPH_VERSION = "v22.0"
 #   META_APP_SECRET        CodeSkate Meta app secret
 #   META_ES_CONFIG_ID      Embedded Signup configuration id for this clinic
 #   WHATSAPP_VERIFY_TOKEN  random string Meta echoes back when verifying the webhook
+#   BACKUP_TOKEN           32+ char random string for the nightly backup job (/api/backup/*; unset = 404). See docs/BACKUP.md
 
 [[d1_databases]]
 binding = "DB"

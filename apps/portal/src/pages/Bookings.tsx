@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import BookingSheet from "../components/BookingSheet";
-import { Empty, PageHead, Sheet, Skeleton, StatusBadge, statusText, useAsync, useToast } from "../components/ui";
+import { Empty, PageHead, Sheet, Skeleton, StatusBadge, statusText, useAsync, useDialog, useToast } from "../components/ui";
 import { get, patch, type Appointment, type Service } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -14,6 +14,17 @@ const NEXT_ACTION: Partial<Record<AppointmentStatus, { to: AppointmentStatus; la
   arrived: { to: "in_consultation", label: "Send in" },
   in_consultation: { to: "completed", label: "Done" },
 };
+
+/** The day list says if the visit is in the clinic workflow (stage) and if work was done or billed (locked). */
+type ListRow = Appointment & { stage?: string | null; locked?: number };
+/**
+ * Status changes the Bookings page offers. A visit in the clinic workflow is
+ * completed from the Front desk (Bill & complete), and one with work done or
+ * a bill can't be cancelled here, so no charges are lost.
+ */
+function allowedFrom(a: ListRow): AppointmentStatus[] {
+  return (STATUS_FLOW[a.status as AppointmentStatus] ?? []).filter((s) => !(s === "completed" && a.stage) && !(s === "cancelled" && a.locked));
+}
 
 function beep() {
   try {
@@ -34,6 +45,7 @@ function beep() {
 export default function Bookings() {
   const { can } = useAuth();
   const toast = useToast();
+  const dialog = useDialog();
   const today = istNow().date;
   const [date, setDate] = useState(today);
   const [service, setService] = useState<string>("all");
@@ -48,7 +60,7 @@ export default function Bookings() {
 
   // Poll for changes (new online bookings, WhatsApp confirmations) every 20 s.
   useEffect(() => {
-    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+    // Permission is asked only from "Turn on alerts" (Shell), never on page load.
     const id = setInterval(async () => {
       try {
         const r = await get<{ now: string; appointments: Appointment[] }>(`/appointments/changes?since=${encodeURIComponent(since.current)}`);
@@ -91,7 +103,8 @@ export default function Bookings() {
   async function setStatus(a: Appointment, to: AppointmentStatus, reason?: string) {
     try {
       const r = await patch<{ appointment: Appointment }>(`/appointments/${a.id}/status`, { status: to, reason });
-      list.setData((d) => (d ? { ...d, appointments: d.appointments.map((x) => (x.id === a.id ? r.appointment : x)) } : d));
+      list.setData((d) => (d ? { ...d, appointments: d.appointments.map((x) => (x.id === a.id ? { ...x, ...r.appointment } : x)) } : d));
+      list.reload();
       if (to === "confirmed") unverified.reload();
       toast(`${a.patient_name}: ${statusText(to)}`);
     } catch (e) {
@@ -205,7 +218,8 @@ export default function Bookings() {
               <ul className="card divide-y divide-rule overflow-hidden">
                 <AnimatePresence initial={false}>
                   {items.map((a) => {
-                    const next = NEXT_ACTION[a.status as AppointmentStatus];
+                    const step = NEXT_ACTION[a.status as AppointmentStatus];
+                    const next = step && allowedFrom(a).includes(step.to) ? step : undefined;
                     return (
                       <motion.li key={a.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={`flex items-center gap-3 px-4 py-3 ${a.status === "cancelled" ? "opacity-55" : ""}`}>
                         <span className={`num grid h-12 w-[4.2rem] shrink-0 place-items-center rounded-xl text-sm font-bold ${a.status === "in_consultation" ? "bg-ember text-white" : "bg-paper-2"}`}>{a.token}</span>
@@ -265,13 +279,19 @@ export default function Bookings() {
             <div>
               <p className="label">Change status</p>
               <div className="flex flex-wrap gap-2">
-                {(STATUS_FLOW[menuFor.status as AppointmentStatus] ?? []).map((s) => (
+                {allowedFrom(menuFor).map((s) => (
                   <button
                     key={s}
                     type="button"
                     className={`btn btn-sm ${s === "cancelled" || s === "no_show" ? "btn-danger" : "btn-ghost"}`}
                     onClick={async () => {
-                      const reason = s === "cancelled" ? (prompt("Reason for cancelling (optional)") ?? undefined) : undefined;
+                      let reason: string | undefined;
+                      if (s === "cancelled") {
+                        const r = await dialog.prompt({ title: `Cancel ${menuFor.patient_name}'s booking?`, label: "Reason for cancelling (optional)", confirm: "Cancel booking", cancel: "Keep booking", danger: true });
+                        // Closing the dialog keeps the booking as it is.
+                        if (r === null) return;
+                        reason = r || undefined;
+                      }
                       await setStatus(menuFor, s, reason);
                       setMenuFor(null);
                     }}
@@ -280,6 +300,9 @@ export default function Bookings() {
                   </button>
                 ))}
               </div>
+              {((menuFor as ListRow).stage && (menuFor as ListRow).stage !== "done") || (menuFor as ListRow).locked ? (
+                <p className="mt-2 text-xs text-muted">This patient is in the clinic{(menuFor as ListRow).locked ? " and has tests or a bill" : ""}. Complete the visit from the Front desk with Bill & complete.</p>
+              ) : null}
             </div>
             {["booked", "confirmed"].includes(menuFor.status) && (
               <button

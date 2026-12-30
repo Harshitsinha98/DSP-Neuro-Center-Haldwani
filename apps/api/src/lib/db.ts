@@ -21,7 +21,7 @@ export type ClinicSettings = {
   googleReviewCount: number | null;
 };
 
-export type DisplaySettings = { showFees: boolean };
+export type DisplaySettings = { showFees: boolean; onlinePayment?: boolean };
 
 export type ReminderSettings = {
   dayBeforeEnabled: boolean;
@@ -34,6 +34,8 @@ export type ReminderSettings = {
   followupMissedAfterDays: number;
   validityDays: number;
   validityReminderEnabled: boolean;
+  turnSoonEnabled?: boolean;
+  turnSoonAhead?: number;
 };
 
 export type WhatsAppSettings = {
@@ -56,13 +58,26 @@ type SettingsMap = {
   display: DisplaySettings;
   reminders: ReminderSettings;
   whatsapp: WhatsAppSettings;
+  rx_pad: Record<string, unknown>;
+  lotus: Record<string, unknown>;
+  payments: PaymentSettings;
+  billing: BillingRules;
 };
+
+/** Counter payments. Lotus / Daksh have their own bank accounts; empty = use the clinic's UPI. */
+export type PaymentSettings = { upiId: string; upiName: string; razorpayQr: boolean; lotusUpiId?: string; lotusUpiName?: string; dakshUpiId?: string; dakshUpiName?: string };
+
+/** Money rules the admin sets in Settings → Billing rules. */
+export type BillingRules = { discountCapPct: number; pharmacyDiscountCapPct: number; requireUtr: boolean; returnDays: number };
+export const DEFAULT_BILLING_RULES: BillingRules = { discountCapPct: 10, pharmacyDiscountCapPct: 20, requireUtr: true, returnDays: 7 };
 
 const DEFAULTS: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
   schedule: DEFAULT_SCHEDULE,
   slot_rules: DEFAULT_SLOT_RULES,
   display: { showFees: false },
   whatsapp: { connected: false },
+  payments: { upiId: "", upiName: "DSP Neuro Center", razorpayQr: false },
+  billing: DEFAULT_BILLING_RULES,
 };
 
 export async function getSetting<K extends keyof SettingsMap>(db: D1Database, key: K): Promise<SettingsMap[K]> {
@@ -71,6 +86,11 @@ export async function getSetting<K extends keyof SettingsMap>(db: D1Database, ke
   const fallback = DEFAULTS[key];
   if (fallback === undefined) throw new Error(`Missing setting: ${key}`);
   return fallback as SettingsMap[K];
+}
+
+/** Billing rules with defaults filled in for keys saved before they existed. */
+export async function getBillingRules(db: D1Database): Promise<BillingRules> {
+  return { ...DEFAULT_BILLING_RULES, ...(await getSetting(db, "billing")) };
 }
 
 export async function getSettings<K extends keyof SettingsMap>(db: D1Database, keys: K[]): Promise<Pick<SettingsMap, K>> {
@@ -140,26 +160,25 @@ export function rulesForService(base: SlotRules, service: Pick<ServiceRow, "slot
   };
 }
 
-/** Rate limit using a fixed window counter stored in D1. Returns true if allowed. */
+/**
+ * Rate limit using a fixed window counter stored in D1. Returns true if allowed.
+ * One statement counts the hit (starting a new window when the old one is
+ * over), so parallel requests can't all slip under the limit.
+ */
 export async function hitRateLimit(db: D1Database, key: string, limit: number, windowMinutes: number): Promise<boolean> {
   const now = Date.now();
+  const windowStart = new Date(now - windowMinutes * 60_000).toISOString();
   const row = await db
-    .prepare("SELECT count, window_start FROM login_attempts WHERE key = ?")
-    .bind(key)
-    .first<{ count: number; window_start: string }>();
-  if (!row || now - new Date(row.window_start).getTime() > windowMinutes * 60_000) {
-    await db
-      .prepare(
-        "INSERT INTO login_attempts (key, count, window_start) VALUES (?, 1, ?) " +
-          "ON CONFLICT(key) DO UPDATE SET count = 1, window_start = excluded.window_start",
-      )
-      .bind(key, new Date(now).toISOString())
-      .run();
-    return true;
-  }
-  if (row.count >= limit) return false;
-  await db.prepare("UPDATE login_attempts SET count = count + 1 WHERE key = ?").bind(key).run();
-  return true;
+    .prepare(
+      `INSERT INTO login_attempts (key, count, window_start) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN login_attempts.window_start < ? THEN 1 ELSE login_attempts.count + 1 END,
+         window_start = CASE WHEN login_attempts.window_start < ? THEN excluded.window_start ELSE login_attempts.window_start END
+       RETURNING count`,
+    )
+    .bind(key, new Date(now).toISOString(), windowStart, windowStart)
+    .first<{ count: number }>();
+  return (row?.count ?? 1) <= limit;
 }
 
 export async function clearRateLimit(db: D1Database, key: string) {

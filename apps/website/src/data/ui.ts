@@ -1,7 +1,7 @@
 import type { Lang } from "./content";
 
 const hi = {
-  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", doctor: "डॉक्टर", visit: "पता और समय" },
+  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", physio: "फ़िज़ियोथेरेपी", doctor: "डॉक्टर", team: "टीम", gallery: "गैलरी", visit: "पता और समय" },
   book: "टोकन बुक करें",
   bookShort: "बुक करें",
   myBookings: "मेरी बुकिंग",
@@ -19,6 +19,8 @@ const hi = {
   hero: {
     eyebrow: "हल्द्वानी · न्यूरो और स्पाइन क्लिनिक",
     lines: ["दिमाग़, रीढ़ और", "नसों का पूरा इलाज,", "एक ही छत के नीचे।"],
+    // Headline with a rotating word: before + word + after, then line 2. `lines` stays the full sentence for screen readers.
+    rotate: { before: "", words: ["दिमाग़", "रीढ़", "नसों"], after: " का पूरा इलाज,", line2: "एक ही छत के नीचे।" },
     sub: "न्यूरोसर्जन परामर्श, डिजिटल एक्स-रे, NCV/EMG, EEG और फ़िज़ियोथेरेपी। घर बैठे टोकन बुक करें, लाइन में इंतज़ार कम करें।",
     secondary: "सेवाएँ देखें",
   },
@@ -43,8 +45,10 @@ const hi = {
     how: { n: "03", title: "बुकिंग कैसे होती है", lede: "तीन आसान क़दम। कोई ऐप या पासवर्ड नहीं।" },
     facilities: { n: "04", title: "क्लिनिक के अंदर", lede: "जाँच से दवा तक, मरीज़ को बाहर भटकना न पड़े, इसलिए सब कुछ एक ही इमारत में।" },
     doctor: { n: "05", title: "आपके डॉक्टर", lede: "" },
-    visit: { n: "06", title: "पता और समय", lede: "" },
-    faq: { n: "07", title: "अक्सर पूछे जाने वाले सवाल", lede: "" },
+    team: { n: "06", title: "हमारी टीम", lede: "रिसेप्शन से लेकर जाँच और दवा तक, ये लोग हर दिन आपकी देखभाल करते हैं।" },
+    degrees: { n: "07", title: "डिग्री और पंजीकरण", lede: "डॉक्टरों की डिग्रियाँ और पंजीकरण नंबर, जैसे उनके प्रमाणपत्र पर लिखे हैं।" },
+    visit: { n: "08", title: "पता और समय", lede: "" },
+    faq: { n: "09", title: "अक्सर पूछे जाने वाले सवाल", lede: "" },
   },
   how: [
     { t: "सेवा चुनें", d: "OPD परामर्श, एक्स-रे, NCV/EMG, EEG या फ़िज़ियोथेरेपी।" },
@@ -70,6 +74,23 @@ const hi = {
     all: "सभी बीमारियाँ",
   },
   doctor: { past: "पहले", recognition: "सम्मान" },
+  team: {
+    doctors: "डॉक्टर",
+    staff: "स्टाफ़",
+    degrees: "डिग्री देखें",
+    bookConsult: "परामर्श बुक करें",
+    bookPhysio: "फ़िज़ियोथेरेपी बुक करें",
+    count: (n: number) => `${n} लोगों की टीम`,
+    meet: "टीम से मिलें",
+  },
+  degrees: {
+    registration: "पंजीकरण",
+    alsoPrinted: "कार्ड पर छपा नंबर",
+    check: "यह नंबर आप जारी करने वाली काउंसिल से जाँच सकते हैं।",
+    where: "संस्थान",
+    experience: "अनुभव",
+  },
+  carousel: { region: "क्लिनिक की फ़ोटो", slide: "फ़ोटो", pause: "स्लाइड रोकें", play: "स्लाइड चलाएँ" },
   visit: { hours: "OPD का समय", address: "पता", phone: "अपॉइंटमेंट के लिए फ़ोन", closedOn: "छुट्टी", liveNote: "समय क्लिनिक की ओर से अपडेट होता है" },
   footer: { tagline: "दिमाग़, रीढ़ और नसों का इलाज, हल्द्वानी।", privacy: "प्राइवेसी", rights: "सर्वाधिकार सुरक्षित" },
   emergency: "इमरजेंसी में सीधे नज़दीकी अस्पताल जाएँ या 108 पर कॉल करें।",
@@ -78,7 +99,7 @@ const hi = {
 type Dict = typeof hi;
 
 const en: Dict = {
-  nav: { services: "Services", conditions: "Conditions", doctor: "Doctor", visit: "Visit" },
+  nav: { services: "Services", conditions: "Conditions", physio: "Physiotherapy", doctor: "Doctor", team: "Team", gallery: "Gallery", visit: "Visit" },
   book: "Book a token",
   bookShort: "Book",
   myBookings: "My booking",
@@ -96,6 +117,7 @@ const en: Dict = {
   hero: {
     eyebrow: "Haldwani · Neuro & Spine Clinic",
     lines: ["Brain, spine and nerve", "care, all under", "one roof."],
+    rotate: { before: "Expert ", words: ["brain", "spine", "nerve"], after: " care,", line2: "all under one roof." },
     sub: "Neurosurgeon consultation, digital X-ray, NCV/EMG, EEG and physiotherapy. Book your token from home and spend less time waiting.",
     secondary: "See services",
   },
@@ -116,8 +138,10 @@ const en: Dict = {
     how: { n: "03", title: "How booking works", lede: "Three steps. No app, no password." },
     facilities: { n: "04", title: "Inside the clinic", lede: "From tests to the pharmacy, everything is in one building so patients don't have to run around." },
     doctor: { n: "05", title: "Your doctor", lede: "" },
-    visit: { n: "06", title: "Visit", lede: "" },
-    faq: { n: "07", title: "Questions", lede: "" },
+    team: { n: "06", title: "Our team", lede: "From the front desk to the tests and the pharmacy, these are the people who look after you every day." },
+    degrees: { n: "07", title: "Degrees & registration", lede: "Our doctors' qualifications and registration numbers, as printed on their certificates." },
+    visit: { n: "08", title: "Visit", lede: "" },
+    faq: { n: "09", title: "Questions", lede: "" },
   },
   how: [
     { t: "Pick a service", d: "OPD consultation, X-ray, NCV/EMG, EEG or physiotherapy." },
@@ -143,6 +167,23 @@ const en: Dict = {
     all: "All conditions",
   },
   doctor: { past: "Previously", recognition: "Recognition" },
+  team: {
+    doctors: "Doctors",
+    staff: "Staff",
+    degrees: "See degrees",
+    bookConsult: "Book a consultation",
+    bookPhysio: "Book physiotherapy",
+    count: (n: number) => `Our team of ${n}`,
+    meet: "Meet the team",
+  },
+  degrees: {
+    registration: "Registration",
+    alsoPrinted: "Also printed on his card",
+    check: "You can check this number with the council that issued it.",
+    where: "Institution",
+    experience: "Experience",
+  },
+  carousel: { region: "Clinic photos", slide: "Photo", pause: "Pause slideshow", play: "Play slideshow" },
   visit: { hours: "OPD hours", address: "Address", phone: "Appointments", closedOn: "Closed", liveNote: "Hours are updated by the clinic" },
   footer: { tagline: "Brain, spine and nerve care in Haldwani.", privacy: "Privacy", rights: "All rights reserved" },
   emergency: "In an emergency go to the nearest hospital or call 108.",
@@ -150,3 +191,6 @@ const en: Dict = {
 
 export const UI: Record<Lang, Dict> = { hi, en };
 export const href = (lang: Lang, path: string) => (lang === "hi" ? path : `/en${path === "/" ? "" : path}`) || "/";
+
+/** Page of a service. Physiotherapy has its own, fuller page; the others use /services/<slug>. */
+export const serviceHref = (lang: Lang, slug: string) => href(lang, slug === "physiotherapy" ? "/physiotherapy" : `/services/${slug}`);

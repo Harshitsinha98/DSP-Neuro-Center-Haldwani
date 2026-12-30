@@ -1,4 +1,11 @@
 User-agent: *
 Allow: /
 Disallow: /booking
-Sitemap: https://dspneurocenter.in/sitemap-index.xml
+Disallow: /rx
+Disallow: /bill
+Disallow: /en/bill
+Disallow: /lab-bill
+Disallow: /en/lab-bill
+Disallow: /en/rx
+Disallow: /en/booking
+Sitemap: https://dspneurocenter.com/sitemap-index.xml

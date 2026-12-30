@@ -438,11 +438,73 @@ export const FAQS: { q: T; a: T }[] = [
   },
 ];
 
-export const DOCTOR = {
+/** One degree or diploma, shown as a card in the "Degrees & registration" section. */
+export type Qualification = {
+  abbr: string;
+  full: T;
+  /** Short, generic explanation for patients of what the degree is. */
+  about: T;
+  /** Only when we have it from the certificate or the doctor's card. */
+  institution?: T;
+  /** Level of the degree (generic), shown as a small tag. */
+  level?: T;
+};
+
+export type Doctor = {
+  slug: string;
+  name: T;
+  degrees: string;
+  role: T;
+  /** Main registration line, printed as given on the certificate / card. */
+  reg: string;
+  /** Who issued the registration, for the "you can check this" line. */
+  regBody: T;
+  /** Extra registration numbers as printed (e.g. on the visiting card). */
+  regExtra: string[];
+  /** 4:5 portrait: public/<photo>-<w>.webp for each of photoSizes; a 96px square avatar is <photo>-96.webp. */
+  photo: string;
+  photoSizes: [number, number];
+  /** CSS object-position that keeps the face in frame. */
+  focus: string;
+  /** API service slug for the "book" link. */
+  bookSlug: string;
+  quals: Qualification[];
+  past: T[];
+  recognition: T[];
+};
+
+export const DOCTOR: Doctor = {
+  slug: "deepak-singh-panwar",
   name: { hi: "डॉ. दीपक सिंह पँवार", en: "Dr. Deepak Singh Panwar" },
   degrees: "M.B.B.S., M.S., M.Ch.",
   role: { hi: "वरिष्ठ परामर्शदाता न्यूरोसर्जन", en: "Senior Consultant Neurosurgeon" },
   reg: "UK MCI Reg. No. 3000",
+  regBody: { hi: "मेडिकल काउंसिल", en: "Medical council" },
+  regExtra: [],
+  photo: "photos/team/deepak-singh-panwar",
+  photoSizes: [480, 960],
+  focus: "50% 40%",
+  bookSlug: "consultation",
+  quals: [
+    {
+      abbr: "M.B.B.S.",
+      full: { hi: "बैचलर ऑफ़ मेडिसिन, बैचलर ऑफ़ सर्जरी", en: "Bachelor of Medicine, Bachelor of Surgery" },
+      about: { hi: "भारत में डॉक्टर बनने की मूल डिग्री।", en: "The basic medical degree every doctor in India holds." },
+      level: { hi: "मेडिकल डिग्री", en: "Medical degree" },
+    },
+    {
+      abbr: "M.S.",
+      full: { hi: "मास्टर ऑफ़ सर्जरी", en: "Master of Surgery" },
+      about: { hi: "M.B.B.S. के बाद सर्जरी में पोस्ट-ग्रेजुएट डिग्री।", en: "A postgraduate degree in surgery, taken after M.B.B.S." },
+      level: { hi: "पोस्ट-ग्रेजुएट", en: "Postgraduate" },
+    },
+    {
+      abbr: "M.Ch.",
+      full: { hi: "Magister Chirurgiae (न्यूरोसर्जरी)", en: "Magister Chirurgiae (Neurosurgery)" },
+      about: { hi: "M.S. के बाद न्यूरोसर्जरी में सुपर-स्पेशियलिटी डिग्री। दिमाग़ और रीढ़ के ऑपरेशन इसी की ट्रेनिंग है।", en: "A super-speciality degree in neurosurgery, taken after M.S. It is the training for brain and spine surgery." },
+      level: { hi: "सुपर-स्पेशियलिटी", en: "Super-speciality" },
+    },
+  ],
   past: [
     { hi: "पूर्व वरिष्ठ न्यूरोसर्जन, बेस हॉस्पिटल, हल्द्वानी", en: "Former Senior Neurosurgeon, Base Hospital, Haldwani" },
     { hi: "पूर्व वरिष्ठ न्यूरोसर्जन, सुशीला तिवारी हॉस्पिटल, हल्द्वानी", en: "Former Senior Neurosurgeon, Sushila Tiwari Hospital, Haldwani" },
@@ -452,6 +514,65 @@ export const DOCTOR = {
     { hi: "नेशनल डॉक्टर्स डे पर टाइम्स ऑफ़ इंडिया द्वारा सम्मान", en: "Honoured by The Times of India on National Doctors' Day" },
   ],
 };
+
+/** Physiotherapy and occupational therapy. Details from his card and registration certificate. */
+export const PRASHANT: Doctor = {
+  slug: "prashant-joshi",
+  name: { hi: "डॉ. प्रशांत जोशी", en: "Dr. Prashant Joshi" },
+  degrees: "B.O.T., P.T.",
+  role: { hi: "परामर्शदाता ऑक्यूपेशनल थेरेपिस्ट / फ़िज़ियोथेरेपिस्ट", en: "Consultant Occupational Therapist / Physiotherapist" },
+  reg: "Uttarakhand Paramedical Council Reg. No. 529/009 OT (R-2)",
+  regBody: { hi: "उत्तराखंड पैरामेडिकल काउंसिल", en: "Uttarakhand Paramedical Council" },
+  regExtra: ["Reg. No. BOT/009, 22837/11"],
+  photo: "photos/team/prashant-joshi",
+  photoSizes: [480, 960],
+  focus: "62% 40%",
+  bookSlug: "physiotherapy",
+  quals: [
+    {
+      abbr: "B.O.T.",
+      full: { hi: "बैचलर ऑफ़ ऑक्यूपेशनल थेरेपी", en: "Bachelor of Occupational Therapy" },
+      about: { hi: "बीमारी, चोट या ऑपरेशन के बाद रोज़ के काम (चलना, हाथ से काम, अपनी देखभाल) फिर से कर पाने के इलाज की डिग्री।", en: "Degree in helping patients get back to daily activities (walking, using the hands, self-care) after illness, injury or surgery." },
+      institution: { hi: "राजकीय मेडिकल कॉलेज, हल्द्वानी (कुमाऊँ विश्वविद्यालय, नैनीताल)", en: "Government Medical College, Haldwani (Kumaun University, Nainital)" },
+      level: { hi: "स्नातक डिग्री", en: "Bachelor's degree" },
+    },
+    {
+      abbr: "P.T.",
+      full: { hi: "फ़िज़ियोथेरेपी", en: "Physiotherapy" },
+      about: { hi: "व्यायाम, सिकाई, बिजली की थेरेपी और हाथ से इलाज द्वारा दर्द और चलने-फिरने की तकलीफ़ का इलाज।", en: "Treating pain and movement problems with exercise, heat, electrotherapy and hands-on therapy." },
+      institution: { hi: "C.C.M.T.R.I., कोलकाता", en: "C.C.M.T.R.I., Kolkata" },
+    },
+  ],
+  past: [{ hi: "पहले रीकूप हॉस्पिटल, बेंगलुरु में", en: "Formerly at Recoup Hospital, Bangalore" }],
+  recognition: [],
+};
+
+export const DOCTORS: Doctor[] = [DOCTOR, PRASHANT];
+
+/**
+ * Clinic staff, in the order a patient meets them. The owner asked not to show
+ * years of experience for staff (only the doctors' qualifications are shown).
+ * Photos: public/photos/team/<slug>-480.webp and -960.webp (4:5, face centred).
+ * No phone numbers here on purpose.
+ */
+export type StaffMember = { slug: string; name: T; role: T; dept: T; note?: T };
+
+export const TEAM: StaffMember[] = [
+  { slug: "deesha-mulani", name: { hi: "दीशा मुलानी", en: "Deesha Mulani" }, role: { hi: "रिसेप्शनिस्ट", en: "Receptionist" }, dept: { hi: "रिसेप्शन", en: "Front desk" } },
+  { slug: "soniya-rawat", name: { hi: "सोनिया रावत", en: "Soniya Rawat" }, role: { hi: "ओपीडी सहायक", en: "OPD assistant" }, dept: { hi: "ओपीडी", en: "OPD" } },
+  {
+    slug: "seema-bhandari",
+    name: { hi: "सीमा भंडारी", en: "Seema Bhandari" },
+    role: { hi: "फ़िज़ियोथेरेपी स्टाफ़", en: "Physiotherapy staff" },
+    dept: { hi: "फ़िज़ियोथेरेपी", en: "Physiotherapy" },
+    note: { hi: "डॉ. प्रशांत जोशी के साथ", en: "Works with Dr. Prashant Joshi" },
+  },
+  { slug: "babita-bhatt", name: { hi: "बबीता भट्ट", en: "Babita Bhatt" }, role: { hi: "रेडियोग्राफ़र (एक्स-रे टेक्नीशियन)", en: "Radiographer (X-ray technician)" }, dept: { hi: "एक्स-रे · लोटस डायग्नोस्टिक", en: "X-ray · Lotus Diagnostic" } },
+  { slug: "zikra-gauhar", name: { hi: "ज़िक्रा गौहर", en: "Zikra Gauhar" }, role: { hi: "लैब टेक्नीशियन", en: "Lab technician" }, dept: { hi: "लैब · लोटस डायग्नोस्टिक", en: "Lab · Lotus Diagnostic" } },
+  { slug: "babita-bisht", name: { hi: "बबीता बिष्ट", en: "Babita Bisht" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" } },
+  { slug: "ankita-adhikari", name: { hi: "अंकिता अधिकारी", en: "Ankita Adhikari" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" } },
+  { slug: "harsh-vardhan", name: { hi: "हर्ष वर्धन", en: "Harsh Vardhan" }, role: { hi: "ओ.टी. टेक्नीशियन", en: "OT technician" }, dept: { hi: "ओ.टी.", en: "OT" } },
+];
 
 export const FACILITIES: { photo: string; name: T; note: T }[] = [
   { photo: "reception", name: { hi: "रिसेप्शन", en: "Reception" }, note: { hi: "टोकन और रजिस्ट्रेशन", en: "Tokens and registration" } },

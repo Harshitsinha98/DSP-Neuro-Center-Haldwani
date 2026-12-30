@@ -4,10 +4,10 @@ import { z } from "zod";
 import type { AppEnv, Env } from "../env";
 import { requirePermission } from "../lib/auth";
 import { encryptSecret, hmacSha256Hex, timingSafeEqual } from "../lib/crypto";
-import { auditStmt, getSetting, nowIso, putSettingStmt } from "../lib/db";
+import { auditStmt, getSetting, hitRateLimit, nowIso, putSettingStmt } from "../lib/db";
 import { ApiError, readJson } from "../lib/http";
 import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "../services/booking";
-import { activeWhatsApp, createTemplates, exchangeCode, graph, listTemplates, sendText } from "../services/whatsapp";
+import { activeWhatsApp, createTemplates, deleteTemplate, exchangeCode, graph, listTemplates, sendText, templateCatalog } from "../services/whatsapp";
 
 // ─── Portal: connect the clinic's WhatsApp through Embedded Signup ─────────
 
@@ -21,7 +21,9 @@ whatsappAdminRoutes.get("/", requirePermission("settings.manage"), async (c) => 
   )
     .bind(new Date(Date.now() - 30 * 86_400_000).toISOString())
     .all();
+  const cron = await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'cron'").first<{ value: string }>();
   return c.json({
+    cronLastRun: cron ? (JSON.parse(cron.value).lastRun as string) : null,
     whatsapp: safe,
     embeddedSignup: c.env.META_APP_ID && c.env.META_ES_CONFIG_ID ? { appId: c.env.META_APP_ID, configId: c.env.META_ES_CONFIG_ID, graphVersion: c.env.META_GRAPH_VERSION } : null,
     last30Days: recent,
@@ -94,13 +96,24 @@ whatsappAdminRoutes.post("/disconnect", requirePermission("settings.whatsapp"), 
 whatsappAdminRoutes.get("/templates", requirePermission("settings.manage"), async (c) => {
   const wa = await activeWhatsApp(c.env);
   if (!wa) throw new ApiError(409, "Connect WhatsApp first");
-  return c.json({ templates: await listTemplates(wa, c.env) });
+  return c.json({ templates: await listTemplates(wa, c.env), catalog: templateCatalog() });
 });
 
 whatsappAdminRoutes.post("/templates", requirePermission("settings.whatsapp"), async (c) => {
   const wa = await activeWhatsApp(c.env);
   if (!wa) throw new ApiError(409, "Connect WhatsApp first");
-  return c.json({ results: await createTemplates(wa, c.env) });
+  const body = await readJson(c, z.object({ names: z.array(z.string().regex(/^dsp_[a-z0-9_]+$/)).max(20).optional() }));
+  return c.json({ results: await createTemplates(wa, c.env, body.names) });
+});
+
+whatsappAdminRoutes.delete("/templates/:name", requirePermission("settings.whatsapp"), async (c) => {
+  const wa = await activeWhatsApp(c.env);
+  if (!wa) throw new ApiError(409, "Connect WhatsApp first");
+  const name = c.req.param("name");
+  if (!/^dsp_[a-z0-9_]+$/.test(name)) throw new ApiError(422, "Unknown template");
+  await deleteTemplate(wa, c.env, name);
+  await auditStmt(c.env.DB, c.get("user").id, "delete_template", "whatsapp", name).run();
+  return c.json({ ok: true });
 });
 
 whatsappAdminRoutes.get("/log", requirePermission("settings.manage"), async (c) => {
@@ -135,14 +148,15 @@ async function handleVerification(env: Env, from: string, text: string) {
   const appt = await db.prepare(`${APPOINTMENT_SELECT} WHERE a.code = ?`).bind(code).first<AppointmentView>();
   const wa = await activeWhatsApp(env);
   if (!wa) return "not_connected";
-  if (!appt) {
-    await sendText(wa, env, from, `बुकिंग ID ${code} नहीं मिली। कृपया ID जाँच लें या क्लिनिक पर कॉल करें।`);
-    return "unknown_code";
-  }
+  // Unknown code and someone else's booking get the same reply, so the bot can't be used to
+  // find out which codes exist or whose number a booking is on.
   const sender = normalizeIndianMobile(from);
-  if (sender !== appt.patient_phone) {
-    await sendText(wa, env, from, `यह बुकिंग किसी दूसरे नंबर (…${appt.patient_phone.slice(-4)}) से की गई है। कृपया उसी नंबर से मैसेज भेजें।`);
-    return "phone_mismatch";
+  if (!appt || !sender || sender !== appt.patient_phone) {
+    // One reply per sender per hour is enough; don't let a stranger make the clinic's number chatty.
+    if (await hitRateLimit(db, `wa:reply:${from}`, 1, 60)) {
+      await sendText(wa, env, from, "इस नंबर से इस ID की कोई बुकिंग नहीं मिली। कृपया उसी नंबर से मैसेज भेजें जिससे बुकिंग की थी, या क्लिनिक पर कॉल करें।\nWe couldn't find a booking with this ID for this number. Please message from the number you booked with, or call the clinic.");
+    }
+    return appt ? "phone_mismatch" : "unknown_code";
   }
   const ts = nowIso();
   if (appt.status === "booked") {
@@ -210,6 +224,20 @@ whatsappWebhook.post("/", async (c) => {
         if (st.status === "failed") {
           const reason = st.errors?.[0]?.title ?? "delivery failed";
           work.push(db.prepare("UPDATE notifications SET status = 'failed', last_error = ? WHERE provider_id = ?").bind(`Meta: ${reason}`, String(st.id)).run());
+        } else if (st.status === "delivered" || st.status === "read") {
+          // Delivery of the booking confirmation proves the number is on WhatsApp: confirm the booking.
+          const ts = nowIso();
+          work.push(
+            db.batch([
+              db.prepare("UPDATE notifications SET status = 'sent', last_error = ? WHERE provider_id = ?").bind(st.status, String(st.id)),
+              db
+                .prepare(
+                  `UPDATE appointments SET status = 'confirmed', verified_at = COALESCE(verified_at, ?), status_changed_at = ?, updated_at = ?
+                   WHERE status = 'booked' AND id = (SELECT appointment_id FROM notifications WHERE provider_id = ? AND kind = 'booking_confirmation')`,
+                )
+                .bind(ts, ts, ts, String(st.id)),
+            ]),
+          );
         }
       }
     }

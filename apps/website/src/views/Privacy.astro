@@ -1,37 +1,271 @@
 ---
+/**
+ * Privacy notice under India's Digital Personal Data Protection Act, 2023 and
+ * DPDP Rules, 2025. Plain language on purpose: most readers are patients on a
+ * phone. Keep the Hindi and English versions saying the same thing.
+ * Before publishing: fill GRIEVANCE.email (and the officer's name if wanted).
+ */
 import Layout from "../layouts/Layout.astro";
-import { CLINIC, prettyPhone, type Lang } from "../data/content";
+import { CLINIC, prettyPhone, tel, type Lang } from "../data/content";
+import { href } from "../data/ui";
 
 interface Props { lang: Lang }
 const { lang } = Astro.props;
 const hi = lang === "hi";
-const sections = hi
+
+const UPDATED = { hi: "29 दिसंबर 2026", en: "29 December 2026" };
+const GRIEVANCE = {
+  name: { hi: "क्लिनिक एडमिनिस्ट्रेटर (Clinic Administrator)", en: "Clinic Administrator" },
+  phone: CLINIC.appointmentPhone,
+  // TO BE FILLED before go-live: a monitored email address for privacy requests.
+  email: null as string | null,
+};
+const BOARD_URL = "https://dpb.gov.in";
+
+type Section = { id: string; h: string; p?: string[]; list?: string[]; after?: string[] };
+const sections: Section[] = hi
   ? [
-      ["हम क्या जानकारी लेते हैं", "बुकिंग के लिए मरीज़ का नाम, मोबाइल नंबर, उम्र, लिंग और तकलीफ़ का छोटा विवरण। क्लिनिक में इलाज के दौरान डॉक्टर और स्टाफ़ आपकी जाँच, रिपोर्ट और दवाइयों का रिकॉर्ड रखते हैं।"],
-      ["जानकारी का इस्तेमाल", "केवल आपकी बुकिंग, इलाज, याद दिलाने वाले मैसेज और फ़ॉलो-अप के लिए। हम आपकी जानकारी किसी को बेचते नहीं और विज्ञापन के लिए इस्तेमाल नहीं करते।"],
-      ["WhatsApp मैसेज", "जब आप WhatsApp पर बुकिंग कन्फर्म करते हैं, तब हम उसी नंबर पर बुकिंग, याद दिलाने और फ़ॉलो-अप के मैसेज भेजते हैं। मैसेज बंद करवाने के लिए क्लिनिक पर बताएँ।"],
-      ["सुरक्षा", "रिकॉर्ड सुरक्षित सर्वर पर रखे जाते हैं। केवल क्लिनिक के अधिकृत डॉक्टर और स्टाफ़ लॉग-इन करके देख सकते हैं, और हर बदलाव का रिकॉर्ड रहता है।"],
-      ["आपके अधिकार", "डिजिटल व्यक्तिगत डेटा संरक्षण अधिनियम, 2023 के तहत आप अपनी जानकारी देखने, सुधारने या सहमति वापस लेने के लिए क्लिनिक से संपर्क कर सकते हैं। मेडिकल रिकॉर्ड क़ानून के अनुसार तय समय तक रखे जाते हैं।"],
+      {
+        id: "who",
+        h: "हम कौन हैं",
+        p: [
+          "DSP Neuro Center, न्यू आई.टी.आई. रोड, हल्द्वानी (उत्तराखंड) आपकी जानकारी का ज़िम्मेदार है (क़ानून की भाषा में “डेटा फ़िड्यूशियरी”)। इसकी दो इकाइयाँ भी इसी इमारत में इसी सिस्टम से काम करती हैं:",
+        ],
+        list: [
+          "लोटस डायग्नोस्टिक: जाँच (लैब, एक्स-रे, NCV/EMG, EEG आदि) और उनके बिल।",
+          "दक्ष मेडिकल स्टोर: क्लिनिक की दवा की दुकान और उसके GST बिल।",
+        ],
+      },
+      {
+        id: "what",
+        h: "हम क्या जानकारी रखते हैं",
+        list: [
+          "पहचान और संपर्क: मरीज़ का नाम, मोबाइल नंबर, उम्र, लिंग।",
+          "बुकिंग: सेवा, दिन, समय, टोकन, और आपके बताए अनुसार तकलीफ़।",
+          "इलाज के रिकॉर्ड: BP, वज़न जैसी जाँचें, डॉक्टर के नोट, पर्चे, जाँच की रिपोर्ट और फ़ोटो/फ़ाइलें।",
+          "बिल और पेमेंट: DSP, लोटस डायग्नोस्टिक और दक्ष मेडिकल स्टोर के बिल, और ऑनलाइन/UPI पेमेंट का रेफ़रेंस नंबर। आपका कार्ड या बैंक का पूरा विवरण हम नहीं रखते, वह Razorpay के पास रहता है।",
+          "तकनीकी जानकारी: बुकिंग के समय का IP पता (ग़लत इस्तेमाल रोकने के लिए) और “मेरी बुकिंग” में लॉग-इन का कुकी। विज्ञापन या ट्रैकिंग वाली कुकी हम इस्तेमाल नहीं करते।",
+        ],
+      },
+      {
+        id: "why",
+        h: "जानकारी किस लिए",
+        list: [
+          "आपका इलाज और फ़ॉलो-अप।",
+          "बुकिंग, टोकन और क्लिनिक की लाइन चलाना।",
+          "बिल बनाना और पेमेंट लेना।",
+          "क़ानून के अनुसार मेडिकल, दवा और टैक्स के रिकॉर्ड रखना।",
+        ],
+        after: ["हम आपकी जानकारी किसी को बेचते नहीं, और विज्ञापन के लिए इस्तेमाल नहीं करते।"],
+      },
+      {
+        id: "consent",
+        h: "आपकी सहमति, और उसे वापस लेना",
+        p: [
+          "ऑनलाइन बुकिंग में दो अलग सहमतियाँ हैं। पहली ज़रूरी है: बुकिंग, इलाज, बिल और क़ानूनी रिकॉर्ड के लिए जानकारी रखना। दूसरी आपकी मर्ज़ी है: WhatsApp पर रिमाइंडर, पर्चा और बिल पाना। दूसरी न चुनें तो भी बुकिंग और इलाज पूरा होगा।",
+          "WhatsApp मैसेज बंद करने के लिए हमारे WhatsApp पर STOP लिखकर भेजें, या रिसेप्शन पर बता दें। सहमति वापस लेना उतना ही आसान है जितना देना।",
+          "सहमति वापस लेने से आगे के मैसेज बंद होंगे, पर जो मेडिकल और बिल के रिकॉर्ड क़ानून के अनुसार रखने ज़रूरी हैं, वे मिटाए नहीं जाएँगे।",
+        ],
+      },
+      {
+        id: "share",
+        h: "हम किन सेवाओं की मदद लेते हैं",
+        p: ["ये कंपनियाँ हमारे कहने पर, केवल ऊपर लिखे काम के लिए जानकारी संभालती हैं (“डेटा प्रोसेसर”):"],
+        list: [
+          "Cloudflare: वेबसाइट, क्लिनिक का सॉफ़्टवेयर, डेटाबेस और रिपोर्ट की फ़ाइलें इसी पर चलती और रखी जाती हैं। बुकिंग फ़ॉर्म की बॉट-जाँच (Turnstile) भी Cloudflare की है।",
+          "Meta (WhatsApp Business), सीधे या किसी WhatsApp तकनीकी सेवा के ज़रिए: केवल उन्हें मैसेज जिन्होंने WhatsApp चुना है, और “मेरी बुकिंग” का लॉग-इन कोड।",
+          "Razorpay: ऑनलाइन फ़ीस का पेमेंट।",
+          "Google Maps: होम पेज पर क्लिनिक का नक्शा। नक्शा खुलने पर Google को आपके ब्राउज़र की सामान्य जानकारी मिलती है।",
+        ],
+      },
+      {
+        id: "where",
+        h: "जानकारी कहाँ रखी जाती है",
+        p: [
+          "हमारा सिस्टम Cloudflare के दुनिया भर में फैले नेटवर्क पर चलता है। इसलिए आपकी जानकारी भारत के बाहर के सर्वर पर भी रखी या प्रोसेस हो सकती है। जानकारी इंटरनेट पर एन्क्रिप्टेड (HTTPS) जाती है, केवल अधिकृत स्टाफ़ लॉग-इन करके देख सकता है, और हर बदलाव का रिकॉर्ड रहता है।",
+        ],
+      },
+      {
+        id: "keep",
+        h: "कितने समय तक रखते हैं",
+        list: [
+          "मेडिकल रिकॉर्ड (पर्चे, रिपोर्ट, इलाज के नोट): क़ानून और मेडिकल काउंसिल के नियमों के अनुसार, आम तौर पर कम से कम 3 साल, और इलाज जारी रहे तो उससे ज़्यादा।",
+          "बिल और पेमेंट के रिकॉर्ड: टैक्स (GST और आयकर) के नियमों के लिए लगभग 8 साल।",
+          "WhatsApp मैसेज के रिकॉर्ड, लॉग-इन कोड और तकनीकी लॉग: कम समय के लिए। लॉग-इन कोड 10 मिनट में बेकार हो जाता है; सुरक्षा लॉग DPDP नियमों के अनुसार लगभग 1 साल।",
+          "WhatsApp पर भेजे पर्चे और बिल के लिंक 180 दिन बाद बंद हो जाते हैं। उसके बाद रिसेप्शन से नया लिंक माँग सकते हैं।",
+        ],
+      },
+      {
+        id: "rights",
+        h: "आपके अधिकार",
+        list: [
+          "देखना: हमारे पास आपकी कौन-सी जानकारी है, और किस काम के लिए, यह पूछ सकते हैं।",
+          "सुधार: ग़लत नाम, उम्र या नंबर ठीक करवा सकते हैं, और जो ज़रूरी नहीं उसे हटाने को कह सकते हैं (क़ानूनी रिकॉर्ड छोड़कर)।",
+          "सहमति वापस लेना: ऊपर बताए तरीके से।",
+          "शिकायत: नीचे दिए शिकायत अधिकारी से।",
+          "नॉमिनेशन: किसी भरोसेमंद व्यक्ति को नामित कर सकते हैं, जो आपकी मृत्यु या असमर्थता की स्थिति में आपकी ओर से ये अधिकार इस्तेमाल करे।",
+        ],
+        after: ["इनमें से किसी के लिए रिसेप्शन पर आएँ या नीचे दिए नंबर पर कॉल करें। पहचान के लिए हम आपसे वही मोबाइल नंबर या बुकिंग ID पूछ सकते हैं।"],
+      },
+      {
+        id: "children",
+        h: "बच्चे और जो ख़ुद सहमति न दे सकें",
+        p: ["18 साल से कम उम्र के मरीज़ या जो ख़ुद फ़ैसला न ले सकें, उनकी बुकिंग माता-पिता या अभिभावक करें; सहमति उन्हीं की मानी जाएगी।"],
+      },
     ]
   : [
-      ["What we collect", "For bookings: the patient's name, mobile number, age, gender and a short note about the problem. During treatment the doctor and staff keep records of examinations, reports and medicines."],
-      ["How we use it", "Only for your booking, treatment, reminders and follow-ups. We never sell your data or use it for advertising."],
-      ["WhatsApp messages", "When you confirm a booking on WhatsApp, we send booking, reminder and follow-up messages to that number. Tell the clinic if you want them stopped."],
-      ["Security", "Records are stored on secure servers. Only authorised clinic doctors and staff can log in to see them, and every change is logged."],
-      ["Your rights", "Under the Digital Personal Data Protection Act, 2023 you may contact the clinic to see or correct your data or withdraw consent. Medical records are kept for the period the law requires."],
+      {
+        id: "who",
+        h: "Who we are",
+        p: [
+          "DSP Neuro Center, New I.T.I. Road, Haldwani (Uttarakhand) is responsible for your information (the “Data Fiduciary” in legal terms). Two units work in the same building on the same system:",
+        ],
+        list: [
+          "Lotus Diagnostic: tests (lab, X-ray, NCV/EMG, EEG and more) and their bills.",
+          "Daksh Medical Store: the clinic's pharmacy and its GST bills.",
+        ],
+      },
+      {
+        id: "what",
+        h: "What we keep",
+        list: [
+          "Identity and contact: the patient's name, mobile number, age and gender.",
+          "Booking: service, day, time, token, and the problem you describe.",
+          "Medical records: readings such as BP and weight, the doctor's notes, prescriptions, test reports and photos/files.",
+          "Bills and payments: bills from DSP, Lotus Diagnostic and Daksh Medical Store, and the reference number of online/UPI payments. We do not keep your card or bank details; Razorpay handles those.",
+          "Technical: the IP address at booking time (to stop misuse) and a login cookie for “My bookings”. We use no advertising or tracking cookies.",
+        ],
+      },
+      {
+        id: "why",
+        h: "Why we use it",
+        list: [
+          "Your treatment and follow-up.",
+          "Bookings, tokens and running the clinic queue.",
+          "Billing and taking payments.",
+          "Keeping the medical, pharmacy and tax records the law requires.",
+        ],
+        after: ["We never sell your information or use it for advertising."],
+      },
+      {
+        id: "consent",
+        h: "Your consent, and taking it back",
+        p: [
+          "Online booking asks for two separate consents. The first is required: keeping your details for booking, treatment, bills and legal records. The second is your choice: getting reminders, prescriptions and bills on WhatsApp. Without the second you can still book and be treated.",
+          "To stop WhatsApp messages, reply STOP on our WhatsApp or tell reception. Withdrawing is as easy as agreeing.",
+          "Withdrawing stops future messages. It does not delete the medical and billing records the law requires us to keep.",
+        ],
+      },
+      {
+        id: "share",
+        h: "Services we use",
+        p: ["These companies handle information on our instructions and only for the purposes above (“Data Processors”):"],
+        list: [
+          "Cloudflare: hosts the website, the clinic software, the database and report files. The bot check on the booking form (Turnstile) is also Cloudflare's.",
+          "Meta (WhatsApp Business), directly or through a WhatsApp technology provider: messages only to people who chose WhatsApp, and the login code for “My bookings”.",
+          "Razorpay: online fee payments.",
+          "Google Maps: the clinic map on the home page. When the map loads, Google receives basic information about your browser.",
+        ],
+      },
+      {
+        id: "where",
+        h: "Where it is stored",
+        p: [
+          "Our system runs on Cloudflare's global network, so your information may be stored or processed on servers outside India. It travels encrypted (HTTPS), only authorised staff can log in to see it, and every change is logged.",
+        ],
+      },
+      {
+        id: "keep",
+        h: "How long we keep it",
+        list: [
+          "Medical records (prescriptions, reports, treatment notes): as the law and medical council norms require, typically at least 3 years, and longer while treatment continues.",
+          "Bills and payment records: about 8 years, for tax (GST and income tax) rules.",
+          "WhatsApp message records, login codes and technical logs: a shorter time. A login code stops working after 10 minutes; security logs are kept about 1 year as the DPDP Rules require.",
+          "Prescription and bill links sent on WhatsApp stop working after 180 days. After that, ask reception for a new link.",
+        ],
+      },
+      {
+        id: "rights",
+        h: "Your rights",
+        list: [
+          "Access: ask what information we hold about you and what we use it for.",
+          "Correction: have a wrong name, age or number fixed, and ask us to erase what is no longer needed (except records the law requires).",
+          "Withdraw consent: as described above.",
+          "Grievance: through the Grievance Officer below.",
+          "Nomination: name a trusted person to use these rights for you in case of death or incapacity.",
+        ],
+        after: ["For any of these, come to reception or call the number below. To check it is you, we may ask for the same mobile number or a booking ID."],
+      },
+      {
+        id: "children",
+        h: "Children and people who cannot consent",
+        p: ["For patients under 18, or anyone who cannot decide for themselves, a parent or guardian should book; their consent applies."],
+      },
     ];
 ---
-<Layout lang={lang} title={hi ? "प्राइवेसी नीति | DSP Neuro Center" : "Privacy policy | DSP Neuro Center"} description={hi ? "DSP Neuro Center मरीज़ों की जानकारी कैसे रखता है।" : "How DSP Neuro Center handles patient information."} path="/privacy">
+<Layout lang={lang} title={hi ? "प्राइवेसी नीति | DSP Neuro Center" : "Privacy policy | DSP Neuro Center"} description={hi ? "DSP Neuro Center, लोटस डायग्नोस्टिक और दक्ष मेडिकल स्टोर मरीज़ों की जानकारी कैसे रखते हैं (DPDP अधिनियम 2023)।" : "How DSP Neuro Center, Lotus Diagnostic and Daksh Medical Store handle patient information (DPDP Act 2023)."} path="/privacy">
   <section class="container-x max-w-3xl pt-[4.5rem]">
     <h1 class="display pt-12 text-5xl">{hi ? "प्राइवेसी नीति" : "Privacy policy"}</h1>
+    <p class="mt-4 text-sm text-muted">
+      {hi ? "आख़िरी बदलाव: " : "Last updated: "}<span class="num">{UPDATED[lang]}</span>
+      {" · "}
+      {hi ? "डिजिटल व्यक्तिगत डेटा संरक्षण अधिनियम, 2023 के अनुसार" : "Under the Digital Personal Data Protection Act, 2023"}
+    </p>
+    <p class="mt-6 text-lg text-ink-2">
+      {hi
+        ? "छोटे में: हम केवल वही जानकारी रखते हैं जो इलाज, बुकिंग और बिल के लिए चाहिए। WhatsApp मैसेज आपकी मर्ज़ी से ही आते हैं। कोई सवाल हो तो रिसेप्शन से पूछें।"
+        : "In short: we keep only what treatment, booking and billing need. WhatsApp messages come only if you choose them. Ask reception if you have any question."}
+    </p>
+
     <div class="mt-10 space-y-10">
-      {sections.map(([h, p]) => (
-        <div>
-          <h2 class="text-xl font-semibold">{h}</h2>
-          <p class="mt-3 text-ink-2">{p}</p>
+      {sections.map((s) => (
+        <div id={s.id} class="scroll-mt-28">
+          <h2 class="text-xl font-semibold">{s.h}</h2>
+          {s.p?.map((para) => <p class="mt-3 text-ink-2">{para}</p>)}
+          {s.list && (
+            <ul class="mt-3 list-disc space-y-2 pl-5 text-ink-2 marker:text-faint">
+              {s.list.map((li) => <li>{li}</li>)}
+            </ul>
+          )}
+          {s.after?.map((para) => <p class="mt-3 text-ink-2">{para}</p>)}
         </div>
       ))}
-      <p class="text-ink-2">{hi ? "संपर्क: " : "Contact: "}<span class="num font-semibold">{prettyPhone(CLINIC.appointmentPhone)}</span></p>
+
+      <div id="grievance" class="scroll-mt-28 rounded-3xl bg-paper-2 p-6 sm:p-8">
+        <h2 class="text-xl font-semibold">{hi ? "शिकायत अधिकारी" : "Grievance Officer"}</h2>
+        <p class="mt-3 text-ink-2">
+          {hi
+            ? "अपनी जानकारी से जुड़ी कोई शिकायत, सवाल या ऊपर लिखे किसी अधिकार के लिए संपर्क करें। हम 30 दिन के अंदर जवाब देंगे।"
+            : "Contact us for any complaint or question about your information, or to use any right above. We will reply within 30 days."}
+        </p>
+        <dl class="mt-5 grid gap-3 text-[0.95rem] sm:grid-cols-[9rem_1fr]">
+          <dt class="text-muted">{hi ? "नाम" : "Name"}</dt>
+          <dd class="font-semibold">{GRIEVANCE.name[lang]}</dd>
+          <dt class="text-muted">{hi ? "फ़ोन" : "Phone"}</dt>
+          <dd><a href={tel(GRIEVANCE.phone)} class="num font-semibold underline underline-offset-4">{prettyPhone(GRIEVANCE.phone)}</a></dd>
+          <dt class="text-muted">{hi ? "ईमेल" : "Email"}</dt>
+          <dd>
+            {GRIEVANCE.email ? (
+              <a href={`mailto:${GRIEVANCE.email}`} class="font-semibold underline underline-offset-4">{GRIEVANCE.email}</a>
+            ) : (
+              <span class="rounded-md bg-[#fbf0d9] px-2 py-0.5 text-sm font-semibold text-amber">{hi ? "[ईमेल अभी भरना है]" : "[email to be filled in]"}</span>
+            )}
+          </dd>
+          <dt class="text-muted">{hi ? "पता" : "Address"}</dt>
+          <dd>{hi ? CLINIC.address.hi : CLINIC.address.en}</dd>
+        </dl>
+        <p class="mt-5 text-sm text-ink-2">
+          {hi
+            ? "अगर हमारे जवाब से संतुष्ट न हों, तो आप भारत के डेटा संरक्षण बोर्ड (Data Protection Board of India) में शिकायत कर सकते हैं: "
+            : "If you are not satisfied with our reply, you can complain to the Data Protection Board of India: "}
+          <a href={BOARD_URL} target="_blank" rel="noopener" class="font-semibold underline underline-offset-4">dpb.gov.in</a>
+        </p>
+      </div>
+
+      <p class="text-sm text-muted">
+        {hi ? "यह नीति बदलने पर ऊपर की तारीख़ बदली जाएगी। " : "If this policy changes, the date above changes too. "}
+        <a href={href(lang === "hi" ? "en" : "hi", "/privacy")} class="underline underline-offset-4">{hi ? "Read in English" : "हिन्दी में पढ़ें"}</a>
+      </p>
     </div>
   </section>
 </Layout>

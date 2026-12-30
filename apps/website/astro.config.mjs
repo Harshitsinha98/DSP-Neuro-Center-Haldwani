@@ -4,13 +4,14 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
-  site: "https://dspneurocenter.in",
+  site: "https://dspneurocenter.com",
   trailingSlash: "ignore",
   integrations: [
     react(),
     sitemap({
       i18n: { defaultLocale: "hi", locales: { hi: "hi-IN", en: "en-IN" } },
-      filter: (page) => !page.includes("/booking"),
+      // Patient-only pages are noindex, so keep them out of the sitemap too.
+      filter: (page) => !["/booking", "/my-bookings", "/bill", "/lab-bill", "/rx"].some((p) => new URL(page).pathname.replace(/^\/en/, "").startsWith(p)),
     }),
   ],
   vite: {

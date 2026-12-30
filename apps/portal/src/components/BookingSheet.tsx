@@ -1,10 +1,33 @@
 import { BOOKING_SOURCES, addDays, displayMobile, formatDateLong, formatTime12, istNow, type DayPlan, type SlotRules } from "@dsp/shared";
-import { MagnifyingGlass, UserPlus } from "@phosphor-icons/react";
+import { MagnifyingGlass, UserPlus, Warning } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { get, patch, post, type Appointment, type Service } from "../lib/api";
 import { Field, Sheet, Toggle, useToast } from "./ui";
 
 type PatientHit = { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null };
+
+export type PhoneMatch = PatientHit & { updated_at: string;  today: { id: string; token: string; service_id: string; service_name_en: string; slot_start: string; status: string }[] };
+
+/** Patients already registered on a mobile number, looked up once 10 digits are typed. */
+export function usePhoneMatches(phone: string) {
+  const [matches, setMatches] = useState<PhoneMatch[]>([]);
+  const digits = phone.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+  useEffect(() => {
+    if (digits.length !== 10) return setMatches([]);
+    let live = true;
+    const t = setTimeout(() => {
+      get<{ patients: PhoneMatch[] }>(`/patients/by-phone?phone=${digits}`)
+        .then((r) => live && setMatches(r.patients))
+        .catch(() => live && setMatches([]));
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [digits]);
+  return matches;
+}
+
 
 /** Staff booking for phone and walk-in patients, also used to reschedule. */
 export default function BookingSheet({
@@ -12,6 +35,7 @@ export default function BookingSheet({
   initialDate,
   reschedule,
   presetPatient,
+  defaultSource = "phone",
   onClose,
   onDone,
 }: {
@@ -19,6 +43,7 @@ export default function BookingSheet({
   initialDate: string;
   reschedule?: Appointment;
   presetPatient?: PatientHit;
+  defaultSource?: (typeof BOOKING_SOURCES)[number];
   onClose: () => void;
   onDone: (a: Appointment) => void;
 }) {
@@ -34,16 +59,21 @@ export default function BookingSheet({
   const [patient, setPatient] = useState<PatientHit | null>(presetPatient ?? null);
   const [newP, setNewP] = useState({ name: "", phone: "", age: "", gender: "" });
   const [creating, setCreating] = useState(false);
-  const [source, setSource] = useState<(typeof BOOKING_SOURCES)[number]>("phone");
+  const [source, setSource] = useState<(typeof BOOKING_SOURCES)[number]>(defaultSource);
   const [complaint, setComplaint] = useState("");
   const [optIn, setOptIn] = useState(true);
   const [sendConfirm, setSendConfirm] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [leaveOk, setLeaveOk] = useState(false);
+  // Same mobile number: existing records while typing a new patient, and today's bookings of the picked one.
+  const typedMatches = usePhoneMatches(!reschedule && !patient && creating ? newP.phone : "");
+  const pickedToday = usePhoneMatches(!reschedule && patient ? patient.phone ?? "" : "").find((m) => m.id === patient?.id)?.today ?? [];
 
   useEffect(() => {
     if (!serviceId) return;
     setPlan(null);
     setSlot(null);
+    setLeaveOk(false);
     get<{ plan: DayPlan; rules: SlotRules }>(`/appointments/plan?date=${date}&service=${serviceId}`).then(setPlan).catch(() => {});
   }, [serviceId, date]);
 
@@ -56,14 +86,15 @@ export default function BookingSheet({
   const slots = plan?.plan.sessions.flatMap((s) => s.slots) ?? [];
   const chosen = slots.find((s) => s.start === slot);
   const needsOverbook = chosen ? chosen.available === 0 : false;
-  const ready = Boolean(serviceId && slot && (reschedule || patient || (newP.name.trim().length >= 2 && newP.phone.replace(/\D/g, "").length >= 10)) && (!needsOverbook || overbook));
+  const leave = (plan?.plan as (DayPlan & { doctorLeave?: { doctorName: string; reason: string | null } }) | undefined)?.doctorLeave;
+  const ready = Boolean(serviceId && slot && (reschedule || patient || (newP.name.trim().length >= 2 && newP.phone.replace(/\D/g, "").length >= 10)) && (!needsOverbook || overbook) && (!leave || leaveOk));
 
   async function submit() {
     if (!ready || busy) return;
     setBusy(true);
     try {
       if (reschedule) {
-        const r = await patch<{ appointment: Appointment }>(`/appointments/${reschedule.id}/reschedule`, { date, slot, overbook });
+        const r = await patch<{ appointment: Appointment }>(`/appointments/${reschedule.id}/reschedule`, { date, slot, overbook: overbook || (Boolean(leave) && leaveOk) });
         onDone(r.appointment);
       } else {
         const r = await post<{ appointment: Appointment; confirmation: string | null }>("/appointments", {
@@ -76,7 +107,8 @@ export default function BookingSheet({
           complaint: complaint.trim() || null,
           whatsappOptIn: optIn,
           sendConfirmation: optIn && sendConfirm,
-          overbook,
+          // Booking on a doctor's leave day needs the same "add anyway" as a full slot.
+          overbook: overbook || (Boolean(leave) && leaveOk),
         });
         if (r.confirmation && r.confirmation !== "sent") toast(`WhatsApp confirmation ${r.confirmation}`, "info");
         onDone(r.appointment);
@@ -95,19 +127,29 @@ export default function BookingSheet({
           <section>
             <p className="label">Patient</p>
             {patient ? (
-              <div className="flex items-center justify-between gap-3 rounded-xl bg-paper-2 px-4 py-3">
-                <div>
-                  <p className="font-semibold">{patient.name}</p>
-                  <p className="num text-sm text-muted">
-                    {patient.uid} · {displayMobile(patient.phone)}
-                  </p>
+              <>
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-paper-2 px-4 py-3">
+                  <div>
+                    <p className="font-semibold">{patient.name}</p>
+                    <p className="num text-sm text-muted">
+                      {patient.uid} · {displayMobile(patient.phone)}
+                    </p>
+                  </div>
+                  {!presetPatient && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPatient(null)}>
+                      Change
+                    </button>
+                  )}
                 </div>
-                {!presetPatient && (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPatient(null)}>
-                    Change
-                  </button>
+                {pickedToday.length > 0 && (
+                  <p className="mt-2 flex items-start gap-2 rounded-xl bg-amber-soft px-3 py-2 text-sm text-amber">
+                    <Warning size={18} className="mt-0.5 shrink-0" />
+                    <span>
+                      Already booked today: {pickedToday.map((a) => `${a.token} ${a.service_name_en} at ${formatTime12(a.slot_start)}`).join("; ")}
+                    </span>
+                  </p>
                 )}
-              </div>
+              </>
             ) : creating ? (
               <div className="grid gap-3 sm:grid-cols-6">
                 <Field label="Full name" className="sm:col-span-3">
@@ -116,6 +158,23 @@ export default function BookingSheet({
                 <Field label="Mobile" className="sm:col-span-3">
                   <input className="input num" inputMode="tel" value={newP.phone} onChange={(e) => setNewP({ ...newP, phone: e.target.value })} />
                 </Field>
+                {typedMatches.length > 0 && (
+                  <div className="rounded-xl bg-amber-soft px-4 py-2.5 text-sm sm:col-span-6">
+                    <p className="font-semibold text-amber">Already registered on this number. Tap to book for them:</p>
+                    <ul className="mt-1 space-y-1">
+                      {typedMatches.map((m) => (
+                        <li key={m.id}>
+                          <button type="button" className="w-full rounded-lg px-2 py-1 text-left hover:bg-white/60" onClick={() => (setPatient(m), setCreating(false))}>
+                            <b>{m.name}</b> <span className="num text-muted">{m.uid}</span>
+                            {m.age ? ` · ${m.age}y` : ""}
+                            {m.today.length > 0 && <span className="text-ember-deep"> · booked today {m.today.map((a) => a.token).join(", ")}</span>}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs text-muted">A family member on the same number? Carry on with the new name.</p>
+                  </div>
+                )}
                 <Field label="Age" className="sm:col-span-2">
                   <input className="input num" inputMode="numeric" value={newP.age} onChange={(e) => setNewP({ ...newP, age: e.target.value.replace(/\D/g, "") })} />
                 </Field>
@@ -229,6 +288,11 @@ export default function BookingSheet({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+          {leave && plan?.plan.open && (
+            <div className="mt-3 rounded-xl bg-amber-soft px-4 py-2">
+              <Toggle checked={leaveOk} onChange={setLeaveOk} label={`${leave.doctorName} is on leave this day. Book anyway?`} hint={leave.reason ? `Reason: ${leave.reason}. Online booking is closed for this day.` : "Online booking is closed for this day."} />
             </div>
           )}
           {needsOverbook && (

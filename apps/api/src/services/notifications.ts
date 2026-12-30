@@ -7,9 +7,10 @@
 import { addDays, displayMobile, formatDateLong, formatTimeFor, istNow, istToUtc, toMinutes, fromMinutes } from "@dsp/shared";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { getSetting, getSettings, nowIso } from "../lib/db";
-import { APPOINTMENT_SELECT, tokenLabel, type AppointmentView } from "./booking";
+import { getSetting, getSettings, nowIso, type ServiceRow } from "../lib/db";
+import { APPOINTMENT_SELECT, leaveFor, tokenLabel, type AppointmentView } from "./booking";
 import { activeWhatsApp, sendTemplate, TEMPLATES, type ActiveWhatsApp, type NotificationKind } from "./whatsapp";
+import { aheadOf, loadDay, queueForAppointment } from "./queue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -83,6 +84,64 @@ export async function scheduleValidityReminder(db: D1Database, appt: Appointment
   await insertStmt(db, { kind: "validity_ending", patientId: appt.patient_id, phone: appt.patient_phone, at, appointmentId: appt.id }).run();
 }
 
+/**
+ * Tell the patient about a cancellation or a new time straight away.
+ * Runs in the background so the request is not slowed down by Meta.
+ */
+export async function notifyChange(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, kind: "booking_cancelled" | "booking_rescheduled", appt: Pick<AppointmentView, "id" | "patient_id" | "patient_phone">) {
+  const db = env.DB;
+  const ok = await db.prepare("SELECT whatsapp_opt_in FROM patients WHERE id = ?").bind(appt.patient_id).first<{ whatsapp_opt_in: number }>();
+  if (!ok?.whatsapp_opt_in) return;
+  await insertStmt(db, { kind, patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
+  const row = await db.prepare("SELECT id FROM notifications WHERE kind = ? AND appointment_id = ?").bind(kind, appt.id).first<{ id: string }>();
+  if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "notify_change_failed", kind, error: String(err) }))));
+}
+
+/**
+ * After a patient goes in to the doctor, tell patients who have not reached
+ * the clinic yet that their turn is near (once per booking).
+ */
+export async function notifyTurnSoon(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, date: string) {
+  const db = env.DB;
+  const { reminders } = await getSettings(db, ["reminders"]);
+  if (reminders.turnSoonEnabled === false || date !== istNow().date) return;
+  const limit = reminders.turnSoonAhead ?? 3;
+  const rows = await loadDay(db, date);
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (!["booked", "confirmed"].includes(r.status) || r.stage) continue;
+    if (aheadOf(rows, r) > limit) continue;
+    const ins = await db
+      .prepare(
+        `INSERT OR IGNORE INTO notifications (id, kind, appointment_id, visit_id, patient_id, phone, scheduled_at, status, created_at)
+         SELECT ?, 'turn_soon', ?, NULL, ?, ?, ?, 'pending', ? WHERE EXISTS (SELECT 1 FROM patients WHERE id = ? AND whatsapp_opt_in = 1)`,
+      )
+      .bind(newId("ntf"), r.id, r.patient_id, r.patient_phone, nowIso(), nowIso(), r.patient_id)
+      .run();
+    if (ins.meta.changes) {
+      const row = await db.prepare("SELECT id FROM notifications WHERE kind = 'turn_soon' AND appointment_id = ?").bind(r.id).first<{ id: string }>();
+      if (row) ids.push(row.id);
+    }
+  }
+  if (ids.length) ctx.waitUntil(Promise.allSettled(ids.map((id) => sendNotificationNow(env, id))));
+}
+
+/** Send the patient a link to the signed prescription. Returns why it was not sent, if so. */
+export async function notifyPrescription(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, appt: Pick<AppointmentView, "id" | "patient_id" | "patient_phone">) {
+  const db = env.DB;
+  const ok = await db.prepare("SELECT whatsapp_opt_in FROM patients WHERE id = ?").bind(appt.patient_id).first<{ whatsapp_opt_in: number }>();
+  const reason = !ok?.whatsapp_opt_in ? "patient has not agreed to WhatsApp messages" : !(await activeWhatsApp(env).catch(() => null)) ? "WhatsApp is not connected" : null;
+  await insertStmt(db, { kind: "prescription_ready", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
+  if (reason) {
+    // Keep a row so the desk can see why it wasn't sent and send it by hand.
+    await db.prepare("UPDATE notifications SET status = 'skipped', last_error = ? WHERE kind = 'prescription_ready' AND appointment_id = ?").bind(reason, appt.id).run();
+    return reason;
+  }
+  const row = await db.prepare("SELECT id FROM notifications WHERE kind = 'prescription_ready' AND appointment_id = ?").bind(appt.id).first<{ id: string }>();
+  if (row) ctx.waitUntil(sendNotificationNow(env, row.id).catch((err) => console.error(JSON.stringify({ msg: "rx_send_failed", error: String(err) }))));
+  return "sending";
+}
+
 /** Queue an immediate confirmation (used for bookings made by staff). */
 export async function queueConfirmation(db: D1Database, appt: AppointmentView) {
   await insertStmt(db, { kind: "booking_confirmation", patientId: appt.patient_id, phone: appt.patient_phone, at: new Date(), appointmentId: appt.id }).run();
@@ -119,6 +178,13 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
   if (n.appointment_id) {
     const a = await db.prepare(`${APPOINTMENT_SELECT} WHERE a.id = ?`).bind(n.appointment_id).first<AppointmentView>();
     if (!a) return { skip: "appointment missing" };
+    // A reminder for a day the clinic or the doctor is closed would send the patient to a closed door;
+    // reception decides (cancel all from Settings / Staff, or call them).
+    if (n.kind === "reminder_day_before" || n.kind === "reminder_same_day") {
+      if (await db.prepare("SELECT 1 FROM closures WHERE date = ?").bind(a.date).first()) return { skip: "clinic closed that day" };
+      const svc = await db.prepare("SELECT * FROM services WHERE id = ?").bind(a.service_id).first<ServiceRow>();
+      if (svc && (await leaveFor(db, svc, a.date)).length) return { skip: "doctor on leave that day" };
+    }
     if (n.kind === "validity_ending") {
       const { reminders } = await getSettings(db, ["reminders"]);
       const until = addDays(a.date, reminders.validityDays);
@@ -129,15 +195,29 @@ async function buildMessage(env: Env, n: NotificationRow): Promise<Outcome> {
       if (booked) return { skip: "patient already booked again" };
       return { params: [firstName, formatDateLong(until, "hi"), bookUrl] };
     }
+    if (n.kind === "prescription_ready") {
+      const rx = await db.prepare("SELECT id, share_token, status FROM prescriptions WHERE appointment_id = ? AND status = 'final' ORDER BY signed_at DESC LIMIT 1").bind(a.id).first<{ id: string; share_token: string; status: string }>();
+      if (!rx || rx.status !== "final") return { skip: "prescription not signed" };
+      return { params: [formatDateLong(a.date, "hi"), `${env.PUBLIC_SITE_URL}/rx?id=${rx.id}&t=${rx.share_token}`] };
+    }
+    if (n.kind === "turn_soon") {
+      if (!["booked", "confirmed"].includes(a.status)) return { skip: "patient already at the clinic" };
+      const q = await queueForAppointment(db, a.id);
+      if (!q || !q.today || q.state !== "waiting") return { skip: "no longer waiting" };
+      return { params: [tokenLabel(a), q.ahead === 0 ? "कोई नहीं, आप अगले हैं" : String(q.ahead)] };
+    }
+    if (n.kind === "booking_cancelled") {
+      if (a.status !== "cancelled") return { skip: "booking is active again" };
+      return { params: [`${formatDateLong(a.date, "hi")}, ${formatTimeFor(a.slot_start, "hi")}`, tokenLabel(a)] };
+    }
     if (!["booked", "confirmed"].includes(a.status)) return { skip: `appointment is ${a.status}` };
     if (istToUtc(a.date, a.slot_start).getTime() < Date.now()) return { skip: "appointment time passed" };
     const when = formatDateLong(a.date, "hi");
     const time = formatTimeFor(a.slot_start, "hi");
-    if (n.kind === "booking_confirmation") return { params: [firstName, a.service_name_hi, when, time, tokenLabel(a), a.code] };
-    if (n.kind === "reminder_day_before") {
-      return { params: [firstName, when, time, a.service_name_hi, tokenLabel(a), a.service_prep_hi || "पुरानी रिपोर्ट और पर्चे साथ लाएँ।"] };
-    }
-    if (n.kind === "reminder_same_day") return { params: [firstName, time, a.service_name_hi, tokenLabel(a)] };
+    if (n.kind === "booking_rescheduled") return { params: [`${when}, ${time}`, tokenLabel(a)] };
+    if (n.kind === "booking_confirmation") return { params: [`${when}, ${time}`, tokenLabel(a)] };
+    if (n.kind === "reminder_day_before") return { params: [time, tokenLabel(a)] };
+    if (n.kind === "reminder_same_day") return { params: [time, tokenLabel(a)] };
   }
 
   if (n.visit_id) {
@@ -201,6 +281,10 @@ export async function sendNotificationNow(env: Env, id: string) {
 
 export async function processDueNotifications(env: Env) {
   const db = env.DB;
+  await db
+    .prepare("INSERT INTO settings (key, value, updated_at) VALUES ('cron', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(JSON.stringify({ lastRun: nowIso() }), nowIso())
+    .run();
   // Recover rows left in "sending" by a crashed run.
   await db
     .prepare("UPDATE notifications SET status = 'pending' WHERE status = 'sending' AND scheduled_at < ?")

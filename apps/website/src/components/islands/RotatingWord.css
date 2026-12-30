@@ -1,0 +1,48 @@
+/* Rotating headline word. Words stack in one box; the box width follows the current word. */
+.rw {
+  position: relative;
+  display: inline-block;
+  vertical-align: bottom;
+  white-space: nowrap;
+  transition: width 700ms var(--ease-out-quint);
+}
+.rw-sizer { visibility: hidden; }
+.rw-word {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(0.45em);
+  filter: blur(6px);
+}
+.rw-word[data-state="in"] { opacity: 1; transform: none; filter: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .rw-word { transition: opacity 600ms var(--ease-out-quint), transform 800ms var(--ease-out-quint), filter 600ms var(--ease-out-quint); }
+  .rw-word[data-state="out"] { opacity: 0; transform: translateY(-0.4em); filter: blur(6px); }
+  .rw-word[data-state="idle"] { transition: none; }
+}
+/* Hand-drawn underline, redrawn for every word */
+.rw-line {
+  position: absolute;
+  left: -2%;
+  bottom: 0.02em;
+  width: 104%;
+  height: 0.22em;
+  overflow: visible;
+  pointer-events: none;
+}
+.rw-line path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.45;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rw-line path { stroke-dashoffset: 1; animation: rw-draw 900ms 250ms var(--ease-out-quint) forwards; }
+}
+@keyframes rw-draw { to { stroke-dashoffset: 0; } }

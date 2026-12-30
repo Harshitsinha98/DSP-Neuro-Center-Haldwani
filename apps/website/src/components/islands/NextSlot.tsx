@@ -10,7 +10,7 @@ type State = { kind: "loading" } | { kind: "none" } | { kind: "error" } | { kind
  * Live "next free slot" card shown in the hero. It reads the same API the
  * booking flow uses, so what patients see here is always bookable.
  */
-export default function NextSlot({ lang, copy, bookHref }: { lang: "hi" | "en"; copy: Copy; bookHref: string }) {
+export default function NextSlot({ lang, copy, bookHref, className = "max-w-[22rem]" }: { lang: "hi" | "en"; copy: Copy; bookHref: string; className?: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const reduce = useReducedMotion();
 
@@ -43,7 +43,7 @@ export default function NextSlot({ lang, copy, bookHref }: { lang: "hi" | "en"; 
   const dayLabel = (date: string) => (date === today ? copy.today : date === addDays(today, 1) ? copy.tomorrow : formatDateLong(date, lang));
 
   return (
-    <div className="w-full max-w-[22rem] rounded-[1.4rem] bg-card/95 p-5 shadow-[0_30px_60px_-30px_rgba(21,23,28,0.45),0_0_0_1px_rgba(21,23,28,0.06)] backdrop-blur">
+    <div className={`w-full ${className} rounded-[1.4rem] bg-card/95 p-5 shadow-[0_30px_60px_-30px_rgba(21,23,28,0.45),0_0_0_1px_rgba(21,23,28,0.06)] backdrop-blur`}>
       <div className="flex items-center gap-2 text-[0.8rem] font-semibold text-sage">
         <span className="live-dot" aria-hidden="true" />
         {copy.label}

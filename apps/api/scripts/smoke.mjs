@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * End-to-end smoke test against a running local API (wrangler dev).
- *   ADMIN_PHONE=98... ADMIN_PASSWORD=... node scripts/smoke.mjs
+ *   ADMIN_USER=name ADMIN_PASSWORD=... node scripts/smoke.mjs
  */
 const B = process.env.API ?? "http://localhost:8787/api";
 let cookie = "";
@@ -36,13 +36,15 @@ check("fees hidden by default", cfg.data.services.every((s) => s.fee === null));
 check("doctor phone hidden by default", cfg.data.clinic.doctorPhone === null);
 
 const days = await call("GET", "/public/services/consultation/days");
-const day = days.data.days.find((d) => d.open && d.free > 0);
+// A day with plenty of room, so the test does not depend on the time it runs.
+const day = days.data.days.find((d, i) => d.open && d.free > 0 && i > 0) ?? days.data.days.find((d) => d.open && d.free > 0);
 check("bookable day found", Boolean(day), days.data);
 check("sundays closed", days.data.days.filter((d) => new Date(d.date).getUTCDay() === 0).every((d) => !d.open));
 
 const slots = await call("GET", `/public/services/consultation/slots?date=${day.date}`);
-const slot = slots.data.sessions.flatMap((s) => s.slots).find((s) => s.available >= 3);
-check("slot with 3 seats", Boolean(slot), slots.data);
+// Online, a slot shows at most 2 free seats (the unconfirmed-booking limit), even with 3 seats free.
+const slot = slots.data.sessions.flatMap((s) => s.slots).find((s) => s.available >= 2);
+check("slot with 2 online seats", Boolean(slot), slots.data);
 
 const names = ["Ramesh Kumar", "Suresh Kumar", "Mahesh Kumar", "Naresh Kumar"];
 const made = [];
@@ -59,10 +61,11 @@ for (let i = 0; i < names.length; i++) {
   });
   made.push(r);
 }
-check("first three bookings succeed", made.slice(0, 3).every((r) => r.status === 201), made.map((r) => r.data));
-check("fourth booking rejected as slot full", made[3].status === 409 && made[3].data.code === "slot_full", made[3].data);
-const tokens = made.slice(0, 3).map((r) => r.data.booking.token);
-check("tokens are sequential within the slot", new Set(tokens).size === 3, tokens);
+// Unconfirmed online bookings may hold at most 2 seats of a slot (public.ts UNVERIFIED_PER_SLOT).
+check("first two bookings succeed", made.slice(0, 2).every((r) => r.status === 201), made.map((r) => r.data));
+check("third and fourth online bookings rejected as slot full", made.slice(2).every((r) => r.status === 409 && r.data.code === "slot_full"), made.slice(2).map((r) => r.data));
+const tokens = made.slice(0, 2).map((r) => r.data.booking.token);
+check("tokens are sequential within the slot", new Set(tokens).size === 2, tokens);
 
 const dup = await call("POST", "/public/bookings", { service: "consultation", date: day.date, slot: slots.data.sessions[0].slots.at(-1).start, name: "Ramesh Kumar", phone: "9876543210", consent: true });
 check("duplicate same-day booking rejected", dup.status === 409 && dup.data.code === "duplicate", dup.data);
@@ -94,9 +97,11 @@ const me = await call("GET", "/public/me/bookings");
 check("patient bookings need a login", me.status === 401);
 
 console.log("staff");
-const bad = await call("POST", "/auth/login", { phone: process.env.ADMIN_PHONE, password: "wrong-pass1" }, { staff: true });
+const byPhone = await call("POST", "/auth/login", { phone: "9876543299", password: process.env.ADMIN_PASSWORD }, { staff: true });
+check("mobile number no longer logs in", byPhone.status === 422 || byPhone.status === 401, byPhone.data);
+const bad = await call("POST", "/auth/login", { username: process.env.ADMIN_USER, password: "wrong-pass1" }, { staff: true });
 check("wrong password rejected", bad.status === 401);
-const login = await call("POST", "/auth/login", { phone: process.env.ADMIN_PHONE, password: process.env.ADMIN_PASSWORD }, { staff: true });
+const login = await call("POST", "/auth/login", { username: process.env.ADMIN_USER.toUpperCase(), password: process.env.ADMIN_PASSWORD }, { staff: true });
 check("admin login", login.status === 200, login.data);
 if (login.data.user?.mustChangePassword) {
   const blocked = await call("GET", `/appointments?date=${day.date}`, null, { staff: true });
@@ -108,13 +113,15 @@ const csrf = await fetch(`${B}/appointments/x/status`, { method: "PATCH", header
 check("mutations without portal header are blocked", csrf.status === 403);
 
 const list = await call("GET", `/appointments?date=${day.date}`, null, { staff: true });
-check("staff sees day list", list.status === 200 && list.data.appointments.length >= 4, list.data);
+check("staff sees day list", list.status === 200 && list.data.appointments.length >= 3, list.data);
 const appt = list.data.appointments.find((a) => a.status === "booked");
 const confirm = await call("PATCH", `/appointments/${appt.id}/status`, { status: "confirmed" }, { staff: true });
 check("staff confirms booking", confirm.data.appointment?.status === "confirmed" && confirm.data.appointment.verified_at, confirm.data);
 const illegal = await call("PATCH", `/appointments/${appt.id}/status`, { status: "in_consultation" }, { staff: true });
 check("illegal status jump rejected", illegal.status === 409);
 
+// Online can fill only 2 of the 3 seats; reception takes the last one (staff bookings have no such limit).
+await call("POST", "/appointments", { serviceId: "svc_opd", date: day.date, slot: slot.start, patient: { name: "Phone Booking", phone: "9811111112" }, source: "phone" }, { staff: true });
 const walk = await call("POST", "/appointments", { serviceId: "svc_opd", date: day.date, slot: slot.start, patient: { name: "Walk In", phone: "9811111111" }, source: "walk_in", overbook: true }, { staff: true });
 check("staff can overbook a full slot", walk.status === 201 && walk.data.appointment.token_no > 72, walk.data);
 
@@ -138,7 +145,7 @@ const badRules = await call("PUT", "/settings/slot_rules", { slotMinutes: 2, pat
 check("invalid slot rules rejected", badRules.status === 422);
 await call("PUT", "/settings/slot_rules", { slotMinutes: 15, patientsPerSlot: 3, bookingWindowDays: 14, minLeadMinutes: 30 }, { staff: true });
 
-const newStaff = await call("POST", "/staff", { name: "Reception Desk", phone: "9822222222", role: "staff", staffType: "reception", permissions: ["bookings.view", "bookings.manage", "records.vitals", "records.clinical", "staff.manage"] }, { staff: true });
+const newStaff = await call("POST", "/staff", { name: "Reception Desk", username: "rec.desk", phone: "9822222222", role: "staff", staffType: "reception", permissions: ["bookings.view", "bookings.manage", "records.vitals", "records.clinical", "staff.manage"] }, { staff: true });
 check("staff account created with temp password", newStaff.status === 201 && newStaff.data.temporaryPassword, newStaff.data);
 const staffList = await call("GET", "/staff", null, { staff: true });
 const rec = staffList.data.users.find((u) => u.phone === "919822222222");
@@ -152,14 +159,20 @@ check("vitals saved", vit.status === 201, vit.data);
 const prof = await call("GET", `/patients/${pid}`, null, { staff: true });
 check("patient profile has visit, vitals, appointments", prof.data.visits?.length === 1 && prof.data.vitals?.length === 1 && prof.data.appointments?.length >= 1, prof.data);
 
+const noMobile = await call("POST", "/staff", { name: "No Mobile", username: "no.mobile", role: "staff" }, { staff: true });
+check("staff account without mobile", noMobile.status === 201, noMobile.data);
+const noMobile2 = await call("POST", "/staff", { name: "No Mobile Two", username: "no.mobile2", phone: "", role: "staff" }, { staff: true });
+check("second staff without mobile", noMobile2.status === 201, noMobile2.data);
 // Staff login and permission boundaries.
+const dupUser = await call("POST", "/staff", { name: "Again", username: "rec.desk", phone: "9822222299", role: "staff" }, { staff: true });
+check("duplicate username rejected", dupUser.status === 409, dupUser.data);
 const staffCookie = cookie;
 cookie = "";
-await call("POST", "/auth/login", { phone: "9822222222", password: newStaff.data.temporaryPassword }, { staff: true });
+await call("POST", "/auth/login", { username: "rec.desk", password: newStaff.data.temporaryPassword }, { staff: true });
 await call("POST", "/auth/password", { current: newStaff.data.temporaryPassword, next: "Desk2026pass" }, { staff: true });
 const denied = await call("POST", `/patients/${pid}/visits`, { diagnosis: "x" }, { staff: true });
 check("staff cannot write diagnosis", denied.status === 403, denied.data);
-const denied2 = await call("POST", "/staff", { name: "Other", phone: "9833333333", role: "staff" }, { staff: true });
+const denied2 = await call("POST", "/staff", { name: "Other", username: "other", phone: "9833333333", role: "staff" }, { staff: true });
 check("staff cannot create users", denied2.status === 403, denied2.data);
 const allowed = await call("POST", `/patients/${pid}/vitals`, { pulse: 80 }, { staff: true });
 check("reception can add vitals", allowed.status === 201, allowed.data);

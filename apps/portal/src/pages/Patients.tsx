@@ -1,13 +1,14 @@
 import { displayMobile } from "@dsp/shared";
-import { MagnifyingGlass, UserPlus } from "@phosphor-icons/react";
+import { Flask, MagnifyingGlass, UserPlus } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { usePhoneMatches } from "../components/BookingSheet";
+import SendTestsSheet, { type SendTestsPatient } from "../components/SendTestsSheet";
 import { Empty, Field, PageHead, Sheet, Skeleton, Toggle, useToast } from "../components/ui";
 import { get, post } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type Row = { id: string; uid: string; name: string; phone: string; age: number | null; gender: string | null; updated_at: string };
-
 export default function Patients() {
   const { can } = useAuth();
   const nav = useNavigate();
@@ -16,6 +17,9 @@ export default function Patients() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ name: "", phone: "", age: "", gender: "", address: "", whatsappOptIn: true });
+  const [sending, setSending] = useState<SendTestsPatient | null>(null);
+  const matches = usePhoneMatches(adding ? form.phone : "");
+  const canSend = can("frontdesk.manage") || can("records.clinical");
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -54,8 +58,8 @@ export default function Patients() {
       ) : (
         <ul className="card divide-y divide-rule overflow-hidden">
           {rows.map((p) => (
-            <li key={p.id}>
-              <Link to={`/patients/${p.id}`} className="flex items-center justify-between gap-4 px-4 py-3.5 hover:bg-paper">
+            <li key={p.id} className="flex items-center hover:bg-paper">
+              <Link to={`/patients/${p.id}`} className="flex min-w-0 flex-1 items-center justify-between gap-4 px-4 py-3.5">
                 <span className="min-w-0">
                   <span className="block truncate font-semibold">{p.name}</span>
                   <span className="num block text-sm text-muted">
@@ -64,8 +68,13 @@ export default function Patients() {
                     {p.gender ? ` · ${p.gender}` : ""}
                   </span>
                 </span>
-                <span className="num shrink-0 text-sm text-muted">{displayMobile(p.phone)}</span>
+                <span className="num shrink-0 text-sm text-muted">{p.phone ? displayMobile(p.phone) : ""}</span>
               </Link>
+              {canSend && (
+                <button type="button" className="btn btn-ghost btn-sm mr-3 shrink-0" title="Send for lab test or diagnostics" onClick={() => setSending({ id: p.id, name: p.name, uid: p.uid, phone: p.phone })}>
+                  <Flask size={16} /> <span className="hidden sm:inline">Send for tests</span>
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -91,6 +100,26 @@ export default function Patients() {
           <Field label="Mobile" className="sm:col-span-3">
             <input className="input num" required inputMode="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           </Field>
+          {matches.length > 0 && (
+            <div className="rounded-2xl bg-amber-soft px-4 py-3 text-sm sm:col-span-6">
+              <p className="font-semibold text-amber">Already registered on this number</p>
+              <ul className="mt-1 space-y-1">
+                {matches.map((m) => (
+                  <li key={m.id} className="flex items-center justify-between gap-3">
+                    <span>
+                      <b>{m.name}</b> <span className="num text-muted">{m.uid}</span>
+                      {m.age ? ` · ${m.age}y` : ""}
+                      {m.today.length > 0 && <span className="text-muted"> · today {m.today.map((a) => a.token).join(", ")}</span>}
+                    </span>
+                    <Link to={`/patients/${m.id}`} className="btn btn-ghost btn-sm">
+                      Open
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-muted">Family members can share a number: register only if this is a different person.</p>
+            </div>
+          )}
           <Field label="Age" className="sm:col-span-1">
             <input className="input num" inputMode="numeric" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value.replace(/\D/g, "") })} />
           </Field>
@@ -113,6 +142,7 @@ export default function Patients() {
           </button>
         </form>
       </Sheet>
+      {sending && <SendTestsSheet patient={sending} onClose={() => setSending(null)} onDone={() => setSending(null)} />}
     </>
   );
 }
