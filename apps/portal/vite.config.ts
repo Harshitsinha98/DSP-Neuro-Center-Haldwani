@@ -2,8 +2,22 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { execSync } from "node:child_process";
+
+/** "4b74555 · 30 Dec" — shown in the portal menu so staff can tell which version they have. */
+function appVersion() {
+  let sha = "dev";
+  try {
+    sha = execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || "dev";
+  } catch {
+    /* not a git checkout */
+  }
+  const date = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  return `${sha} · ${date}`;
+}
 
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(process.env.APP_VERSION ?? appVersion()) },
   plugins: [
     react(),
     tailwindcss(),

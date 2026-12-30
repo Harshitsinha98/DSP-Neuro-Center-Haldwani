@@ -1,3 +1,4 @@
+import { VersionLine } from "../lib/pwa";
 import type { Permission } from "@dsp/shared";
 import { formatTime12, istNow } from "@dsp/shared";
 import { Bell, BellRinging, CalendarCheck, ChartBar, ChecksIcon, ClipboardText, DotsThreeOutline, Gear, Pill, Printer, SignOut, SpeakerHigh, SpeakerSlash, Stethoscope, UserList, UsersThree, WarningCircle, WifiSlash, X } from "@phosphor-icons/react";
@@ -375,6 +376,9 @@ export default function Shell({ children }: { children: ReactNode }) {
             <SignOut size={16} /> Log out
           </button>
         </div>
+        <div className="mt-2 px-1">
+          <VersionLine dark />
+        </div>
       </aside>
 
       <div className="min-w-0">
@@ -450,6 +454,9 @@ export default function Shell({ children }: { children: ReactNode }) {
           <button type="button" className="btn btn-ghost w-full justify-start" onClick={logout}>
             <SignOut size={18} /> Log out{user ? ` (${user.name})` : ""}
           </button>
+          <div className="px-1 pt-1">
+            <VersionLine />
+          </div>
         </div>
       </Sheet>
     </div>
