@@ -550,33 +550,29 @@ export const PRASHANT: Doctor = {
 export const DOCTORS: Doctor[] = [DOCTOR, PRASHANT];
 
 /**
- * Clinic staff, in the order a patient meets them. Experience comes from the
- * owner's handwritten sheet; leave `years` out when it was not given (never guess).
+ * Clinic staff, in the order a patient meets them. The owner asked not to show
+ * years of experience for staff (only the doctors' qualifications are shown).
  * Photos: public/photos/team/<slug>-480.webp and -960.webp (4:5, face centred).
  * No phone numbers here on purpose.
  */
-export type StaffMember = { slug: string; name: T; role: T; dept: T; years?: number; note?: T };
+export type StaffMember = { slug: string; name: T; role: T; dept: T; note?: T };
 
 export const TEAM: StaffMember[] = [
-  { slug: "deesha-mulani", name: { hi: "दीशा मुलानी", en: "Deesha Mulani" }, role: { hi: "रिसेप्शनिस्ट", en: "Receptionist" }, dept: { hi: "रिसेप्शन", en: "Front desk" }, years: 1 },
-  { slug: "soniya-rawat", name: { hi: "सोनिया रावत", en: "Soniya Rawat" }, role: { hi: "ओपीडी सहायक", en: "OPD assistant" }, dept: { hi: "ओपीडी", en: "OPD" }, years: 5 },
+  { slug: "deesha-mulani", name: { hi: "दीशा मुलानी", en: "Deesha Mulani" }, role: { hi: "रिसेप्शनिस्ट", en: "Receptionist" }, dept: { hi: "रिसेप्शन", en: "Front desk" } },
+  { slug: "soniya-rawat", name: { hi: "सोनिया रावत", en: "Soniya Rawat" }, role: { hi: "ओपीडी सहायक", en: "OPD assistant" }, dept: { hi: "ओपीडी", en: "OPD" } },
   {
     slug: "seema-bhandari",
     name: { hi: "सीमा भंडारी", en: "Seema Bhandari" },
     role: { hi: "फ़िज़ियोथेरेपी स्टाफ़", en: "Physiotherapy staff" },
     dept: { hi: "फ़िज़ियोथेरेपी", en: "Physiotherapy" },
-    years: 4,
     note: { hi: "डॉ. प्रशांत जोशी के साथ", en: "Works with Dr. Prashant Joshi" },
   },
-  { slug: "babita-bhatt", name: { hi: "बबीता भट्ट", en: "Babita Bhatt" }, role: { hi: "रेडियोग्राफ़र (एक्स-रे टेक्नीशियन)", en: "Radiographer (X-ray technician)" }, dept: { hi: "एक्स-रे · लोटस डायग्नोस्टिक", en: "X-ray · Lotus Diagnostic" }, years: 1 },
+  { slug: "babita-bhatt", name: { hi: "बबीता भट्ट", en: "Babita Bhatt" }, role: { hi: "रेडियोग्राफ़र (एक्स-रे टेक्नीशियन)", en: "Radiographer (X-ray technician)" }, dept: { hi: "एक्स-रे · लोटस डायग्नोस्टिक", en: "X-ray · Lotus Diagnostic" } },
   { slug: "zikra-gauhar", name: { hi: "ज़िक्रा गौहर", en: "Zikra Gauhar" }, role: { hi: "लैब टेक्नीशियन", en: "Lab technician" }, dept: { hi: "लैब · लोटस डायग्नोस्टिक", en: "Lab · Lotus Diagnostic" } },
-  { slug: "babita-bisht", name: { hi: "बबीता बिष्ट", en: "Babita Bisht" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" }, years: 2 },
-  { slug: "ankita-adhikari", name: { hi: "अंकिता अधिकारी", en: "Ankita Adhikari" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" }, years: 1 },
-  { slug: "harsh-vardhan", name: { hi: "हर्ष वर्धन", en: "Harsh Vardhan" }, role: { hi: "ओ.टी. टेक्नीशियन", en: "OT technician" }, dept: { hi: "ओ.टी.", en: "OT" }, years: 5 },
+  { slug: "babita-bisht", name: { hi: "बबीता बिष्ट", en: "Babita Bisht" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" } },
+  { slug: "ankita-adhikari", name: { hi: "अंकिता अधिकारी", en: "Ankita Adhikari" }, role: { hi: "फ़ार्मासिस्ट", en: "Pharmacist" }, dept: { hi: "दक्ष मेडिकल स्टोर", en: "Daksh Medical Store" } },
+  { slug: "harsh-vardhan", name: { hi: "हर्ष वर्धन", en: "Harsh Vardhan" }, role: { hi: "ओ.टी. टेक्नीशियन", en: "OT technician" }, dept: { hi: "ओ.टी.", en: "OT" } },
 ];
-
-export const experience = (years: number, lang: Lang) =>
-  lang === "hi" ? `${years} साल का अनुभव` : `${years} ${years === 1 ? "year's" : "years'"} experience`;
 
 export const FACILITIES: { photo: string; name: T; note: T }[] = [
   { photo: "reception", name: { hi: "रिसेप्शन", en: "Reception" }, note: { hi: "टोकन और रजिस्ट्रेशन", en: "Tokens and registration" } },

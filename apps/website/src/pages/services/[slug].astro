@@ -2,7 +2,8 @@
 import ServicePage from "../../views/ServicePage.astro";
 import { SERVICES } from "../../data/content";
 export function getStaticPaths() {
-  return SERVICES.map((service) => ({ params: { slug: service.slug }, props: { service } }));
+  // Physiotherapy has its own page (/physiotherapy).
+  return SERVICES.filter((s) => s.slug !== "physiotherapy").map((service) => ({ params: { slug: service.slug }, props: { service } }));
 }
 const { service } = Astro.props;
 ---

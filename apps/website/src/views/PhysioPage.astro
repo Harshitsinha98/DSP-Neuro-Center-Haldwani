@@ -1,0 +1,228 @@
+---
+import Icon from "../components/Icon.astro";
+import SectionHead from "../components/SectionHead.astro";
+import ServiceFee from "../components/islands/ServiceFee.tsx";
+import Layout from "../layouts/Layout.astro";
+import { CLINIC, PRASHANT, TEAM, prettyPhone, t, tel, type Lang } from "../data/content";
+import { PHYSIO_PAGE as P } from "../data/physio";
+import { UI, href } from "../data/ui";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const ui = UI[lang];
+const hi = lang === "hi";
+const bookPhysio = `${href(lang, "/book")}?service=physiotherapy`;
+const bookConsult = `${href(lang, "/book")}?service=consultation`;
+const seema = TEAM.find((m) => m.slug === "seema-bhandari")!;
+const num = (n: number) => String(n).padStart(2, "0");
+---
+<Layout lang={lang} title={t(P.title, lang)} description={t(P.description, lang)} path="/physiotherapy" image="/photos/gallery/physio-1280.webp">
+  <article class="physio pt-[4.5rem]">
+    <!-- HERO -->
+    <section class="container-x pt-10 lg:pt-16">
+      <a href={href(lang, "/#services")} class="inline-flex items-center gap-1.5 text-sm font-semibold text-muted hover:text-ink"><Icon name="arrow" size={14} class="rotate-180" />{ui.service.all}</a>
+      <div class="mt-8 grid items-center gap-10 lg:grid-cols-12 lg:gap-14">
+        <header class="lg:col-span-7">
+          <p class="eyebrow fade-up">{t(P.eyebrow, lang)}</p>
+          <h1 class="display mt-5 text-[clamp(2.3rem,5.6vw,4.4rem)]"><span class="hero-line"><span>{t(P.h1, lang)}</span></span></h1>
+          <p class="fade-up mt-6 max-w-xl text-lg text-ink-2 sm:text-xl" style="--i:1">{t(P.intro, lang)}</p>
+          <div class="fade-up mt-8 flex flex-wrap items-center gap-3" style="--i:2">
+            <a href={bookPhysio} class="btn btn-ember h-14 px-7 text-base">{ui.team.bookPhysio}<Icon name="arrow" size={18} /></a>
+            <a href={tel(CLINIC.appointmentPhone)} class="btn h-14 bg-white/70 px-6 text-base text-ink ring-1 ring-ink/15 ring-inset hover:bg-ink hover:text-paper"><Icon name="phone" size={18} /><span class="num">{prettyPhone(CLINIC.appointmentPhone)}</span></a>
+            <ServiceFee client:idle slug="physiotherapy" label={ui.service.fee} />
+          </div>
+          <ul class="fade-up mt-8 grid gap-2.5 text-ink-2" style="--i:3">
+            {P.facts.map((f) => <li class="flex items-start gap-2.5"><Icon name="check" size={18} class="mt-0.5 shrink-0 text-sage" />{t(f, lang)}</li>)}
+          </ul>
+        </header>
+        <div class="relative lg:col-span-5">
+          <div class="photo grain relative aspect-[4/5]" data-reveal-clip>
+            <img src="/photos/gallery/physio-1280.webp" srcset="/photos/gallery/physio-640.webp 640w, /photos/gallery/physio-1280.webp 1280w" sizes="(min-width:1024px) 38vw, 92vw" alt={hi ? "क्लिनिक का फ़िज़ियोथेरेपी रूम" : "The clinic's physiotherapy room"} class="object-[22%_50%]" fetchpriority="high" />
+          </div>
+          <div class="physio-chip">
+            <img src={`/${PRASHANT.photo}-480.webp`} alt="" width="52" height="52" loading="eager" style={`object-position:${PRASHANT.focus}`} />
+            <span class="min-w-0 leading-tight">
+              <span class="block truncate font-semibold text-ink">{t(PRASHANT.name, lang)}</span>
+              <span class="num block truncate text-sm text-muted">{PRASHANT.degrees} · {hi ? "फ़िज़ियोथेरेपी" : "Physiotherapy"}</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONDITIONS -->
+    <section id="conditions" class="container-x scroll-mt-20 pt-24 lg:pt-32">
+      <SectionHead n="01" title={t(P.conditionsTitle, lang)} lede={t(P.conditionsLede, lang)} />
+      <ul class="mt-10 grid gap-px overflow-hidden rounded-[1.75rem] bg-rule ring-1 ring-rule sm:grid-cols-2 lg:grid-cols-4">
+        {P.conditions.map((c, i) => {
+          const inner = (
+            <>
+              <span class="num text-xs text-faint">{num(i + 1)}</span>
+              <span class="display mt-3 block text-[1.3rem] leading-snug text-ink">{t(c.name, lang)}</span>
+              <span class="mt-2 block text-sm text-muted">{t(c.note, lang)}</span>
+            </>
+          );
+          return (
+            <li class="bg-paper" data-reveal style={`--reveal-i:${i % 4}`}>
+              {c.link ? (
+                <a href={href(lang, `/conditions/${c.link}`)} class="group flex h-full flex-col p-6 transition-colors hover:bg-card">
+                  {inner}
+                  <span class="mt-auto inline-flex items-center gap-1.5 pt-5 text-sm font-semibold text-ember">{hi ? "इस बीमारी के बारे में" : "About this condition"}<Icon name="arrowUpRight" size={14} /></span>
+                </a>
+              ) : (
+                <div class="flex h-full flex-col p-6">{inner}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+
+    <!-- TREATMENTS -->
+    <section id="treatments" class="mt-24 scroll-mt-20 bg-ink py-20 text-paper lg:mt-32 lg:py-28">
+      <div class="container-x">
+        <div class="grid gap-6 md:grid-cols-12" data-reveal>
+          <p class="num eyebrow !text-paper/50 md:col-span-2">02</p>
+          <h2 class="display text-4xl sm:text-5xl md:col-span-5">{t(P.treatmentsTitle, lang)}</h2>
+          <p class="max-w-md text-paper/70 md:col-span-5 md:justify-self-end">{t(P.treatmentsLede, lang)}</p>
+        </div>
+        <ul class="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {P.treatments.map((x, i) => (
+            <li class="physio-tx" data-reveal style={`--reveal-i:${i % 3}`}>
+              <span class="num text-sm text-ember">{num(i + 1)}</span>
+              <h3 class="mt-3 text-xl font-semibold">{t(x.name, lang)}</h3>
+              <p class="mt-2 text-paper/70">{t(x.about, lang)}</p>
+            </li>
+          ))}
+          <li class="physio-tx physio-tx-photo" data-reveal style="--reveal-i:1">
+            <img src="/photos/gallery/physio-2-1280.webp" srcset="/photos/gallery/physio-2-640.webp 640w, /photos/gallery/physio-2-1280.webp 1280w" sizes="(min-width:1024px) 30vw, 92vw" alt={hi ? "थेरेपी बेड और इलेक्ट्रोथेरेपी मशीनें" : "Therapy couches and electrotherapy machines"} loading="lazy" />
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- HOW IT WORKS -->
+    <section id="how" class="container-x scroll-mt-20 pt-24 lg:pt-32">
+      <SectionHead n="03" title={t(P.stepsTitle, lang)} />
+      <ol class="mt-10 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        {P.steps.map((s, i) => (
+          <li class="physio-step" data-reveal style={`--reveal-i:${i}`}>
+            <span class="physio-step-n display">{i + 1}</span>
+            <h3 class="mt-5 text-lg font-semibold leading-snug">{t(s.name, lang)}</h3>
+            <p class="mt-2 text-sm text-ink-2">{t(s.about, lang)}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+
+    <!-- WHO TREATS YOU -->
+    <section id="team" class="container-x scroll-mt-20 pt-24 lg:pt-32">
+      <SectionHead n="04" title={t(P.teamTitle, lang)} lede={t(P.teamLede, lang)} />
+      <div class="mt-10 grid gap-4 md:grid-cols-2 lg:gap-6">
+        <article class="physio-person" data-reveal>
+          <img src={`/${PRASHANT.photo}-960.webp`} srcset={`/${PRASHANT.photo}-480.webp 480w, /${PRASHANT.photo}-960.webp 960w`} sizes="(min-width:768px) 16vw, 36vw" alt={hi ? `${t(PRASHANT.name, lang)} की फ़ोटो` : `Photo of ${PRASHANT.name.en}`} loading="lazy" style={`object-position:${PRASHANT.focus}`} />
+          <div class="flex min-w-0 flex-col p-5 sm:p-6">
+            <h3 class="display text-[1.5rem] leading-tight sm:text-[1.9rem]">{t(PRASHANT.name, lang)}</h3>
+            <p class="mt-2 text-ink-2">{t(PRASHANT.role, lang)}</p>
+            <ul class="mt-3 flex flex-wrap gap-1.5">
+              {PRASHANT.quals.map((q) => <li class="num rounded-full bg-paper px-2.5 py-0.5 text-xs font-semibold text-ink-2 ring-1 ring-rule">{q.abbr}</li>)}
+            </ul>
+            {PRASHANT.past[0] && <p class="mt-4 border-l-2 border-ember pl-3 text-sm text-ink-2">{t(PRASHANT.past[0], lang)}</p>}
+            <a href={href(lang, "/#degrees")} class="link-underline mt-auto inline-flex items-center gap-1.5 pt-5 text-sm font-semibold text-ink-2">{ui.team.degrees}<Icon name="arrowUpRight" size={14} /></a>
+          </div>
+        </article>
+        <article class="physio-person" data-reveal style="--reveal-i:1">
+          <img src={`/photos/team/${seema.slug}-960.webp`} srcset={`/photos/team/${seema.slug}-480.webp 480w, /photos/team/${seema.slug}-960.webp 960w`} sizes="(min-width:768px) 16vw, 36vw" alt={hi ? `${t(seema.name, lang)}, ${t(seema.role, lang)}` : `${seema.name.en}, ${seema.role.en}`} loading="lazy" />
+          <div class="flex min-w-0 flex-col p-5 sm:p-6">
+            <h3 class="display text-[1.5rem] leading-tight sm:text-[1.9rem]">{t(seema.name, lang)}</h3>
+            {hi && <p class="text-sm text-faint">{seema.name.en}</p>}
+            <p class="mt-2 text-ink-2">{t(seema.role, lang)}</p>
+            {seema.note && <p class="mt-4 border-l-2 border-ember pl-3 text-sm text-ink-2">{t(seema.note, lang)}</p>}
+            <a href={bookConsult} class="link-underline mt-auto inline-flex items-center gap-1.5 pt-5 text-sm font-semibold text-ember">{ui.team.bookConsult}<Icon name="arrow" size={14} /></a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- BEFORE YOU COME + WARNING SIGNS -->
+    <section class="container-x pt-24 lg:pt-32">
+      <div class="grid gap-6 lg:grid-cols-2 lg:gap-8">
+        <div class="rounded-[1.75rem] bg-paper-2 p-7 sm:p-9" data-reveal>
+          <h2 class="display text-3xl sm:text-4xl">{t(P.prepTitle, lang)}</h2>
+          <ul class="mt-6 space-y-3.5">
+            {P.prep.map((x) => <li class="flex items-start gap-3 text-ink-2"><Icon name="check" size={18} class="mt-1 shrink-0 text-sage" />{t(x, lang)}</li>)}
+          </ul>
+        </div>
+        <div class="rounded-[1.75rem] bg-ember-soft p-7 sm:p-9" data-reveal style="--reveal-i:1">
+          <h2 class="display flex items-start gap-3 text-3xl text-ember-deep sm:text-4xl"><Icon name="warning" size={30} class="mt-1.5 shrink-0" />{t(P.warnTitle, lang)}</h2>
+          <p class="mt-4 text-ink-2">{t(P.warnLede, lang)}</p>
+          <ul class="mt-5 space-y-3">
+            {P.warn.map((x) => <li class="flex items-start gap-3 text-ink"><span class="mt-2.5 size-1.5 shrink-0 rounded-full bg-ember" aria-hidden="true"></span>{t(x, lang)}</li>)}
+          </ul>
+          <p class="mt-5 text-sm text-muted">{ui.emergency}</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="container-x scroll-mt-20 pt-24 lg:pt-32">
+      <div class="grid gap-10 lg:grid-cols-12">
+        <div class="lg:col-span-4" data-reveal>
+          <p class="num eyebrow">05</p>
+          <h2 class="display mt-5 text-4xl sm:text-5xl">{t(P.faqTitle, lang)}</h2>
+        </div>
+        <div class="lg:col-span-8">
+          {P.faqs.map((f) => (
+            <details class="faq group border-b border-rule first:border-t">
+              <summary class="flex list-none items-center justify-between gap-6 py-6 text-lg font-semibold transition-colors hover:text-ember [&::-webkit-details-marker]:hidden">
+                {t(f.q, lang)}
+                <span class="grid size-10 shrink-0 place-items-center rounded-full ring-1 ring-rule-strong transition-all duration-500 group-open:rotate-45 group-open:bg-ink group-open:text-paper group-open:ring-ink"><Icon name="plus" size={16} /></span>
+              </summary>
+              <div class="faq-body"><p class="max-w-2xl pb-6 text-ink-2">{t(f.a, lang)}</p></div>
+            </details>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <!-- CTA -->
+    <section class="container-x py-24 lg:py-32">
+      <div class="physio-cta" data-reveal>
+        <div class="min-w-0">
+          <h2 class="display text-3xl sm:text-5xl">{t(P.ctaTitle, lang)}</h2>
+          <p class="mt-3 max-w-md text-paper/75">{t(P.ctaText, lang)}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <a href={bookPhysio} class="btn btn-ember h-14 px-7 text-base">{ui.team.bookPhysio}<Icon name="arrow" size={18} /></a>
+          <a href={tel(CLINIC.appointmentPhone)} class="btn h-14 bg-white/10 px-6 text-base text-paper ring-1 ring-white/25 ring-inset hover:bg-paper hover:text-ink"><Icon name="phone" size={18} /><span class="num">{prettyPhone(CLINIC.appointmentPhone)}</span></a>
+        </div>
+      </div>
+    </section>
+  </article>
+</Layout>
+
+<style>
+  .physio-chip {
+    position: absolute; left: 0.9rem; right: 0.9rem; bottom: 0.9rem; display: flex; align-items: center; gap: 0.8rem;
+    border-radius: 1.25rem; padding: 0.6rem 0.9rem 0.6rem 0.6rem; background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 18px 40px -22px rgba(21, 23, 28, 0.55);
+  }
+  .physio-chip img { width: 3.25rem; height: 3.25rem; border-radius: 999px; object-fit: cover; flex-shrink: 0; }
+  .physio-tx {
+    border-radius: 1.5rem; padding: 1.6rem; background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    transition: background 0.4s, transform 0.4s;
+  }
+  .physio-tx:hover { background: rgba(255, 255, 255, 0.09); transform: translateY(-3px); }
+  .physio-tx-photo { padding: 0; overflow: hidden; min-height: 14rem; }
+  .physio-tx-photo img { width: 100%; height: 100%; object-fit: cover; opacity: 0.92; }
+  .physio-step { position: relative; border-radius: 1.5rem; background: var(--color-card); padding: 1.6rem; box-shadow: 0 0 0 1px var(--color-rule); }
+  .physio-step-n { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 999px; background: var(--color-ember-soft); color: var(--color-ember-deep); font-size: 1.35rem; }
+  .physio-person { display: grid; grid-template-columns: minmax(7.5rem, 38%) 1fr; overflow: hidden; border-radius: 1.75rem; background: var(--color-card); box-shadow: 0 0 0 1px var(--color-rule); }
+  .physio-person > img { width: 100%; height: 100%; min-height: 15rem; object-fit: cover; }
+  .physio-cta {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2rem; border-radius: 2rem; padding: 2.25rem; color: var(--color-paper);
+    background: radial-gradient(60rem 24rem at 90% -20%, rgba(214, 67, 28, 0.55), transparent 60%), var(--color-ink);
+  }
+  @media (min-width: 640px) { .physio-cta { padding: 3.25rem; } }
+  @media (min-width: 1024px) { .physio-chip { left: -1.5rem; right: auto; min-width: 19rem; bottom: 2rem; } }
+</style>

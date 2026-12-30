@@ -12,9 +12,9 @@ import RotatingWord from "../components/islands/RotatingWord.tsx";
 import ServiceStack from "../components/islands/ServiceStack.tsx";
 import Statement from "../components/islands/Statement.tsx";
 import Layout from "../layouts/Layout.astro";
-import { CLINIC, CONDITIONS, DOCTOR, DOCTORS, FACILITIES, FAQS, PRASHANT, SERVICES, TEAM, experience, prettyPhone, t, tel, type Lang } from "../data/content";
+import { CLINIC, CONDITIONS, DOCTOR, DOCTORS, FACILITIES, FAQS, PRASHANT, SERVICES, TEAM, prettyPhone, t, tel, type Lang } from "../data/content";
 import { GALLERY } from "../data/gallery";
-import { UI, href } from "../data/ui";
+import { UI, href, serviceHref } from "../data/ui";
 
 interface Props { lang: Lang }
 const { lang } = Astro.props;
@@ -27,7 +27,7 @@ const stack = SERVICES.map((s) => ({
   short: t(s.short, lang),
   duration: t(s.duration, lang),
   photo: s.photo,
-  href: href(lang, `/services/${s.slug}`),
+  href: serviceHref(lang, s.slug),
   bookHref: s.bookSlug ? `${bookHref}?service=${s.bookSlug}` : null,
   points: s.forWhom.map((f) => t(f, lang)),
 }));
@@ -323,7 +323,6 @@ const nextCopy = { label: ui.next.label, loading: ui.next.loading, today: ui.nex
         <li class="staff group" data-reveal style={`--reveal-i:${k % 4}`}>
           <div class="staff-photo">
             <img src={`/photos/team/${m.slug}-480.webp`} srcset={`/photos/team/${m.slug}-480.webp 480w, /photos/team/${m.slug}-960.webp 960w`} sizes="(min-width: 1024px) 22vw, (min-width: 768px) 30vw, 46vw" alt={lang === "hi" ? `${t(m.name, lang)}, ${t(m.role, lang)}` : `${m.name.en}, ${m.role.en}`} loading="lazy" decoding="async" />
-            {m.years && <span class="staff-years num">{experience(m.years, lang)}</span>}
           </div>
           <p class="mt-4 text-[0.78rem] font-semibold text-ember">{t(m.dept, lang)}</p>
           <h4 class="mt-0.5 text-[1.08rem] leading-snug font-semibold text-ink">{t(m.name, lang)}</h4>
@@ -559,12 +558,6 @@ const nextCopy = { label: ui.next.label, loading: ui.next.loading, today: ui.nex
     transform: scaleX(0); transform-origin: left; transition: transform 700ms var(--ease-out-quint);
   }
   .staff:hover .staff-photo::after { transform: scaleX(1); }
-  .staff-years {
-    position: absolute; left: 0.6rem; bottom: 0.6rem; border-radius: 999px; padding: 0.25rem 0.65rem;
-    background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-    font-size: 0.75rem; font-weight: 600; color: var(--color-ink); box-shadow: 0 8px 20px -12px rgba(21, 23, 28, 0.5);
-  }
-  @media (min-width: 640px) { .staff-years { left: 0.8rem; bottom: 0.8rem; font-size: 0.8rem; } }
 
   /* Degrees: certificate-like cards */
   .deg-group { border-radius: 1.75rem; background: var(--color-paper-2); padding: 1.25rem; }

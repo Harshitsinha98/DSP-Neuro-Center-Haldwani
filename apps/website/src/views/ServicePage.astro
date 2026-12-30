@@ -3,7 +3,7 @@ import Icon from "../components/Icon.astro";
 import ServiceFee from "../components/islands/ServiceFee.tsx";
 import Layout from "../layouts/Layout.astro";
 import { CONDITIONS, SERVICES, t, type Lang, type ServiceContent } from "../data/content";
-import { UI, href } from "../data/ui";
+import { UI, href, serviceHref } from "../data/ui";
 
 interface Props { lang: Lang; service: ServiceContent }
 const { lang, service: s } = Astro.props;
@@ -76,7 +76,7 @@ const name = t(s.name, lang);
       <ul class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {others.map((o) => (
           <li>
-            <a href={href(lang, `/services/${o.slug}`)} class="group block">
+            <a href={serviceHref(lang, o.slug)} class="group block">
               <div class="photo aspect-[4/3]"><img src={`/photos/${o.photo}-640.webp`} alt="" loading="lazy" class="transition-transform duration-700 group-hover:scale-[1.04]" /></div>
               <p class="mt-3 font-semibold transition-colors group-hover:text-ember">{t(o.name, lang)}</p>
             </a>

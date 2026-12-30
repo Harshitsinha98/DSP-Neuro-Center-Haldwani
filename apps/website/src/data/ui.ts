@@ -1,7 +1,7 @@
 import type { Lang } from "./content";
 
 const hi = {
-  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", doctor: "डॉक्टर", team: "टीम", gallery: "गैलरी", visit: "पता और समय" },
+  nav: { services: "सेवाएँ", conditions: "बीमारियाँ", physio: "फ़िज़ियोथेरेपी", doctor: "डॉक्टर", team: "टीम", gallery: "गैलरी", visit: "पता और समय" },
   book: "टोकन बुक करें",
   bookShort: "बुक करें",
   myBookings: "मेरी बुकिंग",
@@ -99,7 +99,7 @@ const hi = {
 type Dict = typeof hi;
 
 const en: Dict = {
-  nav: { services: "Services", conditions: "Conditions", doctor: "Doctor", team: "Team", gallery: "Gallery", visit: "Visit" },
+  nav: { services: "Services", conditions: "Conditions", physio: "Physiotherapy", doctor: "Doctor", team: "Team", gallery: "Gallery", visit: "Visit" },
   book: "Book a token",
   bookShort: "Book",
   myBookings: "My booking",
@@ -191,3 +191,6 @@ const en: Dict = {
 
 export const UI: Record<Lang, Dict> = { hi, en };
 export const href = (lang: Lang, path: string) => (lang === "hi" ? path : `/en${path === "/" ? "" : path}`) || "/";
+
+/** Page of a service. Physiotherapy has its own, fuller page; the others use /services/<slug>. */
+export const serviceHref = (lang: Lang, slug: string) => href(lang, slug === "physiotherapy" ? "/physiotherapy" : `/services/${slug}`);
